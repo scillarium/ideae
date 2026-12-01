@@ -24,6 +24,47 @@ pub fn project_dir(path: &Path) -> String {
     path.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
+/// The context window of the model that answered, by its id
+/// (`claude-opus-4-6`, `us.anthropic.claude-sonnet-4-5-v1`, `claude-3-5-haiku`):
+/// a million for every model after the ones listed here, so that a new one
+/// needs no change; on some of those listed, `[1m]` in the model chosen
+/// (`opus[1m]`, `claude-sonnet-4-6[1m]`) makes it a million. 0: not
+/// Claude's, guessed by the caller.
+fn window_of(answered: &str, chosen: Option<&str>) -> u64 {
+    let Some(at) = answered.find("claude-") else { return 0 };
+    let mut words = answered.get(at + "claude-".len()..).unwrap_or_default().split(['-', '@', '.']);
+    let family = words.next().unwrap_or_default();
+    // The ids of before put the version first: `claude-3-5-sonnet`.
+    if family.chars().next().is_some_and(|c| c.is_ascii_digit()) || family == "instant" {
+        return 200_000;
+    }
+    // A date (`20250514`) or a revision (`v1`) is no part of the version.
+    let numbers: Vec<u32> = words.take_while(|w| w.len() <= 2).map_while(|w| w.parse().ok()).collect();
+    let version = (numbers.first().copied().unwrap_or(0), numbers.get(1).copied().unwrap_or(0));
+    let longer = match family {
+        "opus" if version < (4, 6) => false,
+        "opus" if version == (4, 6) => true,
+        "sonnet" if version < (4, 0) => false,
+        "sonnet" if version < (5, 0) => true,
+        "haiku" if version < (5, 0) => false,
+        _ => return 1_000_000,
+    };
+    // `[1m]` counts for the model it names: a choice of Opus says nothing of a Haiku that answered.
+    let named = chosen.and_then(|c| c.trim().to_lowercase().strip_suffix("[1m]").map(str::to_string));
+    let named = named.is_some_and(|name| !name.is_empty() && answered.to_lowercase().contains(name.trim_start_matches("claude-")));
+    if longer && named { 1_000_000 } else { 200_000 }
+}
+
+/// The model the profile starts Claude Code with, as it is named there.
+fn started_with(profile: &Profile) -> Option<String> {
+    flag_value(&profile.command, &["--model"]).map(String::from).or_else(|| profile.var("ANTHROPIC_MODEL"))
+}
+
+/// Claude Code told to keep every model to the smaller window.
+fn million_off(profile: &Profile) -> bool {
+    profile.var("CLAUDE_CODE_DISABLE_1M_CONTEXT").is_some_and(|v| !matches!(v.trim(), "0" | "false"))
+}
+
 /// The answer and the tokens it took, of what `claude -p --output-format
 /// json` prints; what is no such thing is the answer itself.
 pub fn json_answer(printed: &str) -> (String, u64) {
@@ -110,8 +151,17 @@ impl Adapter for Claude {
             .map(|(_, path)| path)
     }
 
-    fn usage(&self, transcript: &Path) -> Option<crate::usage::Usage> {
-        crate::usage::read(transcript)
+    fn usage(&self, profile: &Profile, transcript: &Path) -> Option<crate::usage::Usage> {
+        let mut usage = crate::usage::read(transcript)?;
+        let window = window_of(&usage.model, started_with(profile).as_deref());
+        // What it holds is more than the smaller window: whatever was said, it is the larger.
+        usage.window = match window {
+            0 => 0,
+            _ if usage.context > 200_000 => 1_000_000,
+            _ if million_off(profile) => 200_000,
+            window => window,
+        };
+        Some(usage)
     }
 
     fn last_answer(&self, transcript: &Path) -> Option<String> {
@@ -259,6 +309,50 @@ mod tests {
         profile.env.insert("CLAUDE_CONFIG_DIR".into(), dir.display().to_string());
         assert_eq!(Claude.transcript(&profile, root, Some("aaa")), Some(projects.join("aaa.jsonl")));
         assert_eq!(Claude.transcript(&profile, root, None), Some(projects.join("bbb.jsonl")), "the latest");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_window_is_the_model_that_answered() {
+        assert_eq!(window_of("claude-opus-5-5", None), 1_000_000, "a million of itself, no [1m] needed");
+        assert_eq!(window_of("claude-sonnet-5-5", Some("sonnet")), 1_000_000);
+        assert_eq!(window_of("claude-haiku-5-5", None), 1_000_000);
+        assert_eq!(window_of("claude-fable-5-2", None), 1_000_000);
+        assert_eq!(window_of("claude-opus-4-7", None), 1_000_000);
+        assert_eq!(window_of("claude-opus-4-6", None), 200_000, "4.6 without [1m]");
+        assert_eq!(window_of("claude-opus-4-6", Some("opus[1m]")), 1_000_000, "4.6 with it");
+        assert_eq!(window_of("claude-opus-4-6", Some("claude-opus-4-6[1m]")), 1_000_000);
+        assert_eq!(window_of("us.anthropic.claude-sonnet-4-6-v1", Some("sonnet[1m]")), 1_000_000, "a cloud's id");
+        assert_eq!(window_of("claude-sonnet-4-5-20250929", None), 200_000, "a date is not a version");
+        assert_eq!(window_of("claude-haiku-4-5", Some("opus[1m]")), 200_000, "Opus chosen with [1m], Haiku answered");
+        assert_eq!(window_of("claude-sonnet-4-6", Some("opus[1m]")), 200_000, "[1m] of another model");
+        assert_eq!(window_of("claude-opus-4-5", Some("opus[1m]")), 200_000, "no larger window to have");
+        assert_eq!(window_of("claude-3-5-sonnet-20241022", None), 200_000);
+        assert_eq!(window_of("glm-4.6", None), 0, "not Claude's: guessed as before");
+    }
+
+    #[test]
+    fn the_window_of_a_session() {
+        let dir = std::env::temp_dir().join(format!("ideae-claude-window-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let answer = |model: &str, context: u64| {
+            format!(r#"{{"type":"assistant","message":{{"id":"a","model":"{model}","usage":{{"input_tokens":10,"cache_creation_input_tokens":0,"cache_read_input_tokens":{context},"output_tokens":5}}}}}}"#)
+        };
+        let mut profile = Profile::claude_code();
+        profile.env.insert("ANTHROPIC_MODEL".into(), "sonnet".into());
+        // A file each: what was read of one is not read again.
+        let window = |profile: &Profile, model: &str, context: u64| {
+            let transcript = dir.join(format!("{model}-{context}-{}.jsonl", profile.command.len() + profile.env.len()));
+            std::fs::write(&transcript, format!("{}\n", answer(model, context))).unwrap();
+            Claude.usage(profile, &transcript).unwrap().window()
+        };
+        assert_eq!(window(&profile, "claude-opus-5-5", 144_000), 1_000_000);
+        profile.command = "claude --model opus[1m]".into();
+        assert_eq!(window(&profile, "claude-opus-4-6", 144_000), 1_000_000, "the flag over the variable");
+        profile.env.insert("CLAUDE_CODE_DISABLE_1M_CONTEXT".into(), "1".into());
+        assert_eq!(window(&profile, "claude-opus-5-5", 144_000), 200_000, "the larger window turned off");
+        assert_eq!(window(&profile, "claude-opus-5-5", 300_000), 1_000_000, "more than it would hold");
+        assert_eq!(window(&profile, "glm-4.6", 144_000), 200_000, "another's model: the guess of before");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

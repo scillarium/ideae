@@ -100,7 +100,7 @@ impl Adapter for Codex {
         find_rollout(&sessions, id)
     }
 
-    fn usage(&self, transcript: &Path) -> Option<crate::usage::Usage> {
+    fn usage(&self, _profile: &Profile, transcript: &Path) -> Option<crate::usage::Usage> {
         read_rollout(transcript)
     }
 
