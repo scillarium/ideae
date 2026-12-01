@@ -86,7 +86,7 @@ fn read_info(path: &Path, base: &str, who: Option<&crate::agents::SessionRef>, b
         return VariantInfo { files, additions, deletions, ..before };
     }
     let adapter = who.map(|who| who.profile.adapter());
-    let used = transcript.as_deref().zip(who).and_then(|(t, who)| who.usage_of(path, t)).unwrap_or_default();
+    let used = transcript.as_deref().zip(who).and_then(|(t, who)| who.usage_of(t)).unwrap_or_default();
     let answer = transcript.as_deref().zip(adapter).and_then(|(t, a)| a.last_answer(t)).unwrap_or_default();
     VariantInfo { files, additions, deletions, tokens: used.input + used.output, answer, written }
 }
