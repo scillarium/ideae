@@ -70,19 +70,59 @@ pub fn set_code_font(family: &str, cx: &mut App) {
         return;
     }
     draw_code_in(CODE_FONT.into(), cx);
-    let text = cx.text_system().clone();
-    let name = family.clone();
-    // Loaded here too: the family's files are read off the UI thread, and
-    // one listed that does not load as itself is not taken.
-    let found = cx.background_spawn(async move {
-        text.all_font_names().iter().any(|installed| *installed == name.as_ref())
-            && text.get_font_for_id(text.resolve_font(&font(name.clone()))).is_some_and(|loaded| loaded.family == name)
-    });
+    let found = installed(family.clone(), cx);
     cx.spawn(async move |cx| {
         if found.await {
             let _ = cx.update(|cx| {
                 if cx.try_global::<WantedFont>().is_some_and(|wanted| wanted.0 == family) {
                     draw_code_in(family, cx);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// Whether the machine has `family`, looked for off the UI thread (listing
+/// the families takes about a tenth of a second). Loaded there too: the
+/// family's files are read off the UI thread, and one listed that does not
+/// load as itself is not taken.
+fn installed(family: SharedString, cx: &App) -> Task<bool> {
+    let text = cx.text_system().clone();
+    cx.background_spawn(async move {
+        text.all_font_names().iter().any(|installed| *installed == family.as_ref())
+            && text.get_font_for_id(text.resolve_font(&font(family.clone()))).is_some_and(|loaded| loaded.family == family)
+    })
+}
+
+/// The family terminals draw in: the one Settings names, once the machine
+/// is found to have it; JetBrains Mono, which comes with the app, till then.
+struct TerminalFont(SharedString);
+impl Global for TerminalFont {}
+
+fn terminal_font(cx: &App) -> SharedString {
+    cx.try_global::<TerminalFont>().map_or_else(|| gpui_cn::theme::fonts::JETBRAINS_MONO.into(), |font| font.0.clone())
+}
+
+/// Terminals in `family` from now on if it comes with the app or was found
+/// before; else in JetBrains Mono until the machine is found to have it, and
+/// `found` is called then to draw them again. A family missing would be
+/// drawn in GPUI's stand-in, a proportional one most likely.
+pub fn set_terminal_font(family: &str, cx: &mut App, found: impl FnOnce(&mut App) + 'static) {
+    let family = SharedString::from(family.to_string());
+    let wanted = family.clone();
+    if BUILT_IN_FONTS.contains(&family.as_ref()) || terminal_font(cx) == family {
+        cx.set_global(TerminalFont(family));
+        return;
+    }
+    cx.set_global(TerminalFont(gpui_cn::theme::fonts::JETBRAINS_MONO.into()));
+    let look = installed(family.clone(), cx);
+    cx.spawn(async move |cx| {
+        if look.await {
+            let _ = cx.update(|cx| {
+                if crate::state::settings().terminal_font == wanted.as_ref() {
+                    cx.set_global(TerminalFont(family));
+                    found(cx);
                 }
             });
         }
@@ -151,11 +191,13 @@ fn installed_families(text: &TextSystem) -> Vec<SharedString> {
     names.into_iter().map(SharedString::from).collect()
 }
 
-/// The cell of every terminal as Settings sizes it.
-pub fn terminal_appearance(settings: &crate::state::Settings) -> TerminalAppearance {
+/// The font and cell of every terminal as Settings has them.
+pub fn terminal_appearance(settings: &crate::state::Settings, cx: &App) -> TerminalAppearance {
     let (least, most) = crate::state::SPACING;
     let fraction = |percent: u32| percent.clamp(least, most) as f32 / 100. - 1.;
     TerminalAppearance::default()
+        .with_font_family(terminal_font(cx))
+        .with_padding(px(settings.terminal_padding as f32))
         .with_cell_width_adjust(fraction(settings.terminal_letter_spacing))
         .with_cell_height_adjust(fraction(settings.terminal_line_height))
 }
@@ -338,7 +380,7 @@ selection-background = #d1e4f4
 
 #[cfg(test)]
 mod tests {
-    use super::{Appearance, BUILT_IN_FONTS, CODE_FONT, FAMILIES, apply_everywhere, choose, family, hex, init, set_code_font, terminal_appearance, terminal_colors};
+    use super::{Appearance, BUILT_IN_FONTS, CODE_FONT, FAMILIES, apply_everywhere, choose, family, hex, init, set_code_font, set_terminal_font, terminal_appearance, terminal_colors};
     use gpui_cn::terminal::TerminalColors;
     use gpui_kit::TestAppContext;
     use gpui_kit::component::{Theme, ThemeRegistry};
@@ -402,13 +444,32 @@ mod tests {
     }
 
     /// Percent in Settings, a fraction of the font's cell for the terminal.
-    #[test]
-    fn a_terminal_s_cell_is_sized_by_percent() {
+    #[gpui_kit::test]
+    fn a_terminal_s_cell_is_sized_by_percent(cx: &mut TestAppContext) {
         let settings = crate::state::Settings { terminal_letter_spacing: 95, terminal_line_height: 103, ..Default::default() };
-        let appearance = terminal_appearance(&settings);
+        let appearance = cx.update(|cx| terminal_appearance(&settings, cx));
         assert!((appearance.cell_width_adjust() + 0.05).abs() < 1e-6);
         assert!((appearance.cell_height_adjust() - 0.03).abs() < 1e-6);
-        let plain = terminal_appearance(&crate::state::Settings::default());
+        let plain = cx.update(|cx| terminal_appearance(&crate::state::Settings::default(), cx));
         assert_eq!((plain.cell_width_adjust(), plain.cell_height_adjust()), (0., 0.));
+        assert_eq!(plain.padding(), Some(gpui_kit::px(2.)), "as the theme had it");
+    }
+
+    /// Terminals draw in JetBrains Mono until a family chosen is found; one
+    /// built in is taken at once.
+    #[gpui_kit::test]
+    fn a_terminal_font_the_machine_lacks_is_jetbrains_mono(cx: &mut TestAppContext) {
+        let drawn = |cx: &mut TestAppContext| {
+            cx.update(|cx| terminal_appearance(&crate::state::Settings::default(), cx).font_family().map(|f| f.to_string()))
+        };
+        assert_eq!(drawn(cx).as_deref(), Some("JetBrains Mono"), "before any is chosen");
+        cx.update(|cx| set_terminal_font(CODE_FONT, cx, |_| panic!("built in: nothing to look for")));
+        assert_eq!(drawn(cx).as_deref(), Some(CODE_FONT));
+        let found = std::rc::Rc::new(std::cell::Cell::new(false));
+        let told = found.clone();
+        cx.update(|cx| set_terminal_font("No Such Mono", cx, move |_| told.set(true)));
+        cx.run_until_parked();
+        assert_eq!(drawn(cx).as_deref(), Some("JetBrains Mono"));
+        assert!(!found.get(), "not found, nothing drawn again");
     }
 }

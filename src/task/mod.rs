@@ -1201,7 +1201,7 @@ impl TaskView {
         });
         let config = TerminalConfig::default()
             .with_colors(crate::theme::terminal_colors(cx))
-            .with_appearance(crate::theme::terminal_appearance(&crate::state::settings()));
+            .with_appearance(crate::theme::terminal_appearance(&crate::state::settings(), cx));
         // In the daemon the program outlives the window; a restart attaches
         // to it again under the same session name.
         let session = format!(

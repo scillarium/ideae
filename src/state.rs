@@ -228,9 +228,14 @@ pub struct Settings {
     pub code_font: String,
     /// Pairs such as `->` and `!=` are drawn as one sign where the font has one.
     pub ligatures: bool,
+    /// The family terminals draw in: JetBrains Mono, which comes with the
+    /// app, or one installed.
+    pub terminal_font: String,
     /// A terminal's cell, in percent of the font's own width and height.
     pub terminal_letter_spacing: u32,
     pub terminal_line_height: u32,
+    /// Pixels between a terminal's text and its edges.
+    pub terminal_padding: u32,
     /// The title bar shows the machine's load, and what the agents took.
     pub show_load: bool,
     pub show_tokens: bool,
@@ -359,6 +364,9 @@ fn yes() -> bool {
 /// The percent a terminal's letter spacing and line height may be.
 pub const SPACING: (u32, u32) = (50, 200);
 
+/// The pixels a terminal's padding may be.
+pub const TERMINAL_PADDING: (u32, u32) = (0, 48);
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -410,8 +418,10 @@ impl Default for Settings {
             send_new_prompt: false,
             code_font: crate::theme::CODE_FONT.into(),
             ligatures: true,
+            terminal_font: gpui_cn::theme::fonts::JETBRAINS_MONO.into(),
             terminal_letter_spacing: 100,
             terminal_line_height: 100,
+            terminal_padding: 2,
             show_load: false,
             show_tokens: false,
             context_dial: true,
@@ -484,6 +494,7 @@ impl Settings {
         self.agent = self.default_profile().map(|p| p.command.clone()).unwrap_or_default();
         self.terminal_letter_spacing = self.terminal_letter_spacing.clamp(SPACING.0, SPACING.1);
         self.terminal_line_height = self.terminal_line_height.clamp(SPACING.0, SPACING.1);
+        self.terminal_padding = self.terminal_padding.clamp(TERMINAL_PADDING.0, TERMINAL_PADDING.1);
     }
 
     pub fn dark_theme(&self) -> &str {

@@ -138,11 +138,11 @@ fn language_choice(
 /// choose from, `code_size` the theme's size of code.
 fn text_group(draft: &Draft, sizes: &Sizes, fonts: Vec<SharedString>, code_size: f32) -> SettingGroup {
     use crate::zoom::Kind;
-    let font = {
+    let family = |key: &'static str, get: fn(&state::Settings) -> &String, set: fn(&mut state::Settings, String)| {
         let (read, write) = (draft.clone(), draft.clone());
         // One chosen that is not listed yet, or no longer, is still the one shown.
-        let chosen = SharedString::from(read.borrow().code_font.clone());
-        let mut fonts = fonts;
+        let chosen = SharedString::from(get(&read.borrow()).clone());
+        let mut fonts = fonts.clone();
         if !fonts.contains(&chosen) {
             fonts.push(chosen);
         }
@@ -153,11 +153,13 @@ fn text_group(draft: &Draft, sizes: &Sizes, fonts: Vec<SharedString>, code_size:
                 (name, SharedString::from(label))
             })
             .collect();
-        SettingField::scrollable_dropdown(options, move |_| read.borrow().code_font.clone().into(), move |value, _| {
-            write.borrow_mut().code_font = value.to_string()
+        SettingField::scrollable_dropdown(options, move |_| get(&read.borrow()).clone().into(), move |value, _| {
+            set(&mut write.borrow_mut(), value.to_string())
         })
-        .own(draft, "code_font")
+        .own(draft, key)
     };
+    let font = family("code_font", |s| &s.code_font, |s, v| s.code_font = v);
+    let terminal_font = family("terminal_font", |s| &s.terminal_font, |s, v| s.terminal_font = v);
     let size = |kind: Kind| {
         let (read, write) = (sizes.clone(), sizes.clone());
         let usual = crate::zoom::usual(kind, code_size);
@@ -181,10 +183,19 @@ fn text_group(draft: &Draft, sizes: &Sizes, fonts: Vec<SharedString>, code_size:
         )
         .own(draft, key)
     };
+    let terminal_padding = {
+        let (read, write) = (draft.clone(), draft.clone());
+        SettingField::number_input(
+            NumberFieldOptions { min: f64::from(state::TERMINAL_PADDING.0), max: f64::from(state::TERMINAL_PADDING.1), step: 1. },
+            move |_| f64::from(read.borrow().terminal_padding),
+            move |value, _| write.borrow_mut().terminal_padding = value as u32,
+        )
+        .own(draft, "terminal_padding")
+    };
     SettingGroup::new()
         .title("Text")
         .item(SettingItem::new("Code font", font).description(
-            "Files, diffs and the code in lists. Fira Code and JetBrains Mono come with ideae; the others are the fonts installed, monospaced ones meant. Terminals keep JetBrains Mono.",
+            "Files, diffs and the code in lists. Fira Code and JetBrains Mono come with ideae; the others are the fonts installed, monospaced ones meant. Terminals have their own, below.",
         ))
         .item(switch(
             draft,
@@ -196,6 +207,9 @@ fn text_group(draft: &Draft, sizes: &Sizes, fonts: Vec<SharedString>, code_size:
         ))
         .item(SettingItem::new("Text size in files", size(Kind::Editor)).description("In points. Ctrl+wheel over a view sets its size too."))
         .item(SettingItem::new("Text size in Changes", size(Kind::Changes)))
+        .item(SettingItem::new("Terminal font", terminal_font).description(
+            "JetBrains Mono comes with ideae; the others are the fonts installed, monospaced ones meant. Terminals draw every character apart, without ligatures.",
+        ))
         .item(SettingItem::new("Text size in terminals", size(Kind::Terminal)))
         .item(SettingItem::new("Text size in the sidebar", size(Kind::Sidebar)).description("The size of a task's name; the rest of the sidebar grows with it."))
         .item(
@@ -206,6 +220,7 @@ fn text_group(draft: &Draft, sizes: &Sizes, fonts: Vec<SharedString>, code_size:
             SettingItem::new("Line height in terminals", percent("terminal_line_height", |s| s.terminal_line_height, |s, v| s.terminal_line_height = v))
                 .description("The height of a terminal's cell, in percent of the font's."),
         )
+        .item(SettingItem::new("Padding in terminals", terminal_padding).description("Space between a terminal's text and its edges, in pixels."))
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -521,6 +521,10 @@ impl Workspace {
         theme::choose(&saved.settings.theme, saved.settings.dark_theme(), cx);
         theme::set_code_font(&saved.settings.code_font, cx);
         theme::set_ligatures(saved.settings.ligatures, cx);
+        let workspace = cx.entity().downgrade();
+        theme::set_terminal_font(&saved.settings.terminal_font, cx, move |cx| {
+            let _ = workspace.update(cx, |workspace, cx| workspace.draw_terminals_again(cx));
+        });
         theme::apply(appearance, window, cx);
         crate::lsp::POWER_SAVING.store(saved.power_saving, std::sync::atomic::Ordering::Relaxed);
         crate::learn::restore(saved.learn_counts.clone());
@@ -1236,6 +1240,14 @@ impl Workspace {
     fn entry_mut(&mut self, path: &Path) -> Option<&mut TaskEntry> {
         let (pi, ti) = self.find(path)?;
         Some(&mut self.projects[pi].tasks[ti])
+    }
+
+    /// Every terminal in the font and cell of the settings now.
+    fn draw_terminals_again(&mut self, cx: &mut Context<Self>) {
+        let appearance = theme::terminal_appearance(&state::settings(), cx);
+        for view in self.views() {
+            view.update(cx, |t, cx| t.set_terminal_appearance(&appearance, cx));
+        }
     }
 
     pub fn views(&self) -> Vec<Entity<TaskView>> {
@@ -3410,8 +3422,14 @@ impl Workspace {
         if old.ligatures != new.ligatures {
             theme::set_ligatures(new.ligatures, cx);
         }
-        if (old.terminal_letter_spacing, old.terminal_line_height) != (new.terminal_letter_spacing, new.terminal_line_height) {
-            let appearance = theme::terminal_appearance(&new);
+        if old.terminal_font != new.terminal_font {
+            let workspace = cx.entity().downgrade();
+            theme::set_terminal_font(&new.terminal_font, cx, move |cx| {
+                let _ = workspace.update(cx, |workspace, cx| workspace.draw_terminals_again(cx));
+            });
+        }
+        if old.terminal_font != new.terminal_font || theme::terminal_appearance(&old, cx) != theme::terminal_appearance(&new, cx) {
+            let appearance = theme::terminal_appearance(&new, cx);
             for view in self.views() {
                 view.update(cx, |t, cx| t.set_terminal_appearance(&appearance, cx));
             }
