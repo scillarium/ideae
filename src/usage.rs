@@ -50,6 +50,15 @@ pub struct Usage {
     pub recent: u64,
     /// The model's context window, when the session says; else guessed.
     pub window: u64,
+    /// The model as the user named it (`opus[1m]`), which the answers'
+    /// model does not tell: chosen in the session, else at its start.
+    pub chosen: Option<String>,
+}
+
+/// A model named with the million-token window.
+pub fn million(model: &str) -> bool {
+    let model = model.to_lowercase();
+    model.contains("[1m]") || model.contains("1m context")
 }
 
 impl Usage {
@@ -62,7 +71,7 @@ impl Usage {
     /// once it holds more than the smaller window can.
     pub fn window(&self) -> u64 {
         match self.window {
-            0 if self.context > 200_000 || self.model.contains("[1m]") => 1_000_000,
+            0 if self.context > 200_000 || million(&self.model) || self.chosen.as_deref().is_some_and(million) => 1_000_000,
             0 => 200_000,
             told => told,
         }
@@ -112,6 +121,8 @@ struct Tail {
     answers: HashMap<String, (u64, u64, u64, u64)>,
     context: u64,
     model: String,
+    /// The latest `/model` of the session.
+    chosen: Option<String>,
     used: u64,
 }
 
@@ -123,6 +134,16 @@ const TAILS_KEPT: usize = 48;
 
 impl Tail {
     fn take(&mut self, line: &[u8]) {
+        const SET: &str = "<local-command-stdout>Set model to `";
+        if memchr(line, SET.as_bytes()).is_some() {
+            // What /model printed: the user's own line, not a tool's output that quotes one.
+            let Ok(v) = serde_json::from_slice::<Value>(line) else { return };
+            let said = v["message"]["content"].as_str().filter(|_| v["type"] == "user");
+            if let Some(model) = said.and_then(|said| said.strip_prefix(SET)).and_then(|rest| rest.split('`').next()) {
+                self.chosen = Some(model.to_string());
+            }
+            return;
+        }
         if memchr(line, b"\"usage\"").is_none() {
             return;
         }
@@ -144,7 +165,7 @@ impl Tail {
     }
 
     fn usage(&self) -> Usage {
-        let mut usage = Usage { model: self.model.clone(), context: self.context, answers: self.answers.len() as u32, ..Usage::default() };
+        let mut usage = Usage { model: self.model.clone(), chosen: self.chosen.clone(), context: self.context, answers: self.answers.len() as u32, ..Usage::default() };
         let day_ago = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_secs().saturating_sub(86_400));
         for (input, read, output, at) in self.answers.values() {
             usage.input += input;

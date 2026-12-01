@@ -563,7 +563,7 @@ pub trait Adapter: Sync {
     }
 
     /// What a session has used, from its file. Not for the UI thread.
-    fn usage(&self, _transcript: &Path) -> Option<crate::usage::Usage> {
+    fn usage(&self, _profile: &Profile, _root: &Path, _transcript: &Path) -> Option<crate::usage::Usage> {
         None
     }
 
@@ -832,8 +832,13 @@ impl SessionRef {
     /// Its file and what it used. Not for the UI thread.
     pub fn usage(&self, root: &Path) -> Option<(PathBuf, crate::usage::Usage)> {
         let file = self.own_transcript(root)?;
-        let usage = self.profile.adapter().usage(&file)?;
+        let usage = self.usage_of(root, &file)?;
         Some((file, usage))
+    }
+
+    /// What a transcript of its own tells. Not for the UI thread.
+    pub fn usage_of(&self, root: &Path, transcript: &Path) -> Option<crate::usage::Usage> {
+        self.profile.adapter().usage(&self.profile, root, transcript)
     }
 
     pub fn last_answer(&self, root: &Path) -> Option<String> {

@@ -106,7 +106,7 @@ impl Adapter for Glm {
             .map(|(_, path)| path)
     }
 
-    fn usage(&self, transcript: &Path) -> Option<crate::usage::Usage> {
+    fn usage(&self, _profile: &Profile, _root: &Path, transcript: &Path) -> Option<crate::usage::Usage> {
         crate::usage::read(transcript)
     }
 

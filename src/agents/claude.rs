@@ -24,6 +24,24 @@ pub fn project_dir(path: &Path) -> String {
     path.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
+/// The model a session starts with as the user named it, in Claude Code's
+/// order: `--model`, `ANTHROPIC_MODEL`, then the settings, the project's
+/// own before the user's.
+fn started_with(profile: &Profile, root: &Path) -> Option<String> {
+    if let Some(model) = flag_value(&profile.command, &["--model"]) {
+        return Some(model.to_string());
+    }
+    if let Some(model) = profile.var("ANTHROPIC_MODEL") {
+        return Some(model);
+    }
+    let project = root.join(".claude");
+    [project.join("settings.local.json"), project.join("settings.json")]
+        .into_iter()
+        .chain(config_dir(profile).map(|dir| dir.join("settings.json")))
+        .filter_map(|file| std::fs::read(file).ok())
+        .find_map(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()?["model"].as_str().filter(|m| !m.is_empty()).map(String::from))
+}
+
 /// The answer and the tokens it took, of what `claude -p --output-format
 /// json` prints; what is no such thing is the answer itself.
 pub fn json_answer(printed: &str) -> (String, u64) {
@@ -110,8 +128,12 @@ impl Adapter for Claude {
             .map(|(_, path)| path)
     }
 
-    fn usage(&self, transcript: &Path) -> Option<crate::usage::Usage> {
-        crate::usage::read(transcript)
+    fn usage(&self, profile: &Profile, root: &Path, transcript: &Path) -> Option<crate::usage::Usage> {
+        let mut usage = crate::usage::read(transcript)?;
+        if usage.chosen.is_none() {
+            usage.chosen = started_with(profile, root);
+        }
+        Some(usage)
     }
 
     fn last_answer(&self, transcript: &Path) -> Option<String> {
@@ -259,6 +281,38 @@ mod tests {
         profile.env.insert("CLAUDE_CONFIG_DIR".into(), dir.display().to_string());
         assert_eq!(Claude.transcript(&profile, root, Some("aaa")), Some(projects.join("aaa.jsonl")));
         assert_eq!(Claude.transcript(&profile, root, None), Some(projects.join("bbb.jsonl")), "the latest");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_window_is_the_model_chosen() {
+        let dir = std::env::temp_dir().join(format!("ideae-claude-model-{}", std::process::id()));
+        let root = dir.join("repo");
+        let transcript = dir.join("projects").join(project_dir(&root)).join("s.jsonl");
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        let answer = r#"{"type":"assistant","message":{"id":"a","model":"claude-opus-5-5","usage":{"input_tokens":10,"cache_creation_input_tokens":0,"cache_read_input_tokens":150000,"output_tokens":5}}}"#;
+        std::fs::write(&transcript, format!("{answer}\n")).unwrap();
+        let mut profile = Profile::claude_code();
+        profile.env.insert("CLAUDE_CONFIG_DIR".into(), dir.display().to_string());
+        let window = |profile: &Profile| Claude.usage(profile, &root, &transcript).unwrap().window();
+        if std::env::var_os("ANTHROPIC_MODEL").is_none() {
+            assert_eq!(window(&profile), 200_000, "nothing chosen: the smaller window");
+            std::fs::write(dir.join("settings.json"), r#"{"model":"opus[1m]"}"#).unwrap();
+            assert_eq!(window(&profile), 1_000_000, "the transcript names the model without [1m]: the user's settings do");
+            std::fs::write(root.join(".claude/settings.json"), r#"{"model":"opus"}"#).unwrap();
+            assert_eq!(window(&profile), 200_000, "the project's settings over the user's");
+        }
+        profile.env.insert("ANTHROPIC_MODEL".into(), "opus[1m]".into());
+        assert_eq!(window(&profile), 1_000_000, "the variable over the settings");
+        profile.command = "claude --model sonnet".into();
+        assert_eq!(window(&profile), 200_000, "the flag over the variable");
+        let chosen = r#"{"type":"user","message":{"role":"user","content":"<local-command-stdout>Set model to `opus[1m] (claude-opus-5-5[1m])`</local-command-stdout>"}}"#;
+        std::fs::write(&transcript, format!("{answer}\n{chosen}\n")).unwrap();
+        assert_eq!(window(&profile), 1_000_000, "/model in the session over how it started");
+        let quoted = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"<local-command-stdout>Set model to `sonnet (claude-sonnet-5-5)`</local-command-stdout>"}]}}"#;
+        std::fs::write(&transcript, format!("{answer}\n{chosen}\n{quoted}\n")).unwrap();
+        assert_eq!(window(&profile), 1_000_000, "a tool's output that quotes /model is not one");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

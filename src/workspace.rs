@@ -3165,7 +3165,7 @@ impl Workspace {
                         .filter_map(|(path, n, who, before)| {
                             let transcript = who.own_transcript(&path)?;
                             let written = std::fs::metadata(&transcript).and_then(|m| m.modified()).ok();
-                            (written != before).then(|| who.profile.adapter().usage(&transcript)).flatten().map(|usage| (path, n, written, usage.fill()))
+                            (written != before).then(|| who.usage_of(&path, &transcript)).flatten().map(|usage| (path, n, written, usage.fill()))
                         })
                         .collect::<Vec<_>>()
                 })
@@ -3177,7 +3177,7 @@ impl Workspace {
                         .filter_map(|(path, who, before)| {
                             let transcript = who.own_transcript(&path)?;
                             let written = std::fs::metadata(&transcript).and_then(|m| m.modified()).ok();
-                            (written != before).then(|| who.profile.adapter().usage(&transcript)).flatten().map(|usage| (path, written, usage))
+                            (written != before).then(|| who.usage_of(&path, &transcript)).flatten().map(|usage| (path, written, usage))
                         })
                         .collect::<Vec<_>>()
                 })
