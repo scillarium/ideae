@@ -10,7 +10,7 @@ use gpui_kit::{
     App, ClipboardItem, Context, ElementId, EventEmitter, FocusHandle, Focusable, IntoElement,
     KeyDownEvent, KeyUpEvent, Keystroke, KeystrokeEvent, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent, SharedString, Subscription,
-    Task, Window,
+    Task, TouchPhase, Window,
 };
 
 use crate::terminal::appearance::TerminalAppearance;
@@ -895,15 +895,22 @@ impl TerminalState {
             return;
         };
         let delta = event.delta.pixel_delta(geometry.cell.height).y / geometry.cell.height;
-        if self.reports_mouse(event.modifiers) {
+        if event.touch_phase == TouchPhase::Started {
             self.scroll.reset();
-            let action = if delta > 0.0 {
-                MouseAction::ScrollUp
-            } else {
-                MouseAction::ScrollDown
-            };
-            if delta != 0.0 {
-                self.report_mouse(action, None, event.modifiers, event.position, window, cx);
+        }
+        if self.reports_mouse(event.modifiers) {
+            // ideae patch: a report per whole line, as on the main screen: a
+            // trackpad sends many events of a pixel or two, and a report for
+            // each scrolled the program a line (or its own step) every time.
+            if let Some(ScrollRequest::Lines(lines)) = self.scroll.push(delta) {
+                let action = if lines < 0 {
+                    MouseAction::ScrollUp
+                } else {
+                    MouseAction::ScrollDown
+                };
+                for _ in 0..lines.unsigned_abs().min(64) {
+                    self.report_mouse(action, None, event.modifiers, event.position, window, cx);
+                }
             }
             return;
         }
