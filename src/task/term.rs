@@ -388,8 +388,16 @@ mod tests {
         }
         assert_eq!(reports(), vec![MouseAction::ScrollUp; 2]);
         wheel(-line * 3., cx);
-        let reports = reports();
-        assert_eq!(reports.len(), 5, "three lines down are three reports");
-        assert!(reports[2..].iter().all(|action| *action == MouseAction::ScrollDown));
+        assert_eq!(reports().len(), 5, "three lines down are three reports");
+        assert!(reports()[2..].iter().all(|action| *action == MouseAction::ScrollDown));
+        // A wheel's notch, three lines on Linux, is one report as in xterm.
+        for lines in [3., -3.] {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.scroll("terminal", ScrollDelta::Lines(point(0., lines)), cx);
+            })
+            .unwrap();
+            settle(cx);
+        }
+        assert_eq!(reports()[5..], [MouseAction::ScrollUp, MouseAction::ScrollDown]);
     }
 }
