@@ -109,7 +109,11 @@ fn serve_beating(listener: TcpListener, verify: Arc<Verify>, ask: Arc<Ask>, beat
             }
             let (verify, ask, done) = (verify.clone(), ask.clone(), open.clone());
             let spawned = std::thread::Builder::new().name("mcp-http-call".into()).spawn(move || {
+                let end = stream.try_clone();
                 let _ = handle(stream, port, &*verify, ask, beat);
+                if let Ok(end) = end {
+                    close_gently(end);
+                }
                 done.fetch_sub(1, Ordering::Relaxed);
             });
             if spawned.is_err() {
@@ -118,6 +122,22 @@ fn serve_beating(listener: TcpListener, verify: Arc<Verify>, ask: Arc<Ask>, beat
         }
     })?;
     Ok(())
+}
+
+/// The answer sent, the connection ended without a reset: what the client
+/// sent and was not read (a refused request's body) is read and dropped
+/// first, or Windows resets it and the client loses the answer.
+fn close_gently(mut stream: TcpStream) {
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let mut rest = [0u8; 8192];
+    let mut left = 1 << 20;
+    while left > 0 {
+        match stream.read(&mut rest) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => left -= n.min(left),
+        }
+    }
 }
 
 struct Head {
