@@ -752,6 +752,7 @@ fn open(shared: &Shared, client: u64, id: String, spec: Spec, size: Size) {
 fn pump(shared: Shared, id: String, handle: Arc<Mutex<Box<dyn ByteHandle>>>, sink: Arc<DetachedSink>) {
     let mut finished_at: Option<Instant> = None;
     let mut behind_since: Option<Instant> = None;
+    let mut active_at = Instant::now();
     loop {
         {
             let mut s = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -772,7 +773,12 @@ fn pump(shared: Shared, id: String, handle: Arc<Mutex<Box<dyn ByteHandle>>>, sin
                 behind_since = None;
             }
         }
-        let batch = sink.next(Duration::from_millis(200));
+        // Output, a write, the end of the reader wake it at once; the wait is
+        // for a program that ended while something it started holds its
+        // terminal. A session quiet for a while looks for that less often:
+        // every terminal of every task woke the daemon five times a second.
+        let wait = if active_at.elapsed() < Duration::from_secs(10) { Duration::from_millis(200) } else { Duration::from_secs(2) };
+        let batch = sink.next(wait);
         let mut s = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(session) = s.sessions.get_mut(&id) else { return };
         if !Arc::ptr_eq(&session.handle, &handle) {
@@ -781,6 +787,9 @@ fn pump(shared: Shared, id: String, handle: Arc<Mutex<Box<dyn ByteHandle>>>, sin
         let mut frames = Vec::new();
         if !batch.output.is_empty() {
             session.spoke = Some(Instant::now());
+        }
+        if !batch.output.is_empty() || batch.writable || !session.pending.is_empty() {
+            active_at = Instant::now();
         }
         for chunk in &batch.output {
             if session.pipe.is_none() {

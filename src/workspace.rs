@@ -368,7 +368,7 @@ pub struct Workspace {
     /// The state as last written, to write only changes.
     /// The state as last written, and the number of the save that wrote it:
     /// a write that comes after a later one is dropped.
-    last_saved: std::sync::Arc<std::sync::Mutex<(u64, String)>>,
+    last_saved: std::sync::Arc<std::sync::Mutex<LastSaved>>,
     save_seq: u64,
     /// Tasks open in the last run and not loaded yet, the next one last.
     restoring: Vec<PathBuf>,
@@ -669,6 +669,7 @@ impl Workspace {
                     for view in this.views() {
                         view.update(cx, |t, cx| t.autosave_all(cx));
                     }
+                    crate::procs::trim_memory();
                 } else {
                     this.window_left = None;
                     // Back at the window: the task in view has its servers again.
@@ -1936,6 +1937,7 @@ impl Workspace {
             }
         }
         self.save_later(cx);
+        crate::procs::trim_memory_later();
         cx.notify();
     }
 
@@ -3788,25 +3790,48 @@ impl Workspace {
     }
 }
 
-/// "DEV-123" at the start of a title.
+/// What was last saved: its turn, the text written, and what it was made
+/// of before the store was asked, the same unless the model changed.
+#[derive(Default)]
+pub(crate) struct LastSaved {
+    seq: u64,
+    json: String,
+    made_of: String,
+}
+
 /// Writes the state when it is not what was written last, saves in the
 /// order they were asked for.
 /// The store first (crate::machine), then state.json with its rev.
 /// `snapshot`: the state, and where the model was when it was taken (crate::machine::taken_in).
-fn write_state(last: &std::sync::Mutex<(u64, String)>, seq: u64, (mut snapshot, taken_in, aside): (State, u64, Vec<PathBuf>)) {
+fn write_state(last: &std::sync::Mutex<LastSaved>, seq: u64, (mut snapshot, taken_in, aside): (State, u64, Vec<PathBuf>)) {
     let mut last = last.lock().unwrap();
-    if seq < last.0 {
+    if seq < last.seq {
         return;
     }
-    last.0 = seq;
-    crate::machine::sync(&mut snapshot, taken_in, &aside);
+    last.seq = seq;
+    // Saved every few seconds whatever happened: nothing changed, neither the
+    // daemon is asked nor the file written.
+    let made_of = format!("{taken_in} {aside:?} {}", serde_json::to_string(&snapshot).unwrap_or_default());
+    // Another machine's store that an earlier save did not reach is brought now.
+    if crate::machine::remote_owed() {
+        last.made_of.clear();
+    }
+    if made_of == last.made_of {
+        return;
+    }
+    let brought = crate::machine::sync(&mut snapshot, taken_in, &aside);
     let json = serde_json::to_string_pretty(&snapshot).unwrap_or_default();
-    if json != last.1 {
+    if json != last.json {
         match state::save(&json) {
-            Ok(()) => last.1 = json,
-            Err(e) => eprintln!("saving state: {e}"),
+            Ok(()) => last.json = json,
+            Err(e) => {
+                eprintln!("saving state: {e}");
+                last.made_of.clear();
+                return;
+            }
         }
     }
+    last.made_of = if brought { made_of } else { String::new() };
 }
 
 /// The repository a path is in: its main worktree, or the path itself.

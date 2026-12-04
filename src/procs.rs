@@ -28,6 +28,54 @@ pub fn on_thread<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) ->
 }
 
 
+/// glibc's malloc gives each thread that allocates an arena of its own, up
+/// to eight per core: 32 pool threads hold over a hundred MB of freed
+/// memory that is never given back. Two arenas are plenty for a UI. Call
+/// first in `main`, before any thread starts. MALLOC_ARENA_MAX set by the
+/// user wins: glibc read it already.
+pub fn tune_malloc() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        // SAFETY: mallopt only sets a parameter of the allocator.
+        unsafe {
+            libc::mallopt(libc::M_ARENA_MAX, 2);
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+static TRIM_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Something large went (a task paused, a tab closed, servers asleep): the
+/// memory malloc keeps of it is given back the next time the window is
+/// left ([`trim_memory`]). Not now: a trim holds the arena the UI thread
+/// allocates from while it walks it, which would hold up a frame.
+pub fn trim_memory_later() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    TRIM_WANTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The window was left: what malloc holds free goes back to the system,
+/// otherwise kept for the next allocation however long that waits. On a
+/// thread of its own, when something large went since the last time.
+pub fn trim_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        use std::sync::atomic::Ordering;
+        if !TRIM_WANTED.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        std::thread::spawn(|| {
+            // What was let go of is dropped at the end of the frame, or later on its own thread.
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            // SAFETY: malloc_trim only releases free pages of the heap.
+            unsafe {
+                libc::malloc_trim(0);
+            }
+        });
+    }
+}
+
 /// Started from the Dock or a launcher, the app has the session's bare
 /// environment: none of what the user's shell profile sets (PATH with go,
 /// cargo and node in it, JAVA_HOME, ANDROID_HOME), so language servers and
@@ -587,23 +635,85 @@ pub fn end_if_stuck() {
 #[cfg_attr(not(unix), allow(dead_code))]
 static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The end of a pipe the handler writes to, for [`quit_signalled`] to wake on.
+#[cfg(unix)]
+static QUIT_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
 #[cfg(unix)]
 extern "C" fn on_quit_signal(_: libc::c_int) {
     QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+    let fd = QUIT_PIPE.load(std::sync::atomic::Ordering::Relaxed);
+    if fd >= 0 {
+        // SAFETY: write is async-signal-safe; a full pipe has the news already.
+        unsafe { libc::write(fd, [1u8].as_ptr().cast(), 1) };
+    }
 }
 
 /// SIGTERM, SIGHUP and SIGINT ask the app to quit instead of killing it,
 /// so it saves and ends its terminals' sessions first.
 pub fn catch_quit_signals() {
     #[cfg(unix)]
-    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
-        // SAFETY: the handler only stores to an atomic.
-        unsafe { libc::signal(signal, on_quit_signal as *const () as libc::sighandler_t) };
+    {
+        let mut fds = [-1; 2];
+        // SAFETY: pipe fills the two descriptors it is given.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } == 0 {
+            for fd in fds {
+                // SAFETY: fcntl on a descriptor just made.
+                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+            }
+            // A handler never waits: signals that come after the reader stopped find the pipe full.
+            // SAFETY: as above.
+            unsafe { libc::fcntl(fds[1], libc::F_SETFL, libc::fcntl(fds[1], libc::F_GETFL) | libc::O_NONBLOCK) };
+            QUIT_PIPE.store(fds[1], std::sync::atomic::Ordering::Relaxed);
+            QUIT_READ.store(fds[0], std::sync::atomic::Ordering::Relaxed);
+        }
+        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+            // SAFETY: the handler only stores to an atomic and writes to a pipe.
+            unsafe { libc::signal(signal, on_quit_signal as *const () as libc::sighandler_t) };
+        }
     }
 }
 
+#[cfg(unix)]
+static QUIT_READ: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
 pub fn quit_requested() -> bool {
     QUIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Done when a quit signal comes, waited for on a thread of its own rather
+/// than asked every 200 ms for as long as the app runs. Never, where there
+/// are no signals.
+pub fn quit_signalled() -> impl std::future::Future<Output = ()> {
+    let (tx, rx) = async_channel::bounded::<()>(1);
+    // Never closed, whatever becomes of the thread: a closed channel would read as a quit.
+    std::mem::forget(tx.clone());
+    #[cfg(unix)]
+    let fd = QUIT_READ.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(unix))]
+    let fd = -1;
+    if fd >= 0 {
+        #[cfg(unix)]
+        let _ = std::thread::Builder::new().name("quit-signal".into()).spawn(move || {
+            let mut byte = 0u8;
+            loop {
+                if quit_requested() {
+                    let _ = tx.send_blocking(());
+                    return;
+                }
+                // SAFETY: reads one byte into a local.
+                let n = unsafe { libc::read(fd, (&raw mut byte).cast(), 1) };
+                if n == 0 || (n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted) {
+                    return;
+                }
+            }
+        });
+    }
+    #[cfg(not(unix))]
+    drop(tx);
+    async move {
+        let _ = rx.recv().await;
+    }
 }
 
 #[cfg(all(test, unix))]

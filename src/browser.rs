@@ -311,9 +311,16 @@ fn port_of(key: &str) -> u16 {
 }
 
 /// What a task's terminals are told: where its browser is, once a Web tab
-/// opened it.
-pub fn task_env(root: &Path) -> (String, String) {
-    ("IDEAE_BROWSER_CDP".to_string(), format!("http://127.0.0.1:{}", task_port(root)))
+/// opened it. Playwright MCP reads PLAYWRIGHT_MCP_CDP_ENDPOINT itself: without
+/// it each agent's copy launches a Chromium of its own, hundreds of MB, that
+/// has none of the task's logins. One the user set is theirs to keep.
+pub fn task_env(root: &Path) -> Vec<(String, String)> {
+    let endpoint = format!("http://127.0.0.1:{}", task_port(root));
+    let mut env = vec![("IDEAE_BROWSER_CDP".to_string(), endpoint.clone())];
+    if std::env::var_os("PLAYWRIGHT_MCP_CDP_ENDPOINT").is_none() {
+        env.push(("PLAYWRIGHT_MCP_CDP_ENDPOINT".to_string(), endpoint));
+    }
+    env
 }
 
 /// The repository a worktree belongs to: tasks of one share their first
@@ -748,6 +755,21 @@ fn devtools_version(port: u16) -> Option<Value> {
         }
     };
     Some(body)
+}
+
+/// A task's port answers from the start, not only once its Chrome ran and
+/// ended: an agent's Playwright, told of it as it starts, finds a Chrome
+/// whether or not a Web tab was ever opened. Off the UI thread.
+pub fn answer_calls(root: &Path) {
+    let root = root.to_path_buf();
+    let _ = std::thread::Builder::new().name("cdp-answer".into()).spawn(move || {
+        let slot = slot(&Owner::Task(root.clone()));
+        // Under the lock a Chrome is started under: it binds the port, or the waker does.
+        let held = slot.chrome.lock().unwrap();
+        if held.is_none() && slot.waker.lock().unwrap().is_none() {
+            wake_on_call(root, slot.clone());
+        }
+    });
 }
 
 /// While a task's Chrome is ended, its port waits for a call (an agent's

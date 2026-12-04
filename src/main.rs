@@ -616,6 +616,7 @@ fn visible_scrollbars(cx: &mut App) {
 }
 
 fn main() {
+    procs::tune_malloc();
     // Run by Claude Code hooks: forward the event and exit before any UI setup.
     let argv: Vec<String> = std::env::args().collect();
     // Before the file can change under a running process.
@@ -802,14 +803,10 @@ fn main() {
                 cx.activate(true);
             }
             // A quit signal (logout, kill) goes the same way as Exit.
+            let signalled = procs::quit_signalled();
             cx.spawn(async move |cx| {
-                loop {
-                    cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
-                    if procs::quit_requested() {
-                        let _ = cx.update(|cx| cx.quit());
-                        break;
-                    }
-                }
+                signalled.await;
+                let _ = cx.update(|cx| cx.quit());
             })
             .detach();
         });

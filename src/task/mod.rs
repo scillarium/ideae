@@ -819,7 +819,8 @@ impl TaskView {
         #[cfg(not(unix))]
         let deferred = false;
         if !remote {
-            task_env.push(crate::browser::task_env(&root));
+            task_env.extend(crate::browser::task_env(&root));
+            crate::browser::answer_calls(&root);
         }
         // Its tickets, for the first agent and shell as for those started later (terminal_env).
         task_env.extend(ticket_env(&links));
@@ -1586,7 +1587,7 @@ impl TaskView {
         // Its Chrome is on this machine: a terminal elsewhere has a way to it
         // only once it is reached from there (Settings allow it).
         if !crate::hosts::is_remote(&self.root) || self.cdp_reached {
-            env.push(crate::browser::task_env(&self.root));
+            env.extend(crate::browser::task_env(&self.root));
         }
         env.extend(ticket_env(&self.links));
         env
@@ -2220,6 +2221,7 @@ impl TaskView {
 
     fn remove_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.take_tab(ix, window, cx);
+        crate::procs::trim_memory_later();
     }
 
     /// Out of the tabs, and given back: a question's, kept while hidden.

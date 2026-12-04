@@ -372,6 +372,7 @@ impl TaskView {
         }
         self.lsp_asleep = true;
         self.set_language_servers(false, cx);
+        crate::procs::trim_memory_later();
     }
 
     pub fn wake_language_servers(&mut self, cx: &mut Context<Self>) {
@@ -399,15 +400,16 @@ impl TaskView {
         let now = std::time::Instant::now();
         let mut over = Vec::new();
         for (key, client) in self.lsp.entries() {
+            // One that reads no project starts again in a moment: no reason to keep it.
+            let idle = if lsp::starts_at_once(key.0) { idle.min(lsp::QUICK_IDLE) } else { idle };
             if used.iter().any(|u| Arc::ptr_eq(u, &client)) {
                 self.lsp_unused.remove(&key);
-            } else if now.duration_since(*self.lsp_unused.entry(key.clone()).or_insert(now)) >= idle {
+            } else if now.duration_since(*self.lsp_unused.entry(key.clone()).or_insert(now)) >= idle
+                // What its agent asks of them through MCP is use too.
+                && !self.asked_of_lately(idle)
+            {
                 over.push(key);
             }
-        }
-        // What its agent asks of them through MCP is use too.
-        if self.asked_of_lately(idle) {
-            return;
         }
         for key in over {
             self.lsp_unused.remove(&key);
