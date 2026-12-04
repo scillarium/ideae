@@ -1287,15 +1287,21 @@ impl TaskView {
             TerminalEvent::TitleChanged | TerminalEvent::Bell => {
                 let title = state.read(cx).title().clone();
                 let mut of_agent = None;
+                let mut changed = false;
                 if let Some(tab) = this.tabs.iter_mut().find(|t| matches!(&t.kind, TabKind::Terminal(v) if v.read(cx).state == *state)) {
+                    // Claude Code turns a mark before its title about every second while it
+                    // works: each a frame of the whole window, the sidebar and every task's row.
+                    changed = title_text(&tab.shown) != title_text(&title);
                     tab.shown = title;
                     of_agent = tab.agent;
                 }
                 if let (Some(who), TerminalEvent::Bell) = (of_agent, event) {
                     this.agent_signal(who, None, cx);
                 }
-                cx.emit(TaskEvent::Changed);
-                cx.notify();
+                if changed {
+                    cx.emit(TaskEvent::Changed);
+                    cx.notify();
+                }
             }
             TerminalEvent::Notification { title, body } => {
                 if let Some(who) = this.agent_of_terminal(state, cx) {
