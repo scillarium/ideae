@@ -5,6 +5,8 @@
 #[cfg(unix)]
 use std::process::Command;
 #[cfg(unix)]
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 pub use ideae_core::procs::{command, spawn_tied, which};
@@ -84,22 +86,55 @@ pub fn trim_memory() {
 /// shell's directories first. Call before any thread starts.
 #[cfg(unix)]
 pub fn adopt_shell_env() {
-    use std::io::Read as _;
     // Started from a terminal: the environment is the shell's already.
     if std::env::var_os("TERM").is_some() || std::env::var_os("IDEAE_NO_SHELL_ENV").is_some() {
         return;
     }
     let Some(shell) = std::env::var_os("SHELL").filter(|s| !s.is_empty()) else { return };
-    const MARK: &str = "__ideae_env__";
-    let Ok(mut child) = Command::new(shell)
-        .args(["-l", "-i", "-c", &format!("printf {MARK}; env -0; printf {MARK}")])
+    let kept = crate::state::state_dir().join("shell-env");
+    let key = shell_files_key(&shell);
+    // What the shell said the last time, while none of its profiles changed:
+    // taken at once rather than waited for, the shell asked again behind it
+    // for the next start (a profile that reads the time or the network).
+    let cached = std::fs::read(&kept).ok().and_then(|sealed| crate::secrets::open_bytes(SHELL_SEALED, &sealed)).and_then(|bytes| {
+        let at = bytes.iter().position(|b| *b == b'\n')?;
+        (bytes[..at] == *key.as_bytes()).then(|| bytes[at + 1..].to_vec())
+    });
+    let out = match cached {
+        Some(out) => {
+            apply_shell_env(&out);
+            let shell = shell.clone();
+            std::thread::spawn(move || {
+                if let Some(out) = ask_shell(&shell, Duration::from_secs(30)) {
+                    keep_shell_env(&kept, &key, &out);
+                }
+            });
+            return;
+        }
+        // A profile that waits for input or the network must not hold the window.
+        None => ask_shell(&shell, Duration::from_secs(5)),
+    };
+    let Some(out) = out else { return };
+    apply_shell_env(&out);
+    keep_shell_env(&kept, &key, &out);
+}
+
+#[cfg(unix)]
+const SHELL_MARK: &str = "__ideae_env__";
+#[cfg(unix)]
+const SHELL_SEALED: &str = "shell-env v1";
+
+/// What a login shell's environment is, its `env -0` between two marks.
+#[cfg(unix)]
+fn ask_shell(shell: &std::ffi::OsStr, wait: Duration) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let mut child = Command::new(shell)
+        .args(["-l", "-i", "-c", &format!("printf {SHELL_MARK}; env -0; printf {SHELL_MARK}")])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
-    else {
-        return;
-    };
+        .ok()?;
     let mut stdout = child.stdout.take().expect("piped stdout");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -107,15 +142,58 @@ pub fn adopt_shell_env() {
         let _ = stdout.read_to_end(&mut out);
         let _ = tx.send(out);
     });
-    // A profile that waits for input or the network must not hold the window.
-    let out = rx.recv_timeout(Duration::from_secs(5));
+    let out = rx.recv_timeout(wait);
     let _ = child.kill();
     let _ = child.wait();
-    let Ok(out) = out else { return };
-    for (name, value) in shell_env_changes(&String::from_utf8_lossy(&out), MARK, |name| std::env::var(name).ok()) {
-        // SAFETY: main calls this before it starts any thread; the reader above has ended.
+    out.ok().filter(|out| String::from_utf8_lossy(out).matches(SHELL_MARK).count() >= 2)
+}
+
+#[cfg(unix)]
+fn apply_shell_env(out: &[u8]) {
+    for (name, value) in shell_env_changes(&String::from_utf8_lossy(out), SHELL_MARK, |name| std::env::var(name).ok()) {
+        // SAFETY: main calls this before it starts any thread; the reader has ended.
         unsafe { std::env::set_var(name, value) };
     }
+}
+
+/// Kept for the user alone and sealed for this machine, as agents' keys are
+/// ([`crate::secrets`]): a profile may export tokens.
+#[cfg(unix)]
+fn keep_shell_env(path: &Path, key: &str, out: &[u8]) {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let Some(sealed) = crate::secrets::seal_bytes(SHELL_SEALED, &[key.as_bytes(), b"\n", out].concat()) else { return };
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+    let fresh = path.with_extension(format!("new{}", std::process::id()));
+    let _ = std::fs::remove_file(&fresh);
+    let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&fresh).and_then(|mut file| file.write_all(&sealed));
+    if written.is_err() || std::fs::rename(&fresh, path).is_err() {
+        let _ = std::fs::remove_file(&fresh);
+    }
+}
+
+/// The shell and the times of the files a login shell reads: when one
+/// changes, what was kept of it is not taken.
+#[cfg(unix)]
+fn shell_files_key(shell: &std::ffi::OsStr) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let zdot = std::env::var_os("ZDOTDIR").map(PathBuf::from).unwrap_or_else(|| home.clone());
+    let mut files: Vec<PathBuf> = [".profile", ".bash_profile", ".bash_login", ".bashrc", ".config/fish/config.fish", ".config/fish/conf.d"].iter().map(|f| home.join(f)).collect();
+    files.extend([".zshenv", ".zprofile", ".zshrc", ".zlogin"].iter().map(|f| zdot.join(f)));
+    files.extend(["/etc/profile", "/etc/profile.d", "/etc/environment", "/etc/bash.bashrc", "/etc/zsh/zshenv", "/etc/zsh/zprofile", "/etc/zsh/zshrc", "/etc/zshenv", "/etc/zprofile", "/etc/zshrc"].iter().map(PathBuf::from));
+    // A profile can start an ssh-agent and name its socket: it lasts until the machine stops.
+    #[cfg(target_os = "linux")]
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    #[cfg(not(target_os = "linux"))]
+    let boot = Command::new("sysctl").args(["-n", "kern.boottime"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let mut key = format!("1 {} {}", boot.trim(), shell.to_string_lossy());
+    for file in files {
+        if let Ok(meta) = std::fs::metadata(&file) {
+            let at = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+            key.push_str(&format!(" {}:{at}:{}", file.display(), meta.len()));
+        }
+    }
+    key.replace('\n', " ")
 }
 
 #[cfg(not(unix))]

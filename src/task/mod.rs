@@ -1003,7 +1003,14 @@ impl TaskView {
                         this.apply_patch(patch, cx);
                     }
                     if this.light != light {
+                        let outdated = light.is_some();
                         this.light = light;
+                        this.changes.update(cx, |changes, cx| {
+                            if changes.outdated != outdated {
+                                changes.outdated = outdated;
+                                cx.notify();
+                            }
+                        });
                         cx.emit(TaskEvent::Changed);
                         cx.notify();
                     }
@@ -1429,9 +1436,17 @@ impl TaskView {
 
     /// Files dropped on the window from a file manager open as tabs.
     pub fn open_dropped(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        for path in paths.iter().filter(|p| p.is_file()) {
-            self.open_file_as(path.clone(), 0, 0, OpenAs::Kept, window, cx);
-        }
+        let paths = paths.to_vec();
+        let files = cx.background_spawn(async move { paths.into_iter().filter(|p| p.is_file()).collect::<Vec<_>>() });
+        cx.spawn_in(window, async move |this, cx| {
+            let files = files.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                for path in files {
+                    this.open_file_as(path, 0, 0, OpenAs::Kept, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn open_finder(&mut self, kind: crate::finder::FinderKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -2230,14 +2245,25 @@ impl TaskView {
         }
     }
 
+    /// The last closed tab whose file is still there; those gone are dropped.
     pub fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        while let Some(closed) = self.closed.pop() {
-            if closed.path.is_file() {
-                self.current = if self.has(closed.pane) { closed.pane } else { self.current };
-                self.open_file_as(closed.path, closed.line, closed.col, OpenAs::Kept, window, cx);
-                return;
-            }
-        }
+        let paths: Vec<PathBuf> = self.closed.iter().map(|c| c.path.clone()).collect();
+        let looked = cx.background_spawn(async move {
+            let there: HashSet<PathBuf> = paths.iter().filter(|p| p.is_file()).cloned().collect();
+            (paths.into_iter().collect::<HashSet<_>>(), there)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (asked, there) = looked.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Those found gone go; one closed while they were looked for stays.
+                this.closed.retain(|c| !asked.contains(&c.path) || there.contains(&c.path));
+                let Some(at) = this.closed.iter().rposition(|c| there.contains(&c.path)) else { return };
+                let closed = this.closed.remove(at);
+                this.current = if this.has(closed.pane) { closed.pane } else { this.current };
+                this.open_file_as(closed.path, closed.line, closed.col, OpenAs::Kept, window, cx);
+            });
+        })
+        .detach();
     }
 
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {

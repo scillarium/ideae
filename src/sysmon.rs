@@ -432,6 +432,11 @@ impl Sampler {
         let now = Instant::now();
         let elapsed = self.at.map_or(0., |at| now.duration_since(at).as_secs_f32());
         self.at = Some(now);
+        // After a pause a process's time is not compared with what a pid had
+        // before it: that may be another process now.
+        if elapsed > 10. {
+            self.ticks.clear();
+        }
         // Without a start time a pid could have been taken again while paused.
         #[cfg(not(target_os = "linux"))]
         if elapsed > 10. {

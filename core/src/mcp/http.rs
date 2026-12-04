@@ -136,6 +136,24 @@ impl Head {
     }
 }
 
+/// A request read whole within its time: a client that sends a byte now
+/// and then holds a connection no longer than one that sends nothing.
+struct Within {
+    stream: TcpStream,
+    until: std::time::Instant,
+}
+
+impl io::Read for Within {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
+}
+
 fn read_head(reader: &mut impl io::BufRead) -> Option<Head> {
     let mut lines = Vec::new();
     let mut read = 0;
@@ -186,7 +204,8 @@ fn handle(mut stream: TcpStream, port: u16, verify: &Verify, ask: Arc<Ask>, beat
     // A client that sends nothing holds nothing long.
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
-    let mut reader = BufReader::new(stream.try_clone()?.take((MAX_HEAD + MAX_BODY) as u64));
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let mut reader = BufReader::new(Within { stream: stream.try_clone()?, until }.take((MAX_HEAD + MAX_BODY) as u64));
     let Some(head) = read_head(&mut reader) else {
         return refuse(&mut stream, "400 Bad Request", "not a request");
     };
@@ -251,10 +270,24 @@ fn call_streamed(mut stream: TcpStream, msg: Value, who: Who, ask: Arc<Ask>, bea
     stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n")?;
     let progress = msg.pointer("/params/_meta/progressToken").cloned();
     let id = msg.get("id").cloned().unwrap_or(Value::Null);
+    // A call goes on in the window when its agent has gone (cancelled, ended):
+    // those still asking are counted, so that calls dropped do not pile up.
+    static ASKING: AtomicUsize = AtomicUsize::new(0);
+    if ASKING.fetch_add(1, Ordering::Relaxed) >= MAX_OPEN {
+        ASKING.fetch_sub(1, Ordering::Relaxed);
+        let busy = json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "ideae's window has too many calls under way" } });
+        stream.write_all(event(&busy).as_bytes())?;
+        return stream.flush();
+    }
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new().name("mcp-http-ask".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("mcp-http-ask".into()).spawn(move || {
         let _ = tx.send(super::reply(&msg, &who, &|request| ask(request)));
-    })?;
+        ASKING.fetch_sub(1, Ordering::Relaxed);
+    });
+    if let Err(e) = spawned {
+        ASKING.fetch_sub(1, Ordering::Relaxed);
+        return Err(e);
+    }
     let mut beats = 0u64;
     let reply = loop {
         match rx.recv_timeout(beat) {

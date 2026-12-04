@@ -281,6 +281,7 @@ impl TaskView {
             .relative()
             .flex_1()
             .min_h_0()
+            .when(self.light.is_some(), |this| this.opacity(0.5))
             .child(uniform_list("changed-files-list", rows_len, item).size_full().track_scroll(&self.changes_scroll))
             .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.changes_scroll))
     }

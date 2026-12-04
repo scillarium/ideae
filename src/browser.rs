@@ -375,17 +375,31 @@ pub fn forget(root: &Path) {
     let owner = Owner::Task(root.to_path_buf());
     let slot = SLOTS.get().and_then(|slots| slots.lock().ok()?.remove(&owner));
     if let Some(slot) = slot {
-        if let Some(stop) = slot.waker.lock().unwrap().take() {
-            stop.store(true, Ordering::SeqCst);
-            // Out of its wait for a call, it lets go of the port.
-            let _ = TcpStream::connect_timeout(&([127, 0, 0, 1], task_port(root)).into(), Duration::from_millis(200));
-        }
-        let chrome = slot.chrome.lock().ok().and_then(|mut c| c.take());
-        if let Some(chrome) = chrome {
-            chrome.close();
-        }
+        end_slot(&slot, root);
     }
     let _ = std::fs::remove_dir_all(profile_of(root));
+}
+
+/// A task paused: its Chrome ends and its port answers no more, its
+/// profile kept for when it goes on. Blocks for a moment: off the UI thread.
+pub fn pause(root: &Path) {
+    let owner = Owner::Task(root.to_path_buf());
+    let slot = SLOTS.get().and_then(|slots| slots.lock().ok()?.get(&owner).cloned());
+    if let Some(slot) = slot {
+        end_slot(&slot, root);
+    }
+}
+
+fn end_slot(slot: &Slot, root: &Path) {
+    if let Some(stop) = slot.waker.lock().unwrap().take() {
+        stop.store(true, Ordering::SeqCst);
+        // Out of its wait for a call, it lets go of the port.
+        let _ = TcpStream::connect_timeout(&([127, 0, 0, 1], task_port(root)).into(), Duration::from_millis(200));
+    }
+    let chrome = slot.chrome.lock().ok().and_then(|mut c| c.take());
+    if let Some(chrome) = chrome {
+        chrome.close();
+    }
 }
 
 /// The user's browsers' profiles, in the state's folder: a run with a state
@@ -789,6 +803,10 @@ fn devtools_version(port: u16) -> Option<Value> {
 pub fn answer_calls(root: &Path) {
     let root = root.to_path_buf();
     let _ = std::thread::Builder::new().name("cdp-answer".into()).spawn(move || {
+        // Deleted as it was opened: no slot made again for it.
+        if !root.is_dir() {
+            return;
+        }
         let slot = slot(&Owner::Task(root.clone()));
         // Under the lock a Chrome is started under: it binds the port, or the waker does.
         let held = slot.chrome.lock().unwrap();
@@ -886,10 +904,20 @@ fn ws_config() -> WebSocketConfig {
 /// A browser-level DevTools connection: a WebSocket of its own to a port,
 /// or a channel of the user's Chrome's pipe.
 fn connect(chrome: &Chrome) -> Result<Socket> {
+    connect_within(chrome, None)
+}
+
+/// With `wait`, a Chrome that does not answer in that time is an error.
+fn connect_within(chrome: &Chrome, wait: Option<Duration>) -> Result<Socket> {
     if let Some(pipe) = &chrome.pipe {
-        return Ok(Socket { wire: Wire::Pipe { channel: pipe.channel()?, timeout: None }, session: None });
+        return Ok(Socket { wire: Wire::Pipe { channel: pipe.channel()?, timeout: wait }, session: None });
     }
-    let stream = TcpStream::connect(("127.0.0.1", chrome.port))?;
+    let stream = match wait {
+        Some(wait) => TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], chrome.port)), wait)?,
+        None => TcpStream::connect(("127.0.0.1", chrome.port))?,
+    };
+    stream.set_read_timeout(wait)?;
+    stream.set_write_timeout(wait)?;
     stream.set_nodelay(true)?;
     let url = format!("ws://127.0.0.1:{}{}", chrome.port, chrome.ws_path);
     let (ws, _) =
@@ -1458,8 +1486,21 @@ impl Drop for OpenPage {
 /// an agent's Playwright, at the task's port, which ending it would leave
 /// with no browser in the middle of its work.
 fn driven(chrome: &Chrome) -> bool {
-    let Ok(mut socket) = connect(chrome) else { return false };
-    let Ok(targets) = socket.call("Target.getTargets", json!({}), &mut Vec::new()) else { return false };
+    // A Chrome that does not answer is driven by nobody: it is ended.
+    let wait = Duration::from_secs(5);
+    let Ok(mut socket) = connect_within(chrome, Some(wait)) else { return false };
+    let Ok(id) = socket.send("Target.getTargets", json!({})) else { return false };
+    let until = Instant::now() + wait;
+    let targets = loop {
+        if Instant::now() > until {
+            return false;
+        }
+        match socket.read() {
+            Ok(Some(mut msg)) if msg["id"].as_u64() == Some(id) => break msg["result"].take(),
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    };
     targets["targetInfos"].as_array().into_iter().flatten().any(|t| t["type"] != "browser" && t["attached"] == true)
 }
 

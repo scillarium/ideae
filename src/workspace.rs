@@ -1104,14 +1104,31 @@ impl Workspace {
                     break;
                 }
             }
-            // Sessions no task shows any more (closed while the window was gone).
+            // Sessions no task shows any more (closed while the window was gone),
+            // once every task's tabs are back: a task whose files are still being
+            // read has not made its shells' and services' tabs yet. Not at all if
+            // that takes long (a stalled disk): a session too many is left running.
             #[cfg(unix)]
-            let _ = this.update(cx, |this, cx| {
-                if let Some(daemon) = crate::daemon::client::get() {
-                    let keep = this.views().iter().flat_map(|v| v.read(cx).sessions(cx)).collect();
-                    daemon.prune(keep);
+            {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                loop {
+                    let Ok(waiting) = this.update(cx, |this, cx| this.views().iter().any(|v| v.read(cx).is_restoring())) else { return };
+                    if !waiting || std::time::Instant::now() > deadline {
+                        break;
+                    }
+                    cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
                 }
-            });
+                let _ = this.update(cx, |this, cx| {
+                    if this.views().iter().any(|v| v.read(cx).is_restoring()) {
+                        return;
+                    }
+                    if let Some(daemon) = crate::daemon::client::get() {
+                        let keep = this.views().iter().flat_map(|v| v.read(cx).sessions(cx)).collect();
+                        daemon.prune(keep);
+                    }
+                });
+            }
+            // Reports for a question's agent go to its tab, restored with the files.
             drop(restored_tx);
         })
         .detach();

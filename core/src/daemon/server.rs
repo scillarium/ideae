@@ -913,9 +913,15 @@ fn serve_mcp(taken: Option<std::net::TcpListener>) {
     let key: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
     let verify = move |root: &std::path::Path, token: &str| {
         let mut key = key.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if key.is_none() {
-            *key = std::fs::read(crate::mcp::key_file()).ok().filter(|k| k.len() == 32);
+        if key.as_deref().is_some_and(|key| crate::mcp::token_ok_with(key, root, token)) {
+            return true;
         }
+        // Not read yet, or made anew by the window since (its state's folder emptied).
+        let read = std::fs::read(crate::mcp::key_file()).ok().filter(|k| k.len() == 32);
+        if read.is_none() || read == *key {
+            return false;
+        }
+        *key = read;
         key.as_deref().is_some_and(|key| crate::mcp::token_ok_with(key, root, token))
     };
     let window = crate::mcp::window_socket().display().to_string();

@@ -117,7 +117,26 @@ pub fn server_for(root: &Path) -> Option<(String, Vec<String>, Vec<(String, Stri
 /// What a Claude Code agent of this machine reaches ideae's server over
 /// HTTP by, at the daemon's `port`: the variables [`ideae_core::mcp::http::claude_config`] names.
 pub fn http_env(root: &Path, port: u16) -> Vec<(String, String)> {
-    vec![(PORT_ENV.to_string(), port.to_string()), (ID_ENV.to_string(), ideae_core::mcp::http::encode_root(root))]
+    let mut env = vec![(PORT_ENV.to_string(), port.to_string()), (ID_ENV.to_string(), ideae_core::mcp::http::encode_root(root))];
+    // A proxy of the user's (HTTP_PROXY) would be asked for the loopback too.
+    for name in ["NO_PROXY", "no_proxy"] {
+        env.push((name.to_string(), with_loopback(std::env::var(name).ok().as_deref())));
+    }
+    env
+}
+
+/// A proxy exclusion list with this machine's loopback in it.
+fn with_loopback(list: Option<&str>) -> String {
+    let mut list = list.unwrap_or_default().trim().to_string();
+    for host in ["127.0.0.1", "localhost"] {
+        if !list.split(',').any(|h| h.trim().eq_ignore_ascii_case(host)) {
+            if !list.is_empty() {
+                list.push(',');
+            }
+            list.push_str(host);
+        }
+    }
+    list
 }
 
 #[cfg(unix)]
@@ -227,6 +246,13 @@ fn unkeyed(text: &str, host: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_loopback_is_kept_from_a_proxy() {
+        assert_eq!(with_loopback(None), "127.0.0.1,localhost");
+        assert_eq!(with_loopback(Some(".corp.example")), ".corp.example,127.0.0.1,localhost");
+        assert_eq!(with_loopback(Some("LOCALHOST, 127.0.0.1")), "LOCALHOST, 127.0.0.1");
+    }
 
     /// What an agent there asks names its files as they are there, and so
     /// does what it is told; the window keys them.

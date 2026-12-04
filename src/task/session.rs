@@ -210,6 +210,11 @@ impl TaskView {
 
     /// The daemon sessions of this task's terminals.
     #[cfg_attr(not(unix), allow(dead_code))]
+    /// Its saved tabs are not all back yet: their files are being read.
+    pub fn is_restoring(&self) -> bool {
+        self.restoring.is_some()
+    }
+
     pub fn sessions(&self, cx: &App) -> Vec<String> {
         self.all_tabs()
             .filter_map(|t| match &t.kind {
@@ -273,6 +278,11 @@ impl TaskView {
     pub(super) fn end(&mut self, strays: bool, cx: &mut Context<Self>) {
         self.save_all_now(cx);
         self.auto.stop();
+        // Its Chrome and the port that would start it again (at quit, browser::quit ends them all).
+        if strays && !crate::hosts::is_remote(&self.root) {
+            let root = self.root.clone();
+            cx.background_spawn(async move { crate::browser::pause(&root) }).detach();
+        }
         for tab in self.all_tabs() {
             if let TabKind::File(file) = &tab.kind {
                 file.update(cx, |f, cx| f.end_sql(cx));

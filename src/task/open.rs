@@ -47,8 +47,23 @@ impl TaskView {
         let before = self.opening.replace(opened);
         cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
+            // In order, but not behind a read that hangs (a stalled ssh link,
+            // a FIFO): a second after its own, this one opens anyway.
             if let Some(before) = before {
-                let _ = before.recv().await;
+                let (go, gone) = async_channel::bounded::<()>(2);
+                let after_before = go.clone();
+                cx.background_spawn(async move {
+                    let _ = before.recv().await;
+                    let _ = after_before.send(()).await;
+                })
+                .detach();
+                let timer = cx.background_executor().timer(std::time::Duration::from_secs(1));
+                cx.background_spawn(async move {
+                    timer.await;
+                    let _ = go.send(()).await;
+                })
+                .detach();
+                let _ = gone.recv().await;
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 let was = std::mem::replace(&mut this.navigating, navigating);
@@ -200,6 +215,7 @@ impl TaskView {
             cursor_line: line,
             cursor_col: col,
             _blame: Task::ready(()),
+            _reload: Task::ready(()),
             annotate: false,
             annotations: None,
             blame_hover: None,
