@@ -423,6 +423,8 @@ pub struct Workspace {
     /// What each task changed since its fork, by worktree path: tasks of
     /// a project that touch the same files are marked before they clash.
     pub touched: std::collections::HashMap<PathBuf, std::collections::BTreeSet<String>>,
+    /// What was read of the tasks not loaded, for `refresh_touched`.
+    touched_read: std::sync::Arc<std::sync::Mutex<git::TouchedCache>>,
     /// Of those, the ones two tasks of a project both changed, by task.
     shared: std::collections::HashMap<PathBuf, Vec<(PathBuf, Vec<String>)>>,
     /// When each project's base branch was last fetched in the background.
@@ -469,7 +471,7 @@ pub struct Workspace {
     judging: std::collections::HashMap<String, (variants::RunSlot, Task<()>)>,
     judged: std::collections::HashSet<String>,
     stale_verdicts: std::collections::HashSet<String>,
-    read_variants_again: bool,
+    read_variants_again: Option<bool>,
     /// A picture of each variant's site, taken when the judge looked: by
     /// worktree path.
     shots: std::collections::HashMap<PathBuf, PathBuf>,
@@ -831,7 +833,7 @@ impl Workspace {
                     this.check_build(window, cx);
                     // While an agent of the group in view works; a turn's end reads it too.
                     if this.active_group.clone().is_some_and(|group| !this.group_settled(&group, cx)) {
-                        this.refresh_variant_info(window, cx);
+                        this.refresh_variant_info(false, window, cx);
                     }
                     if n == 1 {
                         this.welcome_agents(window, cx);
@@ -979,7 +981,7 @@ impl Workspace {
             judging: Default::default(),
             judged: Default::default(),
             stale_verdicts: Default::default(),
-            read_variants_again: false,
+            read_variants_again: None,
             shots: Default::default(),
             reading_variants: false,
             sysmon: {
@@ -1011,6 +1013,7 @@ impl Workspace {
             rebuilding: false,
             keep_terminals: false,
             touched: Default::default(),
+            touched_read: Default::default(),
             shared: Default::default(),
             fetched: Default::default(),
             ticket_trouble: Default::default(),
@@ -1595,22 +1598,32 @@ impl Workspace {
         // A remote project's too, once its host is connected: gh is asked here,
         // of the repository its origin there names.
         for p in self.projects.iter_mut().filter(|p| p.values().pull_requests && crate::hostfs::reachable(&p.path)) {
-            for t in &mut p.tasks {
-                if t.main || t.busy.is_some() {
-                    continue;
-                }
+            // One task of the repository due, and those still open are asked with it, in
+            // the one question for its branches: else each falls due on a tick of its own.
+            let mut stale = Vec::with_capacity(p.tasks.len());
+            for t in &p.tasks {
                 let every = match &t.pr {
                     Some(pr) if matches!(pr.state, PrState::Merged | PrState::Closed) => Duration::from_secs(3600),
                     _ if t.view.is_some() => Duration::from_secs(120),
                     _ => Duration::from_secs(600),
                 };
                 let active = self.active.as_deref() == Some(t.path.as_path());
-                let stale = t.pr_checked.is_none_or(|at| at.elapsed() >= every || (now && active && at.elapsed() > Duration::from_secs(20)));
-                if stale && (!now || active) {
+                let due = t.pr_checked.is_none_or(|at| at.elapsed() >= every || (now && active && at.elapsed() > Duration::from_secs(20)));
+                stale.push(!t.main && t.busy.is_none() && due && (!now || active));
+            }
+            if !stale.contains(&true) {
+                continue;
+            }
+            for (t, stale) in p.tasks.iter_mut().zip(stale) {
+                if t.main || t.busy.is_some() {
+                    continue;
+                }
+                let settled = t.pr.as_ref().is_some_and(|pr| matches!(pr.state, PrState::Merged | PrState::Closed));
+                if stale || !settled {
                     t.pr_checked = Some(std::time::Instant::now());
                     due.push((p.path.clone(), t.path.clone(), t.branch.clone()));
                     // A review's branch is a colleague's: what they push since, fetched with it.
-                    if t.review {
+                    if t.review && stale {
                         reviewed.push(t.path.clone());
                     }
                 }
@@ -1725,34 +1738,27 @@ impl Workspace {
 
     /// Asks git what each task changed, in projects with more than one task.
     /// `now`: a turn just ended or a group came into view, and what the
-    /// tasks have read may be of before: git is asked for all of them.
+    /// loaded tasks have read may be of before: git is asked for them. One
+    /// not loaded is read again when its index, HEAD or base moved.
     fn refresh_touched(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let due: Vec<PathBuf> = self
+        let due: Vec<(PathBuf, PathBuf)> = self
             .projects
             .iter()
             .filter(|p| !crate::hosts::is_remote(&p.path) && p.tasks.iter().filter(|t| !t.main).count() > 1)
-            .flat_map(|p| p.tasks.iter().filter(|t| !t.main && t.busy.is_none()).map(|t| t.path.clone()))
+            .flat_map(|p| p.tasks.iter().filter(|t| !t.main && t.busy.is_none()).map(|t| (t.path.clone(), p.path.clone())))
             .collect();
         // A loaded task has read its changes already: git is asked for the others.
         let mut known = Vec::new();
         let mut ask = Vec::new();
-        for path in due {
-            match self.find(&path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].view.clone()).filter(|_| !now) {
-                Some(view) => known.extend(view.read(cx).touched(cx).map(|files| (files, path))),
-                None => ask.push(path),
+        for (path, project) in due {
+            match self.find(&path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].view.clone()) {
+                Some(view) if !now => known.extend(view.read(cx).touched(cx).map(|files| (files, path))),
+                loaded => ask.push((path, project, loaded.is_some())),
             }
         }
+        let read = self.touched_read.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let found = cx
-                .background_spawn(async move {
-                    ask.into_iter()
-                        .filter_map(|path| {
-                            let base = git::base_ref(&path)?;
-                            Some((git::touched_files(&path, &base)?, path))
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
+            let found = cx.background_spawn(async move { read.lock().unwrap_or_else(|e| e.into_inner()).read(&ask) }).await;
             let _ = this.update(cx, |this, cx| {
                 let touched: std::collections::HashMap<_, _> = found.into_iter().chain(known).map(|(files, path)| (path, files)).collect();
                 if touched != this.touched {
@@ -2867,7 +2873,7 @@ impl Workspace {
                                         .or_else(|| side::made_by_agent(&w.path, &all))?;
                                     let from = parent.as_ref().unwrap_or(&all[0]);
                                     let base = worktrees.iter().find(|o| &o.path == from).map(|o| o.branch.clone()).unwrap_or_default();
-                                    let (ahead, dirty) = git::work_beyond(&w.path, &base);
+                                    let (ahead, dirty) = git::work_beyond_kept(&w.path, &base);
                                     // Claude Code's notes of it are on its machine.
                                     let about = if crate::hosts::is_remote(&w.path) { None } else { side::about(&w.path, from) };
                                     Some((w.path.clone(), side::Side { parent, ahead, dirty, about }))
@@ -3086,7 +3092,7 @@ impl Workspace {
         }
         if turn_over {
             self.projects[pi].tasks[ti].done_at = state::now();
-            self.refresh_variant_info(window, cx);
+            self.refresh_variant_info(true, window, cx);
             self.refresh_usage(window, cx);
             if let Some(group) = &group {
                 self.refresh_touched(true, window, cx);

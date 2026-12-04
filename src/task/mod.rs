@@ -646,6 +646,11 @@ pub struct TaskView {
     branch_hunks: Rc<Vec<git::Hunk>>,
     /// The Changes tab shows an older diff than the one read last.
     diff_stale: bool,
+    /// Out of view, changed since its patches were made: the changes counted,
+    /// in place of the patches, until it is in view again.
+    light: Option<git::Light>,
+    /// What its worktree was when last read: another value, another worktree.
+    worktree_mark: u64,
     branch_info: git::BranchInfo,
     /// The side: a panel in its upper half and one in its lower, either or
     /// neither; the one the arrows go to; and one come over the task from
@@ -873,11 +878,17 @@ impl TaskView {
         let watching = Watching::Here(ideae_core::watch::Watch::new(move || {
             let _ = watch_tx.try_send(());
         }));
+        let watched_here = match &watching {
+            Watching::Here(here) => Some(here.whole()),
+            #[cfg(unix)]
+            Watching::There { .. } => None,
+        };
         let watching = Arc::new(std::sync::Mutex::new(watching));
         let poll_watching = watching.clone();
         // Fallback for anything the watcher misses (new directories, remotes).
         // Out of view a task is looked at once a minute: every open task pays
-        // for its refresh with a handful of git processes.
+        // for its refresh with a handful of git processes. In view, every half
+        // minute where all its folders are watched, every ten seconds where not.
         let tick_tx = refresh_tx.clone();
         let ws_tx = refresh_tx.clone();
         cx.observe_global::<DiffWhitespace>(move |_, _| {
@@ -894,7 +905,10 @@ impl TaskView {
                 // A remote task's daemon tells of its changes: in view, looked at again every half
                 // minute alone, should its watching there fail (too many folders for the system);
                 // every ten seconds where the daemon there watches nothing.
-                let watched = remote && crate::hostfs::watched_there(&root_tick);
+                let watched = match &watched_here {
+                    Some(whole) => whole.load(std::sync::atomic::Ordering::Relaxed),
+                    None => crate::hostfs::watched_there(&root_tick),
+                };
                 let due = if watched { n % 3 == 0 } else { true };
                 if ((visible && due) || n % 6 == 0) && tick_tx.send(()).await.is_err() {
                     break;
@@ -951,7 +965,7 @@ impl TaskView {
                         (read, patch, branch, shared, staged, changed_on_disk(open_known), seen, known, team_stamp)
                     })
                     .await;
-                let git::Refreshed { files, ignored, info, states, base, stashes, failed, .. } = read;
+                let git::Refreshed { files, ignored, info, states, base, stashes, failed, light, made_of, .. } = read;
                 known = now_known;
                 seen = now_seen;
                 let applied = this.update_in(cx, |this, window, cx| {
@@ -984,8 +998,14 @@ impl TaskView {
                         this.stashes = stashes;
                         cx.notify();
                     }
+                    this.worktree_mark = made_of;
                     if let Some(patch) = patch {
                         this.apply_patch(patch, cx);
+                    }
+                    if this.light != light {
+                        this.light = light;
+                        cx.emit(TaskEvent::Changed);
+                        cx.notify();
                     }
                     if let Some(staged) = staged.filter(|staged| this.changes.read(cx).staged.as_ref() != staged) {
                         this.changes.update(cx, |changes, cx| {
@@ -995,7 +1015,9 @@ impl TaskView {
                     }
                     this.apply_branch_patch(base, branch, shared, cx);
                     this.apply_files(files, cx);
-                    this.apply_ignored(ignored, cx);
+                    if let Some(ignored) = ignored {
+                        this.apply_ignored(ignored, cx);
+                    }
                     this.apply_branch(info, cx);
                 });
                 if applied.is_err() {
@@ -1084,6 +1106,8 @@ impl TaskView {
             stashes: Vec::new(),
             branch_hunks: Rc::default(),
             diff_stale: false,
+            light: None,
+            worktree_mark: 0,
             branch_info: git::BranchInfo::default(),
             side: [Some(RightPane::Changes), None],
             keyed: RightPane::Changes,
@@ -1904,11 +1928,20 @@ impl TaskView {
     /// The files this task changed since it left its base, as its refresh
     /// read them; None on the base branch itself.
     pub fn touched(&self, cx: &App) -> Option<BTreeSet<String>> {
+        if let Some(touched) = self.light.as_ref().and_then(|light| light.touched.as_ref()) {
+            return Some((**touched).clone());
+        }
         self.changes.read(cx).base.as_ref().map(|_| (*self.branch_paths).clone())
     }
 
     pub fn change_count(&self) -> usize {
-        self.files.len()
+        self.light.as_ref().map_or(self.files.len(), |light| light.count)
+    }
+
+    /// Another value when its worktree changed since: what is read of it
+    /// elsewhere is read again then.
+    pub fn worktree_mark(&self) -> u64 {
+        self.worktree_mark
     }
 
     /// The agent's turn ended: what became of the review comments it was sent.
@@ -2995,6 +3028,22 @@ mod open_file_scenario {
         .unwrap();
         task.update(cx, |t, _| assert!(!t.diff_stale, "in front again, with the diff of now"));
         assert_eq!(shown(cx), 2);
+
+        // Out of view its changes are counted, no diff made of them; in view again, the diff of now.
+        cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.set_visible(false, window, cx))).unwrap();
+        std::fs::write(repo.join("hidden.txt"), "h\n").unwrap();
+        task.update(cx, |t, _| t.refresh_tx.try_send(()).unwrap());
+        for _ in 0..super::HIDDEN_REFRESH_WAITS + 2 {
+            cx.executor().advance_clock(Duration::from_millis(150));
+            cx.run_until_parked();
+        }
+        task.update(cx, |t, _| assert!(t.light.is_some() && t.change_count() == 3 && t.files.len() == 2, "counted, the diff of before kept"));
+        cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.set_visible(true, window, cx))).unwrap();
+        refreshed(cx);
+        task.update(cx, |t, _| assert!(t.light.is_none() && t.files.len() == 3 && t.change_count() == 3 && !t.diff_stale));
+        assert_eq!(shown(cx), 3);
+        std::fs::remove_file(repo.join("hidden.txt")).unwrap();
+        refreshed(cx);
 
         // Files opened to look at share one tab; one opened to keep, or
         // edited, has its own; past the limit, the one left longest closes.
