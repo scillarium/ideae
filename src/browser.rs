@@ -525,6 +525,7 @@ fn chrome(owner: &Owner) -> Result<Arc<Chrome>> {
         .args(if calm() { &["--force-prefers-reduced-motion", "--disable-smooth-scrolling"][..] } else { &[] })
         .args(cookie_key(owner))
         .args(as_ordinary(program))
+        .args(lighter(owner))
         // As many pixels to one as the window's screen has: the frames of a
         // page's stream are of the screen Chrome thinks it is on, whatever
         // the page is told, and on one of two to one they came with half.
@@ -678,6 +679,31 @@ fn as_ordinary(program: &Path) -> Vec<String> {
     args
 }
 
+/// A task's Chrome, and the pictures', are tools: none of a browser's own
+/// traffic (updates, sync, translation, Google's hints), no extensions, no
+/// spare renderer or back-forward cache kept warm, the GPU's work on a
+/// thread of the browser rather than a process of its own. No limit on
+/// renderers: sites stay apart whatever it says, and pages of one site
+/// would share one, a page stuck stalling those an agent drives. The
+/// user's is a browser as any, and keeps all of it.
+/// Chrome honors only the last --disable-features: this is the one.
+fn lighter(owner: &Owner) -> Vec<&'static str> {
+    if matches!(owner, Owner::User(_)) {
+        return vec![];
+    }
+    vec![
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-domain-reliability",
+        "--no-pings",
+        "--disable-sync",
+        "--disable-extensions",
+        "--disable-default-apps",
+        "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,BackForwardCache,SpareRendererForSitePerProcess,AutofillServerCommunication",
+        "--in-process-gpu",
+    ]
+}
+
 /// The user agent the same Chrome has with a window: its major version
 /// only and a fixed platform, as Chrome's own reduced one is.
 fn ordinary_agent(major: &str, edge: bool) -> String {
@@ -787,10 +813,10 @@ fn wake_on_call(root: PathBuf, slot: Arc<Slot>) {
         }
         slot.waker.lock().unwrap().take();
         let owner = Owner::Task(root);
-        // Counted and let go: Chrome ends a minute on unless a tab takes a page of it.
+        // Counted while the call is carried: ended under it, a Chrome still
+        // held here would keep the port, and the next tab start another on its profile.
         let open = OpenPage::new(&owner);
         let Ok(chrome) = chrome(&owner) else { return };
-        drop(open);
         let Ok(server) = TcpStream::connect(("127.0.0.1", chrome.port)) else { return };
         let (Ok(client_back), Ok(server_back)) = (client.try_clone(), server.try_clone()) else { return };
         let carry = |mut from: TcpStream, mut to: TcpStream| {
@@ -801,6 +827,7 @@ fn wake_on_call(root: PathBuf, slot: Arc<Slot>) {
         carry(client, server);
         let _ = back.join();
         drop(chrome);
+        drop(open);
     });
 }
 
@@ -1375,7 +1402,8 @@ impl Writer {
 }
 
 /// A tab's page counted among its owner's, for Chrome to end a while after
-/// the last one closes: it is a browser's worth of processes kept for nothing.
+/// the last one closes and no agent drives it: it is a browser's worth of
+/// processes kept for nothing.
 struct OpenPage(Arc<Slot>, Owner);
 const CHROME_IDLE: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(60) };
 /// The user's: a link clicked a while after the last tab closed should not
@@ -1399,10 +1427,17 @@ impl Drop for OpenPage {
         let this = slot.closed.fetch_add(1, Ordering::SeqCst) + 1;
         let owner = self.1.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(if matches!(owner, Owner::User(_)) { USER_CHROME_IDLE } else { CHROME_IDLE });
+            let last = || slot.pages.load(Ordering::SeqCst) == 0 && slot.closed.load(Ordering::SeqCst) == this;
+            loop {
+                std::thread::sleep(if matches!(owner, Owner::User(_)) { USER_CHROME_IDLE } else { CHROME_IDLE });
+                let chrome = slot.chrome.lock().unwrap().clone();
+                if !last() || !chrome.is_some_and(|c| matches!(owner, Owner::Task(_)) && driven(&c)) {
+                    break;
+                }
+            }
             let mut held = slot.chrome.lock().unwrap();
             // Under the lock a new page waits for: it finds Chrome there, or starts one.
-            if slot.pages.load(Ordering::SeqCst) == 0 && slot.closed.load(Ordering::SeqCst) == this {
+            if last() {
                 if let Some(chrome) = held.take() {
                     // Ended now, so its port is free for the waker.
                     drop(chrome);
@@ -1417,6 +1452,15 @@ impl Drop for OpenPage {
             }
         });
     }
+}
+
+/// Whether something not of the app is attached to a page of this Chrome:
+/// an agent's Playwright, at the task's port, which ending it would leave
+/// with no browser in the middle of its work.
+fn driven(chrome: &Chrome) -> bool {
+    let Ok(mut socket) = connect(chrome) else { return false };
+    let Ok(targets) = socket.call("Target.getTargets", json!({}), &mut Vec::new()) else { return false };
+    targets["targetInfos"].as_array().into_iter().flatten().any(|t| t["type"] != "browser" && t["attached"] == true)
 }
 
 /// One page: this thread reads what Chrome sends, one of its own writes.
@@ -5469,8 +5513,23 @@ mod tests {
         assert!(slot(&owner).chrome.lock().unwrap().is_none(), "no Chrome while the port waits");
         let version = devtools_version(task_port(&root)).expect("the call answered, by a Chrome started for it");
         assert!(version["webSocketDebuggerUrl"].is_string(), "{version}");
-        let second = slot(&owner).chrome.lock().unwrap().as_ref().map(|c| c.child.lock().unwrap().id()).expect("a Chrome again");
+        let chrome = slot(&owner).chrome.lock().unwrap().clone().expect("a Chrome again");
+        let second = chrome.child.lock().unwrap().id();
         assert_ne!(first, second);
+        // An agent's Playwright, at the port itself, drives a page no tab shows.
+        let mut agent = connect(&chrome).unwrap();
+        drop(chrome);
+        let page = agent.call("Target.createTarget", json!({ "url": "about:blank" }), &mut Vec::new()).unwrap();
+        agent.call("Target.attachToTarget", json!({ "targetId": page["targetId"], "flatten": true }), &mut Vec::new()).unwrap();
+        std::thread::sleep(CHROME_IDLE * 4);
+        let still = slot(&owner).chrome.lock().unwrap().as_ref().map(|c| c.child.lock().unwrap().id());
+        assert_eq!(still, Some(second), "Chrome kept while an agent drives it");
+        drop(agent);
+        let started = Instant::now();
+        while slot(&owner).waker.lock().unwrap().is_none() {
+            assert!(started.elapsed() < Duration::from_secs(20), "Chrome ends once the agent lets go, and the port waits");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
