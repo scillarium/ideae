@@ -631,6 +631,7 @@ fn main() {
         }
         crash::install("daemon");
         let _ = daemon::server::NOTIFY.set(daemon::notify);
+        daemon::server::SERVE_MCP.store(true, std::sync::atomic::Ordering::Relaxed);
         daemon::server::run(argv.get(2).map(String::as_str) == Some("--adopt"));
         return;
     }
