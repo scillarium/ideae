@@ -664,6 +664,8 @@ impl Workspace {
             // Leaving the window saves edited files, as JetBrains IDEs do.
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 this.looked_at_in_view(window, cx);
+                // Here, not only in render: a window left behind others may not be drawn again.
+                this.sync_sysmon(&state::settings(), window, cx);
                 if !window.is_window_active() {
                     this.window_left.get_or_insert_with(std::time::Instant::now);
                     for view in this.views() {
@@ -1795,6 +1797,20 @@ impl Workspace {
             }
         }
         self.shared = shared;
+    }
+
+    /// The load readout is in the title bar: chosen, and not while saving
+    /// power (its numbers are not read then) nor presenting with readouts hidden.
+    pub fn load_shown(&self, settings: &state::Settings) -> bool {
+        settings.show_load
+            && !(self.is_presenting() && settings.present_hide_readouts)
+            && !crate::lsp::POWER_SAVING.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The readout samples only while it is seen in a window in use.
+    pub fn sync_sysmon(&self, settings: &state::Settings, window: &Window, cx: &mut App) {
+        let (seen, active) = (self.load_shown(settings), window.is_window_active());
+        self.sysmon.update(cx, |m, _| m.show(seen, active));
     }
 
     /// Language servers of tasks out of view this long go to sleep;

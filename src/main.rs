@@ -116,6 +116,7 @@ impl Render for Workspace {
         let shown = state::settings();
         // What the machine and the agents do is not for an audience.
         let quiet = presenting && shown.present_hide_readouts;
+        self.sync_sysmon(&shown, window, cx);
         let rail = self.sidebar_is_rail() || window.viewport_size().width < RAIL_WINDOW;
         let content = match (self.active_group.clone(), self.active_view()) {
             (Some(group), _) => self.render_group(&group, cx),
@@ -171,7 +172,7 @@ impl Render for Workspace {
                                 .children(self.render_presenting(cx))
                                 // Not read while saving power, so not shown: its numbers would be old.
                                 // Nor while presenting: what the machine and the agents do is not for the audience.
-                                .when(shown.show_load && !quiet && !lsp::POWER_SAVING.load(std::sync::atomic::Ordering::Relaxed), |row| {
+                                .when(self.load_shown(&shown), |row| {
                                     row.child(div().mr_2().child(self.sysmon.clone()))
                                 })
                                 .when(shown.show_tokens && !quiet && self.tokens_of_the_day() > 0, |row| {
