@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use gpui_cn::terminal::{
-    Engine, EngineOptions, ExitStatus, ForegroundProcess, StreamEvent, StreamPeer, StreamSource, TerminalConfig,
+    Engine, ExitStatus, ForegroundProcess, StreamEvent, StreamPeer, StreamSource, TerminalConfig,
     TerminalState, frame::Viewport,
 };
 use gpui_kit::*;
@@ -563,7 +563,7 @@ impl Daemon {
             daemon.peers.lock().unwrap().remove(&id);
         })
         .detach();
-        TerminalState::new(Engine::new(source, EngineOptions::default()), config, window, cx)
+        TerminalState::new(Engine::new(source, crate::task::terminal_engine()), config, window, cx)
     }
 
     /// Asks for a session that runs once its terminal's size has held, or

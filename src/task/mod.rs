@@ -7,7 +7,7 @@ use std::{
 };
 
 use gpui_cn::terminal::{
-    LocalTerminalOptions, Terminal, TerminalConfig, TerminalEvent, TerminalState, WorkingDirectory,
+    EngineOptions, LocalTerminalOptions, Terminal, TerminalConfig, TerminalEvent, TerminalState, WorkingDirectory,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, StyledExt as _, h_flex,
@@ -185,6 +185,15 @@ pub(crate) enum FrontTab {
     Changes,
     History,
     Shell,
+}
+
+/// The window's engine of every terminal of a task, the agents' first of
+/// all. Ghostty's 10 MB of scrollback and 10 MB of pictures are kept for
+/// each, and an agent at work never parks its terminal to let go of them:
+/// a few dozen of them held hundreds of MB. 4 MB is still thousands of
+/// lines of a wide terminal; a program that wants more has a pager.
+pub(crate) fn terminal_engine() -> EngineOptions {
+    EngineOptions::default().with_scrollback_bytes(4 << 20).with_image_storage_bytes(2 << 20)
 }
 
 pub struct BinaryView {
@@ -537,8 +546,10 @@ pub struct TaskView {
     team_stamp: Option<Option<u128>>,
     /// Its agent waits for that, to be told of it: its tab says so.
     agent_waits_for_chrome: bool,
-    /// A remote task's files, read in the background before they open.
-    remote_texts: HashMap<PathBuf, (Result<String, String>, Option<std::time::SystemTime>)>,
+    /// The last file asked to open, while it is read: the next opens after it.
+    opening: Option<async_channel::Receiver<()>>,
+    /// A session to restore while its files are read: what a save keeps.
+    restoring: Option<crate::state::TaskSession>,
     /// The branches the main thread was asked to stay on, not the default.
     pub kept_branches: Vec<String>,
     pub root: PathBuf,
@@ -1017,7 +1028,8 @@ impl TaskView {
             cdp_reached: false,
             team_stamp: None,
             agent_waits_for_chrome: deferred,
-            remote_texts: HashMap::new(),
+            opening: None,
+            restoring: None,
             main_thread: false,
             kept_branches: Vec::new(),
             root,
@@ -1233,11 +1245,11 @@ impl TaskView {
             // Its host is not connected: nothing of it runs here instead.
             _ if remote => {
                 let told = "echo 'ideae: not connected to this task'\''s host'";
-                let options = LocalTerminalOptions::default().with_program("/bin/sh", ["-c", told]);
+                let options = LocalTerminalOptions::default().with_program("/bin/sh", ["-c", told]).with_engine(terminal_engine());
                 (cx.new(|cx| TerminalState::local(options, config, window, cx)), None)
             }
             _ => {
-                let mut options = LocalTerminalOptions::default().with_cwd(WorkingDirectory::Path(cwd.clone()));
+                let mut options = LocalTerminalOptions::default().with_cwd(WorkingDirectory::Path(cwd.clone())).with_engine(terminal_engine());
                 for (name, value) in env {
                     options = options.with_env(name, value);
                 }
@@ -2796,6 +2808,7 @@ mod open_file_scenario {
         cx.run_until_parked();
         let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the main checkout in view"));
         cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.open_file(path.clone(), 0, window, cx))).unwrap();
+        cx.run_until_parked();
         let file: Entity<FileView> = task.update(cx, |t, _| {
             t.tabs.iter().find_map(|tab| match &tab.kind {
                 TabKind::File(f) => Some(f.clone()),
@@ -3027,6 +3040,7 @@ mod open_file_scenario {
         .unwrap();
         assert_eq!(open_files(cx), ["a.txt", "b.txt"], "a.txt pinned, so no longer the preview either");
         cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.reopen_closed(window, cx))).unwrap();
+        cx.run_until_parked();
         assert_eq!(open_files(cx), ["a.txt", "b.txt", "c.txt"]);
 
         // Set to follow, the tree goes to each file that comes to the front, not to the first only.
@@ -3133,6 +3147,7 @@ mod open_file_scenario {
         let open = |cx: &mut TestAppContext, name: &str, look: Look| -> Entity<FileView> {
             let path = repo.join(name);
             cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.open_file(path.clone(), 0, window, cx))).unwrap();
+            cx.run_until_parked();
             let file = task.update(cx, |t, _| {
                 t.tabs.iter().find_map(|tab| match &tab.kind {
                     TabKind::File(f) => Some(f.clone()),

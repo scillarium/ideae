@@ -479,26 +479,25 @@ impl FileView {
         cx.notify();
     }
 
+    /// Read off the UI thread, here or on a remote task's host.
     pub(super) fn reload_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A remote task's file comes from its host off the UI thread.
-        if crate::hosts::is_remote(&self.path) {
-            let path = self.path.clone();
-            cx.spawn_in(window, async move |this, cx| {
-                let read = cx.background_spawn(async move { (crate::hostfs::read_to_string(&path), mtime(&path)) }).await;
-                if let (Ok(content), mtime) = read {
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        this.disk_mtime = mtime;
-                        this.reload(content, window, cx);
-                    });
-                }
-            })
-            .detach();
-            return;
-        }
-        if let Ok(content) = std::fs::read_to_string(&self.path) {
-            self.disk_mtime = mtime(&self.path);
-            self.reload(content, window, cx);
-        }
+        let path = self.path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let read = cx
+                .background_spawn(async move {
+                    let mtime = mtime(&path);
+                    let content = if crate::hosts::is_remote(&path) { crate::hostfs::read_to_string(&path).ok() } else { std::fs::read_to_string(&path).ok() };
+                    (content, mtime)
+                })
+                .await;
+            if let (Some(content), mtime) = read {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.disk_mtime = mtime;
+                    this.reload(content, window, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn load_blame(&mut self, cx: &mut Context<Self>) {
