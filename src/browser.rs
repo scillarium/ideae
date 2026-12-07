@@ -220,11 +220,16 @@ pub fn calm() -> bool {
 #[cfg(unix)]
 fn find_chrome() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
-    for app in
-        ["Google Chrome.app/Contents/MacOS/Google Chrome", "Chromium.app/Contents/MacOS/Chromium", "Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
     {
-        let path = PathBuf::from("/Applications").join(app);
-        if path.is_file() {
+        let apps = [
+            "Google Chrome.app/Contents/MacOS/Google Chrome",
+            "Chromium.app/Contents/MacOS/Chromium",
+            "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "Brave Browser.app/Contents/MacOS/Brave Browser",
+        ];
+        let own = std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Applications"));
+        let folders: Vec<PathBuf> = std::iter::once(PathBuf::from("/Applications")).chain(own).collect();
+        if let Some(path) = apps.iter().flat_map(|app| folders.iter().map(move |folder| folder.join(app))).find(|path| path.is_file()) {
             return Some(path);
         }
     }
@@ -519,7 +524,7 @@ fn chrome(owner: &Owner) -> Result<Arc<Chrome>> {
     let program = std::env::var_os("IDEAE_CHROME")
         .map(PathBuf::from)
         .or_else(find_chrome)
-        .ok_or_else(|| anyhow!("No Chrome or Chromium found: install one, or name it in IDEAE_CHROME"))?;
+        .ok_or_else(|| anyhow!("No Chrome, Chromium, Edge or Brave found: install one, or name it in IDEAE_CHROME"))?;
     let program = program.as_path();
     let (profile, temporary, port) = match owner {
         Owner::Task(root) => (task_profile(root)?, false, task_port(root)),
@@ -701,6 +706,7 @@ fn as_ordinary(program: &Path) -> Vec<String> {
 /// would share one, a page stuck stalling those an agent drives. The
 /// user's is a browser as any, and keeps all of it.
 /// Chrome honors only the last --disable-features: this is the one.
+/// BraveBlockScreenFingerprinting: Brave tells a page a screen that is not the tab's.
 fn lighter(owner: &Owner) -> Vec<&'static str> {
     if matches!(owner, Owner::User(_)) {
         return vec![];
@@ -713,7 +719,7 @@ fn lighter(owner: &Owner) -> Vec<&'static str> {
         "--disable-sync",
         "--disable-extensions",
         "--disable-default-apps",
-        "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,BackForwardCache,SpareRendererForSitePerProcess,AutofillServerCommunication",
+        "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,BackForwardCache,SpareRendererForSitePerProcess,AutofillServerCommunication,BraveBlockScreenFingerprinting",
         "--in-process-gpu",
     ]
 }

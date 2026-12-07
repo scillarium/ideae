@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 # The browser's two tests need a Chrome, and pass without running where
 # there is none: said here, where a passing test's own words are not shown.
 chrome="${IDEAE_CHROME:-}"
-for app in "Google Chrome" Chromium "Microsoft Edge"; do
+for app in "Google Chrome" Chromium "Microsoft Edge" "Brave Browser"; do
   [ -d "/Applications/$app.app" ] && chrome=$app
 done
 for program in google-chrome google-chrome-stable chromium chromium-browser; do
