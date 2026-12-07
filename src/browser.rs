@@ -233,7 +233,7 @@ fn find_chrome() -> Option<PathBuf> {
             return Some(path);
         }
     }
-    ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"]
+    ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "brave-browser", "brave"]
         .into_iter()
         .find(|p| crate::procs::command(p).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
         .map(PathBuf::from)
@@ -241,7 +241,7 @@ fn find_chrome() -> Option<PathBuf> {
 
 /// `chrome.exe --version` opens a window instead of answering, so the
 /// usual install places are looked at. Edge, which every Windows has, is
-/// Chromium too.
+/// Chromium too, and so is Brave.
 #[cfg(windows)]
 fn find_chrome() -> Option<PathBuf> {
     let roots: Vec<PathBuf> = ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
@@ -250,6 +250,7 @@ fn find_chrome() -> Option<PathBuf> {
         .or_else(|| crate::procs::which("chrome.exe"))
         .or_else(|| in_roots(r"Chromium\Application\chrome.exe"))
         .or_else(|| in_roots(r"Microsoft\Edge\Application\msedge.exe"))
+        .or_else(|| in_roots(r"BraveSoftware\Brave-Browser\Application\brave.exe"))
 }
 
 /// An address of the task's own site: a service of it, or a port one of

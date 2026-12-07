@@ -12,7 +12,7 @@ chrome="${IDEAE_CHROME:-}"
 for app in "Google Chrome" Chromium "Microsoft Edge" "Brave Browser"; do
   [ -d "/Applications/$app.app" ] && chrome=$app
 done
-for program in google-chrome google-chrome-stable chromium chromium-browser; do
+for program in google-chrome google-chrome-stable chromium chromium-browser brave-browser brave; do
   command -v "$program" >/dev/null 2>&1 && chrome=$program
 done
 [ -n "$chrome" ] || echo "no Chrome or Chromium here: the browser's tests are skipped (name one in IDEAE_CHROME)" >&2
