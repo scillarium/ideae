@@ -183,7 +183,9 @@ impl Workspace {
                 if let Some(t) = this.projects[pi].tasks.iter_mut().find(|t| t.branch == branch) {
                     t.chat_space = space;
                 }
-                this.tell_what_is_hidden();
+                if this.tell_what_is_hidden() {
+                    cx.notify();
+                }
                 this.save_later(cx);
                 cx.notify();
             });
@@ -199,7 +201,9 @@ impl Workspace {
         if self.active.as_deref() == Some(path) && self.find(path).is_some_and(|(pi, ti)| !self.task_in_space(pi, ti)) {
             self.leave_task(window, cx);
         }
-        self.tell_what_is_hidden();
+        if self.tell_what_is_hidden() {
+            cx.notify();
+        }
         self.save_later(cx);
         cx.notify();
     }
@@ -254,7 +258,9 @@ impl Workspace {
                             this.leave_task(window, cx);
                         }
                         window.push_notification(Notification::info(format!("\"{title}\" is deleted: its folder is in the system's trash.")).title("Chat deleted"), cx);
-                        this.tell_what_is_hidden();
+                        if this.tell_what_is_hidden() {
+                            cx.notify();
+                        }
                         this.save(cx);
                     }
                     Err(e) => {

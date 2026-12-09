@@ -224,11 +224,14 @@ impl Render for Workspace {
                                             .text_color(cx.theme().muted_foreground)
                                             .child(format!("tokens 24h {}", usage::tokens(self.usage_shown.tokens)))
                                             .tooltip({
-                                                let mut told = "What the agents of the tasks open here took in the last 24 hours: input not read from the cache, and output".to_string();
-                                                for (name, n) in &self.usage_shown.by_agent {
-                                                    told.push_str(&format!("\n{name}: {}", usage::tokens(*n)));
+                                                let by_agent = self.usage_shown.by_agent.clone();
+                                                move |window, cx| {
+                                                    let mut told = "What the agents of the tasks open here took in the last 24 hours: input not read from the cache, and output".to_string();
+                                                    for (name, n) in by_agent.iter() {
+                                                        told.push_str(&format!("\n{name}: {}", usage::tokens(*n)));
+                                                    }
+                                                    gpui_kit::component::tooltip::Tooltip::new(told).build(window, cx)
                                                 }
-                                                move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx)
                                             }),
                                     )
                                 })

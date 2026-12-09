@@ -346,7 +346,7 @@ pub struct UsageShown {
     /// Tokens of the last day.
     pub tokens: u64,
     /// The same by agent, with more than one.
-    pub by_agent: Vec<(String, u64)>,
+    pub by_agent: std::rc::Rc<[(String, u64)]>,
     /// The plan's limits by agent, each with when it was told: those past their reset are left out where they are
     /// drawn, as time passes them.
     pub limits: std::rc::Rc<[(String, u64, Vec<crate::meter::Limit>)]>,
@@ -508,6 +508,8 @@ pub struct Workspace {
     /// The title bar's sums of `usage` for the space in the window, made again when it, the space or the settings
     /// change (`recount_usage`), not at each frame.
     pub usage_shown: UsageShown,
+    /// Which tasks are seen, as the sums were last made for them (`tell_what_is_hidden`).
+    usage_seen: u64,
     reading_usage: bool,
     /// Sessions already told of as over the limit set.
     usage_warned: std::collections::HashSet<PathBuf>,
@@ -926,7 +928,9 @@ impl Workspace {
                     if n % often == 0 {
                         this.sync_worktrees(window, cx);
                         // Tasks come and go with their worktrees.
-                        this.tell_what_is_hidden();
+                        if this.tell_what_is_hidden() {
+                            cx.notify();
+                        }
                     }
                     // Every two minutes: a battery runs down slowly.
                     if n % 40 == 5 {
@@ -1037,6 +1041,7 @@ impl Workspace {
             variant_info: Default::default(),
             usage: Default::default(),
             usage_shown: Default::default(),
+            usage_seen: 0,
             reading_usage: false,
             usage_warned: Default::default(),
             whole_answers: Default::default(),
@@ -1118,7 +1123,9 @@ impl Workspace {
         // Tasks of before get their links once the teams' layers are read.
         this.read_team_layers(cx);
         this.read_key_history(window, cx);
-        this.tell_what_is_hidden();
+        if this.tell_what_is_hidden() {
+            cx.notify();
+        }
         // A presentation that was on is on again, with all that goes with it.
         if this.presenting.is_some() {
             this.apply_presenting(cx);
@@ -1519,8 +1526,10 @@ impl Workspace {
     /// The now-and-then save: what it takes from the UI thread is the copy
     /// of the state; turning it into text and writing it happen off it.
     pub(crate) fn save_later(&mut self, cx: &mut Context<Self>) {
-        // A task added or renamed: the load readout names it so at once.
-        self.tell_what_is_hidden();
+        // A task added or renamed: the load readout names it so at once; one come, gone or moved, the title bar's sums.
+        if self.tell_what_is_hidden() {
+            cx.notify();
+        }
         let snapshot = (self.snapshot(cx), crate::machine::taken_in(self.store), self.kept_aside());
         self.save_seq += 1;
         let (seq, last) = (self.save_seq, self.last_saved.clone());
@@ -3395,7 +3404,12 @@ impl Workspace {
             .iter()
             .flat_map(|p| &p.tasks)
             .filter(|t| t.view.is_some() && !crate::hosts::is_remote(&t.path))
-            .filter_map(|t| Some((t.path.clone(), t.session_ref()?, self.usage.get(&t.path).and_then(|(written, _)| *written))))
+            .filter_map(|t| {
+                // A day gone by since an answer it counts: read again, as if written to.
+                let now = state::now();
+                let before = self.usage.get(&t.path).filter(|(_, u)| u.recent_ages == 0 || now < u.recent_ages).and_then(|(written, _)| *written);
+                Some((t.path.clone(), t.session_ref()?, before))
+            })
             .collect();
         // Questions by their own sessions: how full each is, for its tab.
         let asked: Vec<(PathBuf, u32, crate::agents::SessionRef, Option<std::time::SystemTime>)> = self
@@ -3505,7 +3519,7 @@ impl Workspace {
         let limits: std::rc::Rc<[_]> = self.limits_told().into();
         let now = state::now();
         let live = limits.iter().map(|(_, at, l)| l.iter().filter(|l| !l.stale(*at, now)).count()).sum();
-        let shown = UsageShown { tokens: self.tokens_of_the_day(), by_agent: self.tokens_by_agent(), limits, live };
+        let shown = UsageShown { tokens: self.tokens_of_the_day(), by_agent: self.tokens_by_agent().into(), limits, live };
         let changed = shown != self.usage_shown;
         self.usage_shown = shown;
         changed

@@ -97,11 +97,9 @@ impl Workspace {
 
     /// Tells the load readout which tasks are out of the window, so that
     /// it does not name them, and what the others are called: after
-    /// anything that changes what is shown.
-    pub fn tell_what_is_hidden(&mut self) {
-        // What is seen changed, or might have (a task come or gone, moved to another space, its agent changed):
-        // the title bar's sums with it.
-        let _ = self.recount_usage();
+    /// anything that changes what is shown. Whether the title bar's sums of usage changed with it, then made again:
+    /// only when the tasks seen are others (one come, gone, moved to or from the space), not at each call.
+    pub fn tell_what_is_hidden(&mut self) -> bool {
         let mut hidden = std::collections::BTreeSet::new();
         let mut names = std::collections::HashMap::new();
         for (pi, project) in self.projects.iter().enumerate() {
@@ -114,8 +112,15 @@ impl Workspace {
                 }
             }
         }
+        let seen = names.len() as u64 ^ names.keys().map(|path| {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            path.hash(&mut hasher);
+            hasher.finish()
+        }).fold(0, |all, one| all ^ one.rotate_left(1));
         *crate::sysmon::OUT_OF_WINDOW.lock().unwrap() = hidden;
         *crate::sysmon::TASK_NAMES.lock().unwrap() = Some(names);
+        std::mem::replace(&mut self.usage_seen, seen) != seen && self.recount_usage()
     }
 
     /// The first project of the space in the window: where a new task
@@ -195,7 +200,9 @@ impl Workspace {
                 None => self.leave_task(window, cx),
             }
         }
-        self.tell_what_is_hidden();
+        if self.tell_what_is_hidden() {
+            cx.notify();
+        }
         self.save_later(cx);
         cx.notify();
     }
@@ -216,7 +223,9 @@ impl Workspace {
         if self.active.clone().is_some_and(|path| self.find(&path).is_some_and(|(pi, ti)| !self.task_in_space(pi, ti))) {
             self.leave_task(window, cx);
         }
-        self.tell_what_is_hidden();
+        if self.tell_what_is_hidden() {
+            cx.notify();
+        }
         self.save_later(cx);
         cx.notify();
     }
@@ -254,7 +263,9 @@ impl Workspace {
                 self.leave_task(window, cx);
             }
         }
-        self.tell_what_is_hidden();
+        if self.tell_what_is_hidden() {
+            cx.notify();
+        }
         self.save_later(cx);
         cx.notify();
     }

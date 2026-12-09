@@ -259,6 +259,7 @@ impl Rollout {
         self.spent.retain(|(at, _)| *at >= day_ago);
         let mut usage = self.usage.clone();
         usage.recent = self.spent.iter().map(|(_, n)| n).sum();
+        usage.recent_ages = self.spent.iter().map(|(at, _)| at + 86_400).min().unwrap_or(0);
         (self.seen || usage.plan.is_some()).then_some(usage)
     }
 }
