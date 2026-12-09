@@ -323,6 +323,12 @@ fn set_density(to: &'static str, cx: &mut App) {
 }
 pub const RAIL_BELOW: Pixels = px(120.);
 
+/// Classic: a project's head's ground, opaque, so what lies over it (a
+/// folded one's buttons) is of its color, not the sidebar's under it.
+fn project_head_ground(cx: &App) -> Hsla {
+    cx.theme().background.blend(cx.theme().foreground.opacity(0.04))
+}
+
 /// "now", "5m", "3h", "2d", "2w", "4mo".
 pub(crate) fn ago(secs: u64) -> String {
     if secs == 0 {
@@ -1978,7 +1984,7 @@ impl Workspace {
                         Density::Default => s.py_1p5(),
                         Density::Comfortable => s.py(px(9.)),
                     })
-                    .bg(cx.theme().foreground.opacity(0.04))
+                    .bg(project_head_ground(cx))
                     .gap_1()
                     // One thin line from what is above, no room before it: two folded projects, two grounds a line apart.
                     .when(!first, |s| s.border_t_1().border_color(cx.theme().border))
@@ -2033,7 +2039,7 @@ impl Workspace {
                             .invisible()
                             .when(!presenting, |b| b.group_hover(group.clone(), |b| b.visible()))
                             // Air: on its head's ground, inside its round corners.
-                            .map(|b| if cards { b.top_1().bottom_1().rounded(px(AIR_RADIUS - 1.)).bg(crate::theme::air_head(cx)) } else { b.top_0().bottom_0().bg(cx.theme().background) })
+                            .map(|b| if cards { b.top_1().bottom_1().rounded(px(AIR_RADIUS - 1.)).bg(crate::theme::air_head(cx)) } else { b.top_0().bottom_0().bg(project_head_ground(cx)) })
                     })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     // The project's archived tasks: to find one and bring it back.
