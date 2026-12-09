@@ -45,10 +45,15 @@ impl Workspace {
         let snippets: Vec<String> = p.resolved.prompts.iter().map(|(s, _)| s.text.clone()).collect();
         let skill_dirs = view.read(cx).skill_dirs();
         let root = task.to_path_buf();
+        // Once a run, the project's prompts of before are given first: said before this one.
+        let before = if crate::session_files::backfill_due(&self.projects[pi].path) { self.sessions_wanted(pi) } else { None };
         cx.spawn(async move |_, cx| {
             let (store_key, words) = (project.clone(), own.clone());
             let found = cx
                 .background_spawn(async move {
+                    if let Some(before) = before {
+                        crate::session_files::backfill_once(&before, None);
+                    }
                     let mut known: Vec<String> = ["CLAUDE.md", "AGENTS.md"].iter().filter_map(|f| crate::hostfs::read_to_string(&root.join(f)).ok()).collect();
                     known.extend(snippets);
                     known.extend(crate::task::read_skills(&skill_dirs));

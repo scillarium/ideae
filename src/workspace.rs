@@ -3342,14 +3342,13 @@ impl Workspace {
     }
 
     /// The agent reported its session id: kept as the task's latest
-    /// session's, the one resumed. Claude Code's `/clear` starts another.
+    /// session's, the one resumed. Claude Code's `/clear` starts another:
+    /// the one before stays in the task's history, for Insights.
     fn learn_session(&mut self, task: &Path, id: &str, cx: &mut Context<Self>) {
         let Some(entry) = self.entry_mut(task) else { return };
-        let Some(session) = entry.sessions.last_mut() else { return };
-        if session.id.as_deref() == Some(id) {
+        if !ideae_core::store::records::learn_session(&mut entry.sessions, id, state::now()) {
             return;
         }
-        session.id = Some(id.to_string());
         if let Some(view) = entry.view.clone() {
             view.update(cx, |t, _| t.agent.learned_session(id));
         }

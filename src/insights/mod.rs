@@ -11,8 +11,6 @@ use std::path::{Path, PathBuf};
 
 /// A project's files beside the state, named by a hash of its path.
 pub struct Files {
-    /// The sessions index (ideae-core's sessions).
-    pub index: PathBuf,
     /// Keys of the findings you hid, a line each.
     pub hidden: PathBuf,
     /// Keys of the findings shown when the tab was last opened.
@@ -25,7 +23,6 @@ pub fn files(project: &Path) -> Files {
     let name = format!("{:016x}", ideae_core::sessions::hash(project.to_string_lossy().as_bytes()));
     let dir = crate::state::state_dir().join("insights");
     Files {
-        index: dir.join(format!("{name}.json")),
         hidden: dir.join(format!("{name}.hidden")),
         seen: dir.join(format!("{name}.seen")),
         events: dir.join(format!("{name}.events.jsonl")),
@@ -98,7 +95,7 @@ mod tests {
     use super::*;
     use ideae_core::sessions::{Action, Finding};
 
-    fn finding(key: &str, weight: u32, actions: Vec<Action>) -> Finding {
+    fn finding(key: &str, weight: u64, actions: Vec<Action>) -> Finding {
         Finding { key: key.into(), title: key.into(), lines: Vec::new(), actions, weight, heuristic: false }
     }
 

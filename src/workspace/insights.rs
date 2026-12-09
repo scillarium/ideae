@@ -11,8 +11,6 @@ use crate::insights::{self as ins, Read, events::Event, tokens::Billing};
 use ideae_core::sessions::{self, Action};
 use std::collections::{BTreeSet, HashMap};
 
-/// Transcripts read at most: the latest.
-const MOST: usize = 300;
 /// Days the charts cover.
 const CHART_DAYS: u32 = 30;
 
@@ -37,35 +35,12 @@ struct Job {
     configs: Vec<(PathBuf, Billing)>,
     /// Profiles' names by id, for what chat agents cost.
     names: HashMap<String, String>,
+    /// Its tasks' sessions, questions and archives: every agent's transcripts.
+    wanted: crate::session_files::Wanted,
+    /// Prompts of before given to what you repeat, once.
+    backfill: bool,
 }
 
-/// Claude Code's transcripts of the project's folders: its checkout, its
-/// tasks' worktrees, and worktrees beside it of tasks gone. Not for the UI
-/// thread.
-fn transcripts(config_dirs: &[PathBuf], folders: &[PathBuf], root: &Path) -> Vec<PathBuf> {
-    let names: BTreeSet<String> = folders.iter().map(|f| crate::agents::claude::project_dir(f)).collect();
-    let beside = format!("{}-worktrees-", crate::agents::claude::project_dir(root));
-    let mut found: Vec<(u64, PathBuf)> = Vec::new();
-    for config in config_dirs {
-        let Ok(dirs) = std::fs::read_dir(config.join("projects")) else { continue };
-        for dir in dirs.flatten() {
-            let name = dir.file_name().to_string_lossy().into_owned();
-            if !names.contains(&name) && !name.starts_with(&beside) {
-                continue;
-            }
-            let Ok(files) = std::fs::read_dir(dir.path()) else { continue };
-            for file in files.flatten() {
-                let path = file.path();
-                if path.extension().is_some_and(|e| e == "jsonl") {
-                    let at = file.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-                    found.push((at, path));
-                }
-            }
-        }
-    }
-    found.sort_by(|a, b| b.0.cmp(&a.0));
-    found.into_iter().take(MOST).map(|(_, p)| p).collect()
-}
 
 /// A task's folder is the project's: one of its tasks', or a worktree beside its checkout.
 fn of_project(root: &Path, folders: &[PathBuf], path: &Path) -> bool {
@@ -84,10 +59,9 @@ fn read(job: &Job) -> (Read, Vec<String>) {
     let (found, sessions_read, index) = if job.remote {
         (Vec::new(), 0, ins::tokens::Index::default())
     } else {
-        let dirs: Vec<PathBuf> = job.configs.iter().map(|(d, _)| d.clone()).collect();
-        let list = transcripts(&dirs, &job.folders, &job.root);
-        let index = sessions::update(&files.index, &list);
-        (sessions::findings(&index, &BTreeSet::new()), index.files.len(), ins::tokens::update(&files.tokens, &list))
+        let (found, read) = crate::session_files::read(&job.wanted, job.backfill);
+        let claude: Vec<PathBuf> = crate::session_files::find(&job.wanted).into_iter().filter(|t| t.kind == sessions::Kind::Claude).map(|t| t.path).collect();
+        (found, read, ins::tokens::update(&files.tokens, &claude))
     };
     let own = ins::events::findings(&ins::events::read(&files.events), now);
     let all = ins::cards(found, own, &BTreeSet::new());
@@ -111,6 +85,15 @@ fn billing(profile: &crate::agents::Profile) -> Billing {
 }
 
 impl Workspace {
+    /// What the project's past sessions are found by: its tasks' sessions
+    /// and questions, what ideae put in their agents' input.
+    pub fn sessions_wanted(&self, pi: usize) -> Option<crate::session_files::Wanted> {
+        let p = self.projects.get(pi)?;
+        let tasks = p.tasks.iter().map(|t| crate::session_files::TaskSessions { path: t.path.clone(), sessions: t.sessions.clone(), questions: t.questions.clone(), key: if t.group.is_empty() { t.path.display().to_string() } else { format!("group:{}", t.group) } }).collect();
+        let put = p.tasks.iter().map(|t| t.prompt.clone()).filter(|t| !t.is_empty()).collect();
+        Some(crate::session_files::Wanted::new(&p.path, tasks, put))
+    }
+
     fn insight_job(&self, pi: usize) -> Option<Job> {
         let p = self.projects.get(pi)?;
         let root = p.path.clone();
@@ -129,7 +112,9 @@ impl Workspace {
         });
         let mut seen = BTreeSet::new();
         let configs = configs.into_iter().filter(|(d, _)| seen.insert(d.clone())).collect();
-        Some(Job { remote: crate::hosts::is_remote(&root), root, folders, configs, names })
+        let wanted = self.sessions_wanted(pi)?;
+        let backfill = crate::state::with_settings(|s| s.offer_rules);
+        Some(Job { remote: crate::hosts::is_remote(&root), root, folders, configs, names, wanted, backfill })
     }
 
     /// The project's Insights tab, in its main checkout, read again.
@@ -466,23 +451,8 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{of_project, transcripts};
+    use super::of_project;
     use std::path::{Path, PathBuf};
-
-    #[test]
-    fn a_project_s_transcripts_are_its_folders_and_its_worktrees_beside_it() {
-        let dir = std::env::temp_dir().join(format!("ideae-insights-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        for name in ["-w-app", "-w-app-worktrees-fix-it", "-w-app2", "-elsewhere-task"] {
-            std::fs::create_dir_all(dir.join("projects").join(name)).unwrap();
-            std::fs::write(dir.join("projects").join(name).join("s.jsonl"), "").unwrap();
-        }
-        let found = transcripts(&[dir.clone()], &[PathBuf::from("/elsewhere/task")], Path::new("/w/app"));
-        let mut names: Vec<String> = found.iter().map(|p| p.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned()).collect();
-        names.sort();
-        assert_eq!(names, ["-elsewhere-task", "-w-app-worktrees-fix-it"], "the checkout itself is among the folders given, not found by its name");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn what_a_chat_agent_cost_is_its_project_s_by_the_task_s_folder() {
