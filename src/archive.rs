@@ -336,7 +336,12 @@ pub fn write(job: Job) -> Result<Meta, String> {
                 }
                 for rel in found.files {
                     let Some(name) = archive_name(&rel) else { continue };
-                    files.push((found.base.join(&rel), format!("sessions/{n}/{name}")));
+                    let from = found.base.join(&rel);
+                    // A session of before whose file is gone is found as the latest: that one goes once.
+                    if files.iter().any(|(f, _)| *f == from) {
+                        continue;
+                    }
+                    files.push((from, format!("sessions/{n}/{name}")));
                     session.files.push(name);
                 }
             }
@@ -659,6 +664,34 @@ pub fn read_meta(file: &Path) -> Result<Meta, String> {
     let mut json = String::new();
     first.read_to_string(&mut json).map_err(|e| e.to_string())?;
     serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
+/// The sessions' files of an archive (`sessions/<n>/…`) and its chat
+/// (`chat.jsonl`), taken out into `into` as they are named there: for
+/// reading them where the agent's own are gone. Their names. Not for the
+/// UI thread.
+pub fn extract_sessions(file: &Path, into: &Path) -> Result<Vec<String>, String> {
+    if is_stub(file) {
+        return Err("an archive on another machine".into());
+    }
+    let mut archive = open(file)?;
+    let mut names = Vec::new();
+    for entry in archive.entries().map_err(|e| e.to_string())? {
+        let mut entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.path().map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+        if !(name.starts_with("sessions/") || name == CHAT) {
+            continue;
+        }
+        let Some(rel) = safe_rel(&name) else { continue };
+        let to = into.join(rel);
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let mut out = File::create(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+        names.push(name);
+    }
+    Ok(names)
 }
 
 /// An archive on disk.
@@ -1408,6 +1441,11 @@ mod tests {
         assert_eq!(written.commits.len(), 2);
         let names: Vec<String> = entries(&dest).unwrap().into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["task.json", "sessions/0/s-1.jsonl", "sessions/0/s-1/subagents/agent-a.jsonl", "out/report.md", "out/shots/a.png", BUNDLE, PATCH, CHAT]);
+        // Its sessions taken out for reading, and nothing else.
+        let out = dir.join("extracted");
+        assert_eq!(extract_sessions(&dest, &out).unwrap(), ["sessions/0/s-1.jsonl", "sessions/0/s-1/subagents/agent-a.jsonl", CHAT]);
+        assert_eq!(std::fs::read_to_string(out.join(CHAT)).unwrap(), "{\"op\":\"Title\",\"title\":\"login\"}\n");
+        assert!(!out.join("out").exists());
         let listed = list(&archives);
         assert_eq!((listed.len(), listed[0].meta.title.as_str(), listed[0].key()), (1, "Fix login", "fix-1".to_string()));
         assert!(std::fs::read(&dest).unwrap().starts_with(&[0x28, 0xb5, 0x2f, 0xfd]), "zstd");

@@ -21,10 +21,15 @@ impl Workspace {
         let Some(own) = view.update(cx, |t, _| t.own_part(text)) else { return };
         let project = self.projects[pi].path.display().to_string();
         let root = task.to_path_buf();
+        // Once a run, the project's prompts of before are given first: said before this one.
+        let before = if crate::session_files::backfill_due(&self.projects[pi].path) { self.sessions_wanted(pi) } else { None };
         cx.spawn(async move |_, cx| {
             let (key, words) = (project.clone(), own.clone());
             let repeat = cx
                 .background_spawn(async move {
+                    if let Some(before) = before {
+                        crate::session_files::backfill_once(&before, None);
+                    }
                     // What the task's rules say already is not offered.
                     let rules: String = ["CLAUDE.md", "AGENTS.md"].iter().filter_map(|f| crate::hostfs::read_to_string(&root.join(f)).ok()).collect::<Vec<_>>().join("\n");
                     crate::prompts::Store::here().heard(&key, &root.display().to_string(), &words, crate::prompts::today(), &rules)

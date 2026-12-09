@@ -187,6 +187,56 @@ impl Store {
         Some(Repeat { tasks: tasks.len(), since })
     }
 
+    /// Prompts of sessions of before (`said`: the task, the text, the day),
+    /// kept as [`Store::heard`] keeps them, the hashes of their runs alone,
+    /// nothing offered; once for a project, however often asked. How many
+    /// were kept.
+    pub fn backfill(&self, project: &str, said: &[(String, String, u32)]) -> usize {
+        let marker = file(&self.dir, project, "backfilled");
+        if marker.exists() {
+            return 0;
+        }
+        let path = file(&self.dir, project, "jsonl");
+        let mut heard: Vec<Heard> = read(&path);
+        let before = heard.len();
+        let mut of_task: std::collections::HashMap<u64, Vec<usize>> = std::collections::HashMap::new();
+        for (n, h) in heard.iter().enumerate() {
+            of_task.entry(h.t).or_default().push(n);
+        }
+        for (task, text, day) in said {
+            let Some(words) = words(text) else { continue };
+            let runs = runs(&words);
+            if runs.len() < 3 {
+                continue;
+            }
+            let me = hash(task.as_bytes());
+            let mine = of_task.entry(me).or_default();
+            // The same said again in a task is said once, as heard() has it.
+            if mine.iter().any(|&n| alike(&runs, &heard[n].s) >= 0.9) {
+                continue;
+            }
+            mine.push(heard.len());
+            heard.push(Heard { t: me, d: *day, s: runs });
+        }
+        let added = heard.len() - before;
+        heard.sort_by_key(|h| h.d);
+        if heard.len() > KEPT {
+            heard.drain(..heard.len() - KEPT);
+        }
+        let _ = std::fs::create_dir_all(&self.dir);
+        let text: String = heard.iter().filter_map(|h| serde_json::to_string(h).ok()).map(|l| l + "\n").collect();
+        let tmp = path.with_extension("jsonl.tmp");
+        if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+            let _ = std::fs::write(&marker, "");
+        }
+        added
+    }
+
+    /// Prompts of before were given for `project` already.
+    pub fn backfilled(&self, project: &str) -> bool {
+        file(&self.dir, project, "backfilled").exists()
+    }
+
     /// Not offered again: this prompt, and those like it.
     pub fn mute(&self, project: &str, text: &str) {
         let Some(words) = words(text) else { return };
@@ -259,6 +309,22 @@ mod tests {
         assert_eq!(store.heard(p, "t6", RULE, 102, "# Rules\n- Run scripts/check.sh before you commit, and never push to main yourself.\n"), None, "said in the rules");
         store.mute(p, RULE);
         assert_eq!(store.heard(p, "t7", RULE, 102, ""), None, "muted");
+        let kept = std::fs::read_to_string(file(&dir, p, "jsonl")).unwrap();
+        assert!(!kept.contains("check") && !kept.contains("push"), "no words kept: {kept}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Prompts of old sessions given once: they count as said in their
+    /// tasks on their days, no word of them kept; a second time, nothing.
+    #[test]
+    fn prompts_of_before_are_given_once() {
+        let (store, dir) = store("backfill");
+        let p = "/w/repo";
+        let old: Vec<(String, String, u32)> = ["t1", "t2", "t2", "t3"].iter().enumerate().map(|(n, t)| (t.to_string(), RULE.to_string(), 90 + n as u32)).collect();
+        assert_eq!(store.backfill(p, &old), 3, "said twice in t2 is once");
+        assert!(store.backfilled(p));
+        assert_eq!(store.backfill(p, &old), 0, "once");
+        assert_eq!(store.heard(p, "t4", RULE, 100, ""), Some(Repeat { tasks: 3, since: 90 }));
         let kept = std::fs::read_to_string(file(&dir, p, "jsonl")).unwrap();
         assert!(!kept.contains("check") && !kept.contains("push"), "no words kept: {kept}");
         let _ = std::fs::remove_dir_all(&dir);

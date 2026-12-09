@@ -112,6 +112,10 @@ src/image_diff.rs  a changed image in a diff: its two versions as pictures, read
 src/local_time.rs  the machine's calendar: weekdays and hours for Defer
 src/crash.rs       what a panic leaves: crashes.log next to the state, told at the next start
 core/src/test_tmp.rs  a test run's temporary files in a folder of its own, gone when it ends
+core/src/sessions/  agents' past sessions for Insights: every transcript (claude.rs, codex.rs, acp.rs: a chat's journal) read into one
+                   stream of events, a digest per session in an index read on as files grow (<state>/insights/<project>.idx, bounded);
+                   rules.rs the findings: a problem with its cost, its cause, a fix ready to apply, thresholds against the project's own baseline
+src/session_files.rs  where a project's sessions are (its folders', its tasks' and questions', archived ones'), its skills; once, their prompts to prompts.rs
 core/src/awake.rs  the machine kept up while agents work: by the window for its own, by the daemon for every agent it runs
                    (a laptop's too, its own window closed), as its Machine layer says; core/src/battery.rs how full the
                    battery is and whether it is in use

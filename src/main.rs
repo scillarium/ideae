@@ -70,6 +70,7 @@ mod search;
 mod mcp;
 mod secrets;
 mod services;
+mod session_files;
 mod stalls;
 mod settings_ui;
 mod style;

@@ -681,8 +681,8 @@ impl Workspace {
             }
         }
         if let Some(id) = event.session.as_deref().filter(|id| !id.is_empty()) {
-            if let Some(q) = entry.questions.iter_mut().find(|q| q.id == n).filter(|q| q.session.as_deref() != Some(id)) {
-                q.session = Some(id.to_string());
+            if let Some(q) = entry.questions.iter_mut().find(|q| q.id == n) {
+                ideae_core::store::records::learn_question_session(q, id);
             }
             if let Some(view) = entry.view.clone() {
                 view.update(cx, |t, _| {
