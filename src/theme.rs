@@ -1,7 +1,7 @@
 //! The themes of the UI and the terminals, each light/dark/auto; the font of code.
 
 use gpui_cn::terminal::{TerminalAppearance, TerminalColors};
-use gpui_kit::component::{Colorize as _, Theme, ThemeMode, ThemeRegistry};
+use gpui_kit::component::{Colorize as _, Theme, ThemeColor, ThemeMode, ThemeRegistry};
 use gpui_kit::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +208,8 @@ pub fn init(cx: &mut App) {
         }
     }
     choose(FAMILIES[0].name, FAMILIES[0].name, cx);
+    // Whatever loads a theme (the system's appearance followed, a theme file read again), it is made legible.
+    cx.observe_global::<Theme>(make_legible).detach();
 }
 
 fn named(name: &str) -> &'static Family {
@@ -254,6 +256,7 @@ pub fn apply_everywhere(appearance: Appearance, cx: &mut App) {
         Appearance::Light => Theme::change(ThemeMode::Light, None, cx),
         Appearance::Dark => Theme::change(ThemeMode::Dark, None, cx),
     }
+    make_legible(cx);
 }
 
 pub fn apply(appearance: Appearance, window: &mut Window, cx: &mut App) {
@@ -262,6 +265,88 @@ pub fn apply(appearance: Appearance, window: &mut Window, cx: &mut App) {
         Appearance::Light => Theme::change(ThemeMode::Light, Some(window), cx),
         Appearance::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
     }
+    make_legible(cx);
+}
+
+/// The least contrast of text with what it is on (WCAG AA), and of a control's edge (a field's border, the focus
+/// ring) with the ground around it (WCAG's for what is drawn). The lines parting regions are left as the theme has
+/// them: nothing is told by them alone.
+const TEXT_CONTRAST: f32 = 4.5;
+const EDGE_CONTRAST: f32 = 3.;
+
+/// The theme drawn now, with what of it would not read made to: quieter text, a button's words, a field's edge.
+/// A theme that reads already is left as it is, so this changes nothing the second time.
+pub fn make_legible(cx: &mut App) {
+    let theme = Theme::global(cx);
+    let mut colors = theme.colors;
+    legible_colors(&mut colors);
+    if colors != theme.colors {
+        Theme::update(cx, |theme| theme.colors = colors);
+    }
+}
+
+fn legible_colors(c: &mut ThemeColor) {
+    let bg = c.background;
+    let grounds = [bg, bg.blend(c.sidebar), bg.blend(c.popover), bg.blend(c.title_bar), bg.blend(c.tab_bar), bg.blend(c.list)];
+    c.muted_foreground = grounds.iter().fold(c.muted_foreground, |color, ground| legible(color, *ground, TEXT_CONTRAST));
+    c.tab_foreground = legible(c.tab_foreground, bg.blend(c.tab_bar), TEXT_CONTRAST);
+    c.input = legible(c.input, bg, EDGE_CONTRAST);
+    c.ring = legible(c.ring, bg, EDGE_CONTRAST);
+    let (dark_text, light_text) = if bg.l > 0.5 { (c.foreground, bg) } else { (bg, c.foreground) };
+    let text = [dark_text, light_text].map(|t| Hsla { a: 1., ..bg.blend(t) });
+    macro_rules! button {
+        ($fg:ident, $fill:ident, $hover:ident, $active:ident) => {{
+            let fills = [bg.blend(c.$fill), bg.blend(c.$hover), bg.blend(c.$active)];
+            if let Some((fg, fills)) = words_on(c.$fg, fills, text) {
+                (c.$fg, c.$fill, c.$hover, c.$active) = (fg, fills[0], fills[1], fills[2]);
+            }
+        }};
+    }
+    button!(primary_foreground, primary, primary_hover, primary_active);
+    button!(button_primary_foreground, button_primary, button_primary_hover, button_primary_active);
+    button!(danger_foreground, danger, danger_hover, danger_active);
+    button!(button_danger_foreground, button_danger, button_danger_hover, button_danger_active);
+    button!(success_foreground, success, success_hover, success_active);
+    button!(button_success_foreground, button_success, button_success_hover, button_success_active);
+    button!(warning_foreground, warning, warning_hover, warning_active);
+    button!(button_warning_foreground, button_warning, button_warning_hover, button_warning_active);
+    button!(info_foreground, info, info_hover, info_active);
+    button!(button_info_foreground, button_info, button_info_hover, button_info_active);
+}
+
+/// How far a button's fill is moved, at most, to read under its own words: past that it would be another color.
+const FILL_SHIFT: f32 = 0.1;
+
+/// A filled button's words and fills (as it is, under the pointer, pressed) that read, or None when they do: its
+/// fills a little deeper or paler under its own words where that is enough, else the theme's own dark or light text
+/// that reads on them, else the one toward black or white (whichever the fills leave more room for) made so.
+fn words_on(own: Hsla, fills: [Hsla; 3], text: [Hsla; 2]) -> Option<(Hsla, [Hsla; 3])> {
+    let least = |color: Hsla, fills: &[Hsla; 3]| fills.iter().map(|fill| contrast(fill.blend(color), *fill)).fold(f32::MAX, f32::min);
+    if least(own, &fills) >= TEXT_CONTRAST {
+        return None;
+    }
+    let words = Hsla { a: 1., ..fills[0].blend(own) };
+    let moved = fills.map(|fill| legible(fill, words, TEXT_CONTRAST));
+    if moved.iter().zip(&fills).all(|(m, f)| (m.l - f.l).abs() <= FILL_SHIFT) && least(own, &moved) >= TEXT_CONTRAST - 0.01 {
+        return Some((own, moved));
+    }
+    let [dark, light] = text;
+    for words in [dark, light] {
+        if least(words, &fills) >= TEXT_CONTRAST {
+            return Some((words, fills));
+        }
+    }
+    // Neither: toward black or white, whichever the fills leave more room for.
+    let (black, white) = (hsla(0., 0., 0., 1.), hsla(0., 0., 1., 1.));
+    let (best, toward) = if least(black, &fills) >= least(white, &fills) { (dark, 0.) } else { (light, 1.) };
+    let (mut near, mut far) = (best.l, toward);
+    for _ in 0..16 {
+        let mid = (near + far) / 2.;
+        if least(Hsla { l: mid, ..best }, &fills) >= TEXT_CONTRAST { far = mid } else { near = mid }
+    }
+    let words = Hsla { l: far, ..best };
+    // Fills too far apart for any words (pressed much deeper than at rest): those that do not read moved too.
+    Some((words, fills.map(|fill| legible(fill, words, TEXT_CONTRAST))))
 }
 
 /// Terminal colors for the current UI theme: its background and foreground,
@@ -368,7 +453,7 @@ selection-background = #d1e4f4
 mod tests {
     use super::{Appearance, BUILT_IN_FONTS, CODE_FONT, FAMILIES, apply_everywhere, choose, family, hex, init, set_code_font, terminal_appearance, terminal_colors};
     use gpui_cn::terminal::TerminalColors;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{Hsla, TestAppContext};
     use gpui_kit::component::{Theme, ThemeRegistry};
 
     /// Every family is in its file under the names it is asked for, has a
@@ -462,6 +547,11 @@ mod tests {
                         ("blue", t.blue, bg),
                         ("magenta", t.magenta, bg),
                         ("border", bg.blend(t.border), bg),
+                        ("input border", bg.blend(t.input), bg),
+                        ("ring", bg.blend(t.ring), bg),
+                        ("danger btn", t.danger_foreground, t.danger),
+                        ("btn primary", t.button_primary_foreground, t.button_primary),
+                        ("tab", t.tab_foreground, bg.blend(t.tab_bar)),
                     ];
                     let row: Vec<String> = pairs.iter().map(|(name, fg, on)| format!("{name} {:.1}", super::contrast(on.blend(*fg), *on))).collect();
                     println!("{:<22} {}", t.theme_name(), row.join("  "));
@@ -474,10 +564,10 @@ mod tests {
         });
     }
 
-    /// Every theme's signals read on its background as text must, whatever the theme had them; a color already
-    /// legible is left as it is.
+    /// Every theme's text reads as WCAG asks (its signals, quieter text, a tab, a button's words) and a control's
+    /// edge shows, whatever the theme had them; a color already legible is left as it is.
     #[gpui_kit::test]
-    fn every_theme_s_signals_are_legible(cx: &mut TestAppContext) {
+    fn every_theme_reads(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             init(cx);
@@ -485,11 +575,42 @@ mod tests {
                 choose(family.name, family.name, cx);
                 for appearance in [Appearance::Light, Appearance::Dark] {
                     apply_everywhere(appearance, cx);
-                    let (s, bg) = (super::signals(cx), Theme::global(cx).background);
-                    for (name, color) in [("asks", s.asks), ("working", s.working), ("good", s.good), ("bad", s.bad), ("pending", s.pending), ("merged", s.merged)] {
-                        let contrast = super::contrast(color, bg);
-                        assert!(contrast >= 4.49, "{} {name}: {contrast:.2}", Theme::global(cx).theme_name());
+                    let (s, t) = (super::signals(cx), Theme::global(cx));
+                    let (name, bg) = (t.theme_name().clone(), t.background);
+                    let on = |fg: Hsla, ground: Hsla| {
+                        let ground = bg.blend(ground);
+                        super::contrast(ground.blend(fg), ground)
+                    };
+                    let mut read = vec![
+                        ("asks", on(s.asks, bg), 4.5),
+                        ("working", on(s.working, bg), 4.5),
+                        ("good", on(s.good, bg), 4.5),
+                        ("bad", on(s.bad, bg), 4.5),
+                        ("pending", on(s.pending, bg), 4.5),
+                        ("merged", on(s.merged, bg), 4.5),
+                        ("muted", on(t.muted_foreground, bg), 4.5),
+                        ("muted on the sidebar", on(t.muted_foreground, t.sidebar), 4.5),
+                        ("a tab", on(t.tab_foreground, t.tab_bar), 4.5),
+                        ("a field's edge", on(t.input, bg), 3.),
+                        ("the focus ring", on(t.ring, bg), 3.),
+                    ];
+                    for (what, fg, fills) in [
+                        ("primary", t.primary_foreground, [t.primary, t.primary_hover, t.primary_active]),
+                        ("button primary", t.button_primary_foreground, [t.button_primary, t.button_primary_hover, t.button_primary_active]),
+                        ("danger", t.danger_foreground, [t.danger, t.danger_hover, t.danger_active]),
+                        ("button danger", t.button_danger_foreground, [t.button_danger, t.button_danger_hover, t.button_danger_active]),
+                        ("success", t.success_foreground, [t.success, t.success_hover, t.success_active]),
+                        ("warning", t.warning_foreground, [t.warning, t.warning_hover, t.warning_active]),
+                        ("info", t.info_foreground, [t.info, t.info_hover, t.info_active]),
+                    ] {
+                        read.push((what, fills.iter().map(|fill| on(fg, *fill)).fold(f32::MAX, f32::min), 4.5));
                     }
+                    for (what, contrast, least) in read {
+                        assert!(contrast >= least - 0.01, "{name} {what}: {contrast:.2}");
+                    }
+                    let mut again = t.colors;
+                    super::legible_colors(&mut again);
+                    assert!(again == t.colors, "{name}: a second pass changes nothing, or the theme's observer would never rest");
                 }
             }
         });
