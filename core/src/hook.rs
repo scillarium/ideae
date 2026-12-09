@@ -208,6 +208,16 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
         return None;
     };
     let agent = given("agent").or_else(|| std::env::var(AGENT_ENV).ok()).filter(|a| !a.is_empty());
+    // Claude Code's own (it names the event in the payload): what it had
+    // under way is noted, and told when a conversation goes on in a new process.
+    if payload["hook_event_name"].is_string() {
+        let noted = crate::cut::worktree_of(&task, &payload).and_then(|tree| crate::cut::log_file(&tree, agent.as_deref()));
+        if let Some(told) = noted.and_then(|file| crate::cut::claude_hook(event, &payload, &file)) {
+            let mut out = std::io::stdout();
+            let _ = writeln!(out, "{told}");
+            let _ = out.flush();
+        }
+    }
     let asks_user = event == "PreToolUse" && asks_user(&payload);
     // Before a tool runs the message says what the agent is doing.
     let message = match event {

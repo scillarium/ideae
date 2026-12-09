@@ -71,6 +71,16 @@ were kept continues the latest conversation in its folder, as it did, and
 its id is learned then. A `--continue`, `--resume` or `--session-id` in your
 own command still wins.
 
+**What was cut off.** A session resumed in a new process (the task paused,
+the app, the daemon or the machine restarted) is told once what the process
+before had under way: a turn that never ended and the step it had begun, the
+commands it ran in the background. Their ids and output are gone; the agent
+decides from your next request whether to do any of it again, and nothing is
+started for it. Claude Code's hooks note this in the worktree's own git
+folder (`ideae/agent-*.jsonl` there, on the machine the agent runs on) and
+give it at `SessionStart` of the resumed conversation; a chat agent gets it
+beside its next prompt, with the tool calls that were running.
+
 **Continue with another agent…** (a task's menu, with more than one profile)
 stops the task's agent and starts another in the same worktree, in a new
 session. It is first told the task, what the agent before it said last, and
