@@ -5186,11 +5186,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let sleep = crate::procs::which("sleep").unwrap();
+        // A copy, named so to ps on every system (a link is its target's name on macOS).
         let chrome = dir.join("chrome-stand-in");
         std::fs::copy(&sleep, &chrome).unwrap();
         let lock = dir.join("SingletonLock");
         let held = |program: &Path| {
-            let mut child = std::process::Command::new(program).arg("30").spawn().unwrap();
+            // The copy just written is held open a moment by any fork of another test's thread until it execs.
+            let started = Instant::now();
+            let mut child = loop {
+                match std::process::Command::new(program).arg("30").spawn() {
+                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && started.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(20)),
+                    spawned => break spawned.unwrap(),
+                }
+            };
             let _ = std::fs::remove_file(&lock);
             std::os::unix::fs::symlink(format!("some-host-name-{}", child.id()), &lock).unwrap();
             let holder = profile_holder(&dir);
