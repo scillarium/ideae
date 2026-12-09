@@ -120,10 +120,12 @@ mod annotate;
 mod bookmarks;
 mod kept;
 mod repeats;
+mod insights;
+pub use insights::InsightsView;
 pub mod steps;
 pub mod reviewer;
 mod chat_bar;
-pub use repeats::Offer;
+pub use repeats::{MINE_SAID, Offer, RuleOf, RuleTarget, rule_dialog, rule_file, write_rule_file};
 pub use kept::{FrontRow, KeptState};
 mod change_popup;
 mod file_tree;
@@ -176,6 +178,8 @@ enum TabKind {
     /// A language server's log: not kept over a restart.
     ServerLog(Entity<server_log::ServerLogView>),
     Resources(Entity<resources::ResourcesView>),
+    /// A project's Insights, in its main checkout: not kept over a restart.
+    Insights(Entity<insights::InsightsView>),
     /// The task's shell, started when the task is first seen: a run of many
     /// tasks starts no shell (and what its rc runs) for those not looked at.
     ShellLater,
@@ -529,6 +533,8 @@ pub enum TaskEvent {
     ReviewBeforePush,
     /// A review of a step or a turn: its reviewer asked aside, `prompt` told.
     Review { prompt: String, title: String },
+    /// The project's check ran after the agent's turn: for Insights.
+    Checked { failed: bool, command: String, line: String },
 }
 
 impl EventEmitter<TaskEvent> for TaskView {}
@@ -2360,7 +2366,7 @@ impl TaskView {
                         })
                 })
             }
-            Some(TabKind::ServerLog(_) | TabKind::Resources(_)) => self.remove_tab(ix, window, cx),
+            Some(TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_)) => self.remove_tab(ix, window, cx),
             Some(TabKind::File(_) | TabKind::Browser(_) | TabKind::Binary(_) | TabKind::Diff(_) | TabKind::Changes | TabKind::History) => {
                 self.remember_closed(ix, cx);
                 self.remove_tab(ix, window, cx)
@@ -3992,7 +3998,7 @@ fn closed_in_bulk(tab: &TabItem, cx: &App) -> bool {
         && !(crate::style::look().tab_heads && view_rank(tab).is_some())
         && match &tab.kind {
             TabKind::File(f) => !f.read(cx).dirty && f.read(cx).saving.is_none() && !f.read(cx).sql_busy() && !f.read(cx).sql_holds(cx),
-            TabKind::Binary(_) | TabKind::Browser(_) | TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Changes | TabKind::History => true,
+            TabKind::Binary(_) | TabKind::Browser(_) | TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_) | TabKind::Changes | TabKind::History => true,
             TabKind::Terminal(_) | TabKind::Chat(_) | TabKind::Asleep | TabKind::ShellLater => false,
         }
 }

@@ -269,6 +269,10 @@ impl TaskView {
                 }
                 let state = if outcome.ok() { RunState::Passed } else { RunState::Failed(outcome.code) };
                 let failed = matches!(state, RunState::Failed(_));
+                if !again {
+                    let line = if failed { crate::insights::events::error_line(&crate::project_config::plain(output.as_bytes())) } else { String::new() };
+                    cx.emit(TaskEvent::Checked { failed, command: command.clone(), line });
+                }
                 t.auto.check = Some(CheckRun { state, command, output: output.into(), at: crate::state::now() });
                 t.auto.check_job = None;
                 if !again {

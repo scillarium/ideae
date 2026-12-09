@@ -250,3 +250,15 @@ fn a_review_thread_s_first_words_at_its_line_s_end() {
         assert!(shown.chars().count() <= "💬 ревьюер: ".chars().count() + 61, "{shown}");
     }
 }
+
+#[test]
+fn insights_cut_errors_rules_and_addresses_at_a_character() {
+    for at in places(TEXT) {
+        let (head, tail) = TEXT.split_at(at);
+        let output = format!("{head}\nerror: {}{tail}", TEXT.repeat(4));
+        assert!(crate::insights::events::error_line(&output).chars().count() <= 160);
+        let _ = crate::insights::allow::allow_rule("WebFetch", Some(&format!("https://{head}/{tail}")));
+        let _ = crate::insights::allow::allow_rule("Bash", Some(&format!("$ {tail} {head}")));
+        let _ = crate::insights::allow::changed_lines(head, tail);
+    }
+}

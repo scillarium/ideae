@@ -20,6 +20,7 @@ src/workspace/automation.rs  a project's setup, teardown and check, the trust it
 src/workspace/agents_ui.rs choosing agents: the picker, a project's agent, Continue with another agent
 src/workspace/crew.rs      agents a task's agent starts through the MCP server: a question beside the main thread, a task the user allows; waiting for what they say
 src/workspace/questions.rs questions asked aside: an agent of their own beside the main thread's (`Who::Question`), their rows, closing and asking again
+src/workspace/insights.rs  Insights read in the background (on the tab's opening, new ones counted hourly), their actions, events noted
 src/workspace/archive_ui.rs Archive (a task's everyday end), the archived list, Restore, an agent's worktree removed
 src/workspace/present.rs   presenting: only the tasks chosen stay in the window, the rest out of the list and the notifications
 src/workspace/steps_ui.rs  a task's reviewer asked (task/reviewer.rs): a question of the project's reviewer agent beside its agent, the review before a push
@@ -66,6 +67,7 @@ src/task/          one task, a module: what is private to it is seen by all of i
   helpers.rs       patches parsed for the panels, symbol search, definition providers
   steps.rs         its agent's plan followed: a snapshot of each step done, Changes By step, the Plan panel, commit by step
   reviewer.rs      a reviewer of its own at each step, turn's end or push: what it is told, its verdict and findings, rounds back to the agent, what it cost
+  insights.rs      the project's Insights tab: what agents lost, cards (problem and cost, cause, the fix as applied, evidence folded), charts
   outline.rs       a file's structure: a query per language (`queries/outline/`, each with its case in `cases.txt`), regions, a `.sql` file's statements
 src/copying.rs     text taken out of the app: selectable text, Copy items of menus, an error shown whole
 src/menu.rs        the macOS menu bar, kept short: tasks, git and the window, not the editor's commands
@@ -82,6 +84,8 @@ src/integrations/  trackers and code hosts, set up as layered entries: `Tracker`
   github.rs gitlab.rs   through gh and glab, signed in here; a stand-in glab in the tests
   http.rs read.rs  a tracker's API with your token (ureq, a stand-in server in the tests); a ticket read: Jira Cloud/DC, Linear, YouTrack
   secret_store.rs  tokens by host and account in the keyring, asked on first use; sealed here where there is none
+src/insights/      Insights, no UI: tokens by day and model read from transcripts (tokens.rs, prices), ideae's own events log and the findings
+                   it gives (events.rs: checks, CI steps, permission waits, conflicts, the judge; each with its cost), Allow's settings.json change
 src/archive.rs     an archived task's .tar.gz (task.json, sessions, unpushed bundle, patch): write, list, restore, clean up
 src/acp/           agents that speak ACP, shown as a chat (docs/agents.md); their host is ideae-core's (core/src/acp), re-exported here
   link.rs          the window's end of a host (in the daemon, here or on a remote task's host, or a thread), paths keyed each way for a remote one

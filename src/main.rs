@@ -31,6 +31,7 @@ mod graph;
 mod indent;
 mod grammars;
 mod history;
+mod insights;
 mod http_client;
 mod http_port;
 mod http_script;

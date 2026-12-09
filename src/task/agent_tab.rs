@@ -1378,7 +1378,7 @@ impl TaskView {
             }
             // What it cost, counted for its profile's day; a reviewer's with the task's reviews too.
             if let (Some(cost), Some(session), Some(profile)) = (usage.cost.as_deref().and_then(crate::acp::spend::usd), &thread.session, &profile) {
-                crate::acp::spend::record(profile, session, cost);
+                crate::acp::spend::record(profile, session, cost, &self.root);
                 if let Who::Question(n) = who {
                     self.reviewer_used(n, None, Some(cost));
                 }

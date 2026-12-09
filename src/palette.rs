@@ -343,7 +343,7 @@ impl Workspace {
                     w.review_dialog(project, window, cx);
                 }
             }),
-            own("Insights…", "project: what its agents' past sessions show, each with a task to do about it", |w, window, cx| {
+            own("Insights", "project: a tab of what its agents' sessions and its tasks show, each with what to do, and tokens and money by day", |w, window, cx| {
                 if let Some(project) = w.project_in_hand() {
                     w.insights(project, window, cx);
                 }

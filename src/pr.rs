@@ -46,6 +46,8 @@ pub struct Pr {
     pub conflicts: bool,
     /// The branch it goes into, as the host names it (`production`); empty when not told.
     pub target: String,
+    /// The checks (jobs) that failed, by name, when its host tells.
+    pub failed: Vec<String>,
 }
 
 impl Pr {

@@ -152,78 +152,24 @@ impl TaskView {
     fn rule_dialog(&mut self, of: RuleOf, window: &mut Window, cx: &mut Context<Self>) {
         let Some(offer) = self.repeat.clone() else { return };
         let Some(path) = rule_file(&self.agent_profile(), of, &self.root) else { return };
-        let read_path = path.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let before = cx.background_spawn(async move { crate::hostfs::read_to_string(&read_path).unwrap_or_default() }).await;
-            let _ = this.update_in(cx, |_, window, cx| {
-                let input = cx.new(|cx| gpui_kit::component::input::TextareaState::new(window, cx).auto_grow(2, 8));
-                input.update(cx, |i, cx| i.set_value(offer.text.clone(), window, cx));
-                let view = cx.weak_entity();
-                let shown = match of {
-                    RuleOf::Project => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                    RuleOf::Mine => path.display().to_string(),
-                };
-                let said = match of {
-                    RuleOf::Project => "Written in this task's worktree: it shows in Changes, and goes with the task's commit and review.",
-                    RuleOf::Mine => "Written in your own file of this agent: every project's agents of this kind read it from their next session.",
-                };
-                let before: Rc<str> = before.into();
-                window.open_dialog(cx, move |dialog, _, _| {
-                    let (input, view, path, before) = (input.clone(), view.clone(), path.clone(), before.clone());
-                    let add = {
-                        let (input, view, path) = (input.clone(), view.clone(), path.clone());
-                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                            let text = input.read(cx).value().trim().to_string();
-                            if text.is_empty() {
-                                return;
-                            }
-                            window.close_dialog(cx);
-                            let _ = view.update(cx, |t, cx| t.write_rule(path.clone(), text, cx));
-                        }
-                    };
-                    dialog
-                        .title(format!("Add a rule to {shown}"))
-                        .w(px(640.))
-                        .content(move |content, _, cx| {
-                            let muted = cx.theme().muted_foreground;
-                            let text = input.read(cx).value().trim().to_string();
-                            // The file's last lines as they are, and the rule after them.
-                            let tail: Vec<String> = before.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().map(str::to_string).collect();
-                            let mono = cx.theme().mono_font_family.clone();
-                            content.child(
-                                v_flex()
-                                    .gap_2()
-                                    .child(div().text_xs().text_color(muted).child("Word it as a standing rule; it is added at the end of the file."))
-                                    .child(gpui_kit::component::input::Textarea::new(&input))
-                                    .child(
-                                        v_flex()
-                                            .id("rule-diff")
-                                            .max_h(px(220.))
-                                            .overflow_y_scroll()
-                                            .p_2()
-                                            .rounded(cx.theme().radius)
-                                            .bg(cx.theme().muted)
-                                            .font_family(mono)
-                                            .text_xs()
-                                            .when(tail.is_empty(), |d| d.child(div().text_color(muted).child(format!("{} is new", path.display()))))
-                                            .children(tail.into_iter().map(|line| div().text_color(muted).child(format!("  {line}"))))
-                                            .when(!before.trim().is_empty(), |d| d.child(div().text_color(cx.theme().success).child("+")))
-                                            .children(text.lines().map(|line| div().text_color(cx.theme().success).child(format!("+ {line}")))),
-                                    )
-                                    .child(div().text_xs().text_color(muted).child(said)),
-                            )
-                        })
-                        .footer(
-                            h_flex()
-                                .justify_end()
-                                .gap_2()
-                                .child(Button::new("rule-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                                .child(Button::new("rule-add").primary().label("Add").on_click(add)),
-                        )
-                });
-            });
-        })
-        .detach();
+        let target = match of {
+            RuleOf::Project => RuleTarget {
+                label: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                path,
+                said: "Written in this task's worktree: it shows in Changes, and goes with the task's commit and review.",
+            },
+            RuleOf::Mine => RuleTarget { label: path.display().to_string(), path, said: MINE_SAID },
+        };
+        let view = cx.weak_entity();
+        rule_dialog(
+            vec![target],
+            offer.text,
+            Rc::new(move |path, text, _, cx| {
+                let _ = view.update(cx, |t, cx| t.write_rule(path, text, cx));
+            }),
+            window,
+            cx,
+        );
     }
 
     /// The rule written off the UI thread, at the end of the file as it is
@@ -233,15 +179,7 @@ impl TaskView {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let shown = path.display().to_string();
-            let done = cx
-                .background_spawn(async move {
-                    let before = crate::hostfs::read_to_string(&path).unwrap_or_default();
-                    if let Some(dir) = path.parent().filter(|_| !crate::hosts::is_remote(&path)) {
-                        std::fs::create_dir_all(dir)?;
-                    }
-                    crate::hostfs::write(&path, with_rule(&before, &text).as_bytes())
-                })
-                .await;
+            let done = cx.background_spawn(async move { write_rule_file(&path, &text) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.action = Some(match done {
                     Ok(()) => (true, format!("Rule added to {shown}")),
@@ -253,6 +191,125 @@ impl TaskView {
         })
         .detach();
     }
+}
+
+/// What a rule in your own file of an agent means.
+pub const MINE_SAID: &str = "Written in your own file of this agent: every project's agents of this kind read it from their next session.";
+
+/// A file a rule may go in, as the rule's dialog offers it.
+#[derive(Clone)]
+pub struct RuleTarget {
+    pub label: String,
+    pub path: std::path::PathBuf,
+    /// What writing there means.
+    pub said: &'static str,
+}
+
+/// `text` at the end of the file at `path`, as it is now. Not for the UI thread.
+pub fn write_rule_file(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let before = crate::hostfs::read_to_string(path).unwrap_or_default();
+    if let Some(dir) = path.parent().filter(|_| !crate::hosts::is_remote(path)) {
+        std::fs::create_dir_all(dir)?;
+    }
+    crate::hostfs::write(path, with_rule(&before, text).as_bytes())
+}
+
+/// The dialog of a rule: its words to change, the file it goes in (one of
+/// `targets`, chosen when there are several) and that file's end with the
+/// rule after it. `add` has the file and the words at Add; nothing is
+/// written before.
+pub fn rule_dialog(targets: Vec<RuleTarget>, text: String, add: Rc<dyn Fn(std::path::PathBuf, String, &mut Window, &mut App)>, window: &mut Window, cx: &mut App) {
+    if targets.is_empty() {
+        return;
+    }
+    let paths: Vec<std::path::PathBuf> = targets.iter().map(|t| t.path.clone()).collect();
+    window
+        .spawn(cx, async move |cx| {
+            let befores: Vec<Rc<str>> = cx
+                .background_spawn(async move { paths.iter().map(|p| crate::hostfs::read_to_string(p).unwrap_or_default()).collect::<Vec<String>>() })
+                .await
+                .into_iter()
+                .map(Rc::from)
+                .collect();
+            let _ = cx.update(|window, cx| {
+                let input = cx.new(|cx| gpui_kit::component::input::TextareaState::new(window, cx).auto_grow(2, 8));
+                input.update(cx, |i, cx| i.set_value(text.clone(), window, cx));
+                let chosen = Rc::new(std::cell::Cell::new(0usize));
+                let (targets, befores) = (Rc::new(targets), Rc::new(befores));
+                window.open_dialog(cx, move |dialog, _, _| {
+                    let (input, targets, befores, chosen, add) = (input.clone(), targets.clone(), befores.clone(), chosen.clone(), add.clone());
+                    let on_add = {
+                        let (input, targets, chosen) = (input.clone(), targets.clone(), chosen.clone());
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            let text = input.read(cx).value().trim().to_string();
+                            if text.is_empty() {
+                                return;
+                            }
+                            window.close_dialog(cx);
+                            add(targets[chosen.get()].path.clone(), text, window, cx);
+                        }
+                    };
+                    let title = if targets.len() == 1 { format!("Add a rule to {}", targets[0].label) } else { "Add a rule".to_string() };
+                    dialog
+                        .title(title)
+                        .w(px(640.))
+                        .content(move |content, _, cx| {
+                            let muted = cx.theme().muted_foreground;
+                            let text = input.read(cx).value().trim().to_string();
+                            let ix = chosen.get();
+                            let (target, before) = (&targets[ix], &befores[ix]);
+                            // The file's last lines as they are, and the rule after them.
+                            let tail: Vec<String> = before.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().map(str::to_string).collect();
+                            let mono = cx.theme().mono_font_family.clone();
+                            content.child(
+                                v_flex()
+                                    .gap_2()
+                                    .child(div().text_xs().text_color(muted).child("Word it as a standing rule; it is added at the end of the file."))
+                                    .child(gpui_kit::component::input::Textarea::new(&input))
+                                    .when(targets.len() > 1, |form| {
+                                        form.child(h_flex().gap_1().children(targets.iter().enumerate().map(|(n, t)| {
+                                            let chosen = chosen.clone();
+                                            Button::new(SharedString::from(format!("rule-where-{n}")))
+                                                .xsmall()
+                                                .label(t.label.clone())
+                                                .tooltip(t.path.display().to_string())
+                                                .when(n == ix, |b| b.primary())
+                                                .when(n != ix, |b| b.outline())
+                                                .on_click(move |_, window, _| {
+                                                    chosen.set(n);
+                                                    window.refresh();
+                                                })
+                                        })))
+                                    })
+                                    .child(
+                                        v_flex()
+                                            .id("rule-diff")
+                                            .max_h(px(220.))
+                                            .overflow_y_scroll()
+                                            .p_2()
+                                            .rounded(cx.theme().radius)
+                                            .bg(cx.theme().muted)
+                                            .font_family(mono)
+                                            .text_xs()
+                                            .when(tail.is_empty(), |d| d.child(div().text_color(muted).child(format!("{} is new", target.path.display()))))
+                                            .children(tail.into_iter().map(|line| div().text_color(muted).child(format!("  {line}"))))
+                                            .when(!before.trim().is_empty(), |d| d.child(div().text_color(cx.theme().success).child("+")))
+                                            .children(text.lines().map(|line| div().text_color(cx.theme().success).child(format!("+ {line}")))),
+                                    )
+                                    .child(div().text_xs().text_color(muted).child(target.said)),
+                            )
+                        })
+                        .footer(
+                            h_flex()
+                                .justify_end()
+                                .gap_2()
+                                .child(Button::new("rule-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                                .child(Button::new("rule-add").primary().label("Add").on_click(on_add)),
+                        )
+                });
+            });
+        })
+        .detach();
 }
 
 #[cfg(test)]

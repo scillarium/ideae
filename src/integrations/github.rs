@@ -273,7 +273,7 @@ fn repo_of_url(url: &str) -> Option<String> {
 
 /// What `lookup` tells of a PR, asked for many branches at once.
 const PR_FIELDS: &str = "nodes{number url state isDraft reviewDecision mergeable baseRefName \
-commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{status conclusion} ... on StatusContext{state}}}}}}} \
+commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}} \
 reviewThreads(first:100){nodes{isResolved}} reviews(last:50){nodes{state body author{login}}}}";
 
 /// The most branches one query asks about.
@@ -306,7 +306,8 @@ fn lookup_all(root: &Path, branches: &[String]) -> Result<Vec<Option<Pr>>, IntEr
 /// A PR as `lookup_all` is told of it.
 fn parse_listed(v: &Value) -> Option<Pr> {
     let mut pr = parse(v)?;
-    pr.checks = checks(&v["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"]);
+    let rollup = &v["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"];
+    (pr.checks, pr.failed) = (checks(rollup), failed_checks(rollup));
     if matches!(pr.state, PrState::Open | PrState::Draft) {
         let open = |thread: &&Value| thread["isResolved"].as_bool() != Some(true);
         let asks = |review: &&Value| !review["body"].as_str().unwrap_or_default().trim().is_empty() && matches!(review["state"].as_str(), Some("CHANGES_REQUESTED" | "COMMENTED"));
@@ -432,7 +433,25 @@ fn parse(v: &Value) -> Option<Pr> {
         review: Review::Waiting,
         conflicts: false,
         target: v["baseRefName"].as_str().unwrap_or_default().to_string(),
+        failed: failed_checks(&v["statusCheckRollup"]),
     })
+}
+
+/// What failed is so, by name: a check run's, a commit status's context.
+fn failed_checks(rollup: &Value) -> Vec<String> {
+    let mut names: Vec<String> = rollup
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| {
+            let outcome = item["conclusion"].as_str().filter(|s| !s.is_empty()).or(item["state"].as_str()).unwrap_or("");
+            matches!(outcome, "FAILURE" | "ERROR" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE")
+        })
+        .filter_map(|item| item["name"].as_str().or(item["context"].as_str()).filter(|n| !n.is_empty()).map(str::to_string))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// Check runs report status and conclusion, commit statuses a state.
@@ -496,7 +515,7 @@ mod tests {
     /// on the repository its URL names, not the checkout's own.
     #[test]
     fn a_review_goes_to_the_repository_of_the_request_s_url() {
-        let pr = |url: &str| super::Pr { number: 12, url: url.into(), state: super::PrState::Open, checks: super::Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), conflicts: false, target: String::new() };
+        let pr = |url: &str| super::Pr { number: 12, url: url.into(), state: super::PrState::Open, checks: super::Checks::None, failed: Default::default(), open_feedback: 0, open_threads: 0, review: Default::default(), conflicts: false, target: String::new() };
         let upstream = pr("https://github.com/upstream/proj/pull/12");
         assert_eq!(super::reviews_endpoint(&upstream).unwrap(), ("github.com".to_string(), "repos/upstream/proj/pulls/12/reviews".to_string()));
         let args = super::review_refs_args(&upstream).unwrap();
@@ -548,8 +567,9 @@ mod tests {
             {"status":"COMPLETED","conclusion":"SUCCESS"},{"status":"IN_PROGRESS","conclusion":""}]}"#;
         assert_eq!((pr(open).state, pr(open).checks), (PrState::Open, Checks::Pending));
         let failed = r#"{"number":5,"url":"u","state":"OPEN","isDraft":true,"statusCheckRollup":[
-            {"status":"COMPLETED","conclusion":"FAILURE"},{"state":"SUCCESS"}]}"#;
+            {"name":"lint","status":"COMPLETED","conclusion":"FAILURE"},{"context":"ci/build","state":"ERROR"},{"name":"test","state":"SUCCESS"}]}"#;
         assert_eq!((pr(failed).state, pr(failed).checks), (PrState::Draft, Checks::Failed));
+        assert_eq!(pr(failed).failed, ["ci/build", "lint"], "the failed checks by name");
         let merged = r#"{"number":67,"url":"u","state":"MERGED","isDraft":false,"statusCheckRollup":[{"state":"SUCCESS"}]}"#;
         assert_eq!((pr(merged).state, pr(merged).checks), (PrState::Merged, Checks::Passed));
         assert_eq!(pr(merged).label(), "#67 merged");
@@ -618,7 +638,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_feedback() {
-        let pr = super::Pr { number: 13400, url: "https://github.com/cli/cli/pull/13400".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), conflicts: false, target: String::new() };
+        let pr = super::Pr { number: 13400, url: "https://github.com/cli/cli/pull/13400".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), conflicts: false, target: String::new(), failed: Vec::new() };
         let f = super::CodeHost::feedback(&super::GitHub, std::path::Path::new("."), &pr).expect("gh answered");
         assert!(f.len() > 0);
         println!("{}", f.message(&pr));
@@ -648,7 +668,7 @@ mod tests {
         // On the file as a whole: no line, and not outdated.
         assert_eq!((f.threads[3].line, f.threads[3].outdated), (None, false));
         assert_eq!(f.reviews, vec![("rev".to_string(), "Needs tests".to_string())]);
-        let pr = super::Pr { number: 5, url: "https://github.com/o/r/pull/5".into(), state: PrState::Open, checks: Checks::None, open_feedback: 2, open_threads: 2, review: Default::default(), conflicts: false, target: String::new() };
+        let pr = super::Pr { number: 5, url: "https://github.com/o/r/pull/5".into(), state: PrState::Open, checks: Checks::None, open_feedback: 2, open_threads: 2, review: Default::default(), conflicts: false, target: String::new(), failed: Vec::new() };
         let message = f.message(&pr);
         assert!(message.contains("b.rs:9 (outdated"), "{message}");
         assert!(message.contains("rev: rename this"));

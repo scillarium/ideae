@@ -167,7 +167,7 @@ impl CodeHost for GitLab {
             }
             let query = |review: &str| {
                 format!(
-                    "query{{project(fullPath:{}){{mergeRequests(sourceBranches:{},first:100,sort:CREATED_DESC){{nodes{{iid webUrl state draft sourceBranch targetBranch {review} headPipeline{{status}} discussions(first:100){{nodes{{resolvable resolved}}}}}}}}}}}}",
+                    "query{{project(fullPath:{}){{mergeRequests(sourceBranches:{},first:100,sort:CREATED_DESC){{nodes{{iid webUrl state draft sourceBranch targetBranch {review} headPipeline{{status jobs(statuses:[FAILED],first:20){{nodes{{name}}}}}} discussions(first:100){{nodes{{resolvable resolved}}}}}}}}}}}}",
                     serde_json::to_string(&self.path).unwrap_or_default(),
                     serde_json::to_string(&asked).unwrap_or_default()
                 )
@@ -365,7 +365,8 @@ fn parse_listed(v: &Value) -> Option<Pr> {
         Review::Waiting
     };
     let conflicts = v["conflicts"].as_bool() == Some(true);
-    Some(Pr { number, url: v["webUrl"].as_str()?.to_string(), state, checks: checks(v["headPipeline"]["status"].as_str()), open_feedback, open_threads: open_feedback, review, conflicts, target: v["targetBranch"].as_str().unwrap_or_default().to_string() })
+    let failed = v["headPipeline"]["jobs"]["nodes"].as_array().into_iter().flatten().filter_map(|j| j["name"].as_str().map(str::to_string)).collect();
+    Some(Pr { number, url: v["webUrl"].as_str()?.to_string(), state, checks: checks(v["headPipeline"]["status"].as_str()), open_feedback, open_threads: open_feedback, review, conflicts, target: v["targetBranch"].as_str().unwrap_or_default().to_string(), failed })
 }
 
 /// One as the REST API tells of it.
@@ -380,6 +381,7 @@ fn parse_rest(v: &Value) -> Option<Pr> {
         review: if v["detailed_merge_status"].as_str() == Some("requested_changes") { Review::ChangesRequested } else { Review::Waiting },
         conflicts: v["has_conflicts"].as_bool() == Some(true),
         target: v["target_branch"].as_str().unwrap_or_default().to_string(),
+        failed: Vec::new(),
     })
 }
 
@@ -502,10 +504,11 @@ mod tests {
     fn merge_requests_of_branches() {
         let v: Value = serde_json::from_str(
             r#"{"iid":"12","webUrl":"https://gitlab.example.com/g/s/a/-/merge_requests/12","state":"opened","draft":true,"sourceBranch":"fix",
-            "headPipeline":{"status":"FAILED"},"discussions":{"nodes":[{"resolvable":true,"resolved":false},{"resolvable":true,"resolved":true},{"resolvable":false,"resolved":false}]}}"#,
+            "headPipeline":{"status":"FAILED","jobs":{"nodes":[{"name":"rspec"}]}},"discussions":{"nodes":[{"resolvable":true,"resolved":false},{"resolvable":true,"resolved":true},{"resolvable":false,"resolved":false}]}}"#,
         )
         .unwrap();
         let pr = parse_listed(&v).unwrap();
+        assert_eq!(pr.failed, ["rspec"]);
         assert_eq!((pr.number, pr.state, pr.checks, pr.open_feedback), (12, PrState::Draft, Checks::Failed, 1));
         assert_eq!(pr.label(), "#12 draft");
         let merged: Value = serde_json::from_str(r#"{"iid":"3","webUrl":"u","state":"merged","draft":false,"headPipeline":null}"#).unwrap();
@@ -659,6 +662,7 @@ esac
             review: crate::pr::Review::Waiting,
             conflicts: false,
             target: "main".into(),
+            failed: Vec::new(),
         });
         let refs = gl.review_refs(root, &pr).unwrap();
         assert_eq!(refs, super::super::ReviewRefs { base: "b1".into(), start: "s1".into(), head: "h1".into() });
@@ -712,7 +716,7 @@ echo '{{}}'
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let gl = GitLab { program: script.display().to_string(), host: "gitlab.example.com".into(), path: "g/a".into() };
-        let pr = Pr { number: 9, url: "https://gitlab.example.com/g/a/-/merge_requests/9".into(), state: crate::pr::PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: crate::pr::Review::Waiting, conflicts: false, target: "main".into() };
+        let pr = Pr { number: 9, url: "https://gitlab.example.com/g/a/-/merge_requests/9".into(), state: crate::pr::PrState::Open, failed: Default::default(), checks: Checks::None, open_feedback: 0, open_threads: 0, review: crate::pr::Review::Waiting, conflicts: false, target: "main".into() };
         let refs = super::super::ReviewRefs { base: "b".into(), start: "s".into(), head: "h".into() };
         let comment = |line: usize, body: &str| super::super::ReviewComment { path: "a.rs".into(), line, body: body.into(), note: line, ..Default::default() };
         let comments = [comment(1, "first"), comment(2, "refused here"), comment(3, "third")];
