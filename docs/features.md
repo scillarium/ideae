@@ -100,6 +100,36 @@ A task keeps its tickets and links; its key is a mark on its row that opens
 it. Which tracker a key is of, and settings for a space or a project of its
 own: [integrations](integrations.md).
 
+## Chats of no project
+
+Not all work starts in a repository: a ticket to understand, a script for
+once, a question about another service. **New chat** (the speech bubble at
+the top of the sidebar, the palette's "New chat", or "No project: a chat" in
+the new task's dialog) starts an agent in a folder of its own, listed under
+**NO PROJECT** above the projects while there are any. It is named after its
+agent's first turn unless you gave it a title. A chat is a task of a
+project the list does not show: a git repository beside the state
+(`chats/`, its worktrees in `chats.worktrees/`) made on the first chat, so
+its agent, terminals, Files, Web tabs, results and questions work as a
+task's do, and Archive and Restore too. It has no branch line, no commit
+box and no variants; Changes lists the files it made.
+
+A chat is of the space it was started in and shows there and in All; one
+started in All shows in All alone. Its menu puts it into another space.
+
+**To a project…**, over its tabs, takes it into a project of this machine:
+
+- **A new task**: a worktree on a new branch, its agent the chat's, going on
+  with the whole conversation (its session carried there, as a question
+  becomes a task);
+- **A question in its main checkout**: beside the project's agent, the
+  chat's agent going on there as a question (its conversation forked), to
+  be made a task later if it grows.
+
+Its files can go along, copied into `.ideae/out/<chat>/` there, which git
+leaves out; its agent is told where they are. The chat is archived then,
+its row in Archived… saying where it went.
+
 ## Projects on another machine
 
 A repository on a server or another computer, reached by ssh as a terminal

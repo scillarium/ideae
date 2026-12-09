@@ -945,6 +945,9 @@ pub struct TaskState {
     /// On a colleague's request (made from its link): to review, not yours.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review: bool,
+    /// A chat's: the space it was started in, by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_space: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]

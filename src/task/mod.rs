@@ -120,6 +120,7 @@ mod annotate;
 mod bookmarks;
 mod kept;
 mod repeats;
+mod chat_bar;
 pub use repeats::Offer;
 pub use kept::{FrontRow, KeptState};
 mod change_popup;
@@ -518,6 +519,8 @@ pub enum TaskEvent {
     /// You sent its main agent's chat this prompt (a terminal agent's come
     /// by its hooks).
     Typed(String),
+    /// A chat taken into a project (workspace/chats.rs).
+    ToProject,
 }
 
 impl EventEmitter<TaskEvent> for TaskView {}
@@ -547,6 +550,9 @@ pub struct TaskView {
     _whitespace: gpui_kit::Subscription,
     /// The project's own checkout, not a worktree of a task.
     pub main_thread: bool,
+    /// A chat, of no project (workspace/chats.rs): no git of its own to
+    /// show, a way into a project instead.
+    pub chat: bool,
     /// A remote task's Chrome, reached from its host while the task is open.
     #[cfg(unix)]
     _reached: Option<ReachedHere>,
@@ -1114,6 +1120,7 @@ impl TaskView {
             opening: None,
             restoring: None,
             main_thread: false,
+            chat: false,
             kept_branches: Vec::new(),
             root,
             own_branch: branch.clone(),

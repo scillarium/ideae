@@ -966,7 +966,7 @@ impl TaskView {
 
     /// For the buttons and the menu bar: nothing is written.
     pub fn git_can(&self, what: GitCommand) -> bool {
-        self.busy.is_none() && self.git_nothing(what).is_none()
+        !self.chat && self.busy.is_none() && self.git_nothing(what).is_none()
     }
 
     /// The newest stash made on this task's branch: the list is the whole
