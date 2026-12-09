@@ -3428,6 +3428,10 @@ impl Workspace {
                 crate::usage::tokens(usage.recent)
             ));
         }
+        // Its reviewer's runs: agent runs of their own, paid as any.
+        if let Some(reviews) = t.view.as_ref().and_then(|view| view.read(cx).reviews_told()) {
+            told.push_str(&format!("\n{reviews}"));
+        }
         if t.last_active > 0 {
             told.push_str(&format!("\nLast active {}", crate::local_time::full(t.last_active)));
         }

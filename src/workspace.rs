@@ -1534,7 +1534,7 @@ impl Workspace {
         let chat = self.find(path).is_some_and(|(pi, _)| self.projects[pi].chats);
         let kept: Vec<String> = self.find(path).map(|(pi, _)| self.projects[pi].hints_off.iter().filter_map(|key| key.strip_prefix(automation::KEPT_BRANCH)).map(str::to_string).collect()).unwrap_or_default();
         let lsp_off = self.find(path).is_some_and(|(pi, _)| !self.projects[pi].values().language_servers);
-        let review_before_push = self.find(path).is_some_and(|(pi, _)| self.projects[pi].values().review_before_push);
+        let review_steps = self.find(path).map(|(pi, _)| (crate::task::reviewer::ReviewWhen::of(&self.projects[pi].values().review_steps), self.projects[pi].values().review_to_agent));
         let hint = self.find(path).filter(|_| !main).and_then(|(pi, _)| base_hint(pr.as_ref(), &self.projects[pi].values().base));
         // Its agent goes on as the task opens when it ran when this was saved
         // (the last run's, coming back) or the task is new; paused or asleep,
@@ -1562,7 +1562,9 @@ impl Workspace {
             t.set_chat(chat, cx);
             t.kept_branches = kept;
             t.lsp_off = lsp_off;
-            t.review_before_push = review_before_push;
+            if let Some((when, rounds)) = review_steps {
+                t.set_review(when, rounds);
+            }
             t
         });
         cx.subscribe_in(&view, window, |this, view, event: &TaskEvent, window, cx| this.on_task_event(view, event, window, cx)).detach();
@@ -3361,7 +3363,7 @@ impl Workspace {
                         .filter_map(|(path, n, who, before)| {
                             let transcript = who.own_transcript(&path)?;
                             let written = std::fs::metadata(&transcript).and_then(|m| m.modified()).ok();
-                            (written != before).then(|| who.profile.adapter().usage(&transcript)).flatten().map(|usage| (path, n, written, usage.fill()))
+                            (written != before).then(|| who.profile.adapter().usage(&transcript)).flatten().map(|usage| (path, n, written, usage.fill(), usage.spent()))
                         })
                         .collect::<Vec<_>>()
                 })
@@ -3390,9 +3392,16 @@ impl Workspace {
                 crate::project_config::retain_tasks(&listed);
                 this.last_in_space.retain(|_, path| listed.contains(path));
                 this.question_usage.retain(|(path, n), _| this.projects.iter().flat_map(|p| &p.tasks).any(|t| t.path == *path && t.questions.iter().any(|q| q.id == *n && q.closed == 0)));
-                for (path, n, written, fill) in fills {
+                for (path, n, written, fill, spent) in fills {
                     if let Some(view) = this.find(&path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].view.clone()) {
-                        view.update(cx, |t, cx| t.set_question_fill(n, fill, cx));
+                        view.update(cx, |t, cx| {
+                            t.set_question_fill(n, fill, cx);
+                            // A reviewer's run counts with the task's reviews.
+                            if t.reviewer_used(n, Some(spent), None) {
+                                cx.emit(crate::task::TaskEvent::Changed);
+                                cx.notify();
+                            }
+                        });
                     }
                     this.question_usage.insert((path, n), written);
                 }
@@ -3416,6 +3425,10 @@ impl Workspace {
                             if t.context_fill != fill {
                                 t.context_fill = fill;
                                 cx.notify();
+                            }
+                            // An agent whose plan comes in its transcript (Codex's): its steps followed.
+                            if let Some(plan) = usage.plan.clone() {
+                                t.plan_changed(plan, cx);
                             }
                         });
                     }

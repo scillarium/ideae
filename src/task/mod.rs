@@ -121,6 +121,7 @@ mod bookmarks;
 mod kept;
 mod repeats;
 pub mod steps;
+pub mod reviewer;
 mod chat_bar;
 pub use repeats::Offer;
 pub use kept::{FrontRow, KeptState};
@@ -190,7 +191,7 @@ pub struct TabsState {
     pub front: Option<FrontTab>,
     /// The side panels in view, by their place in the order of their keys:
     /// none in focus mode, or of a narrow window's hidden side.
-    pub panels: [bool; 7],
+    pub panels: [bool; 8],
 }
 
 /// The tabs the menu bar names, when one is in front.
@@ -377,6 +378,8 @@ pub(crate) enum RightPane {
     Http,
     /// The task's tabs, one under another (Settings: Tabs in the side).
     Tabs,
+    /// Its agent's plan, its steps done and what its reviewer said.
+    Plan,
 }
 
 const NAV_LIMIT: usize = 100;
@@ -522,8 +525,10 @@ pub enum TaskEvent {
     Typed(String),
     /// A chat taken into a project (workspace/chats.rs).
     ToProject,
-    /// Push asked for a review of the branch first (steps.rs).
+    /// Push asked for a review of the branch first (reviewer.rs).
     ReviewBeforePush,
+    /// A review of a step or a turn: its reviewer asked aside, `prompt` told.
+    Review { prompt: String, title: String },
 }
 
 impl EventEmitter<TaskEvent> for TaskView {}
@@ -607,8 +612,12 @@ pub struct TaskView {
     repeat: Option<repeats::Offer>,
     /// Its agent's plan and the worktree at each step done (steps.rs).
     pub steps: crate::state::Steps,
-    /// Push has a reviewer read the branch first (the project's layers).
-    pub review_before_push: bool,
+    /// When its reviewer reads its work, and what goes on of it (reviewer.rs).
+    pub reviewer: reviewer::Reviewer,
+    /// What its reviews said and cost, kept with its session.
+    pub reviews: crate::state::Reviews,
+    /// The step Changes shows By step, its diff (steps.rs).
+    pub(super) step_shown: steps::StepShown,
     /// Since when `.ideae/out/` was last looked at for what the agent made
     /// (seconds since the epoch): files newer than this are its results.
     results_since: u64,
@@ -714,6 +723,7 @@ pub struct TaskView {
     structure_scroll: UniformListScrollHandle,
     run_scroll: ScrollHandle,
     tabs_scroll: ScrollHandle,
+    plan_scroll: ScrollHandle,
     http_scroll: ScrollHandle,
     db_scroll: UniformListScrollHandle,
     /// Whether the side panel holds the keyboard, set each render.
@@ -1156,7 +1166,9 @@ impl TaskView {
             put: Default::default(),
             repeat: None,
             steps: Default::default(),
-            review_before_push: false,
+            reviewer: Default::default(),
+            reviews: Default::default(),
+            step_shown: Default::default(),
             kept_gone: HashSet::new(),
             kept_wanted: None,
             _kept_check: Task::ready(()),
@@ -1209,6 +1221,7 @@ impl TaskView {
             structure_scroll: UniformListScrollHandle::new(),
             run_scroll: ScrollHandle::new(),
             tabs_scroll: ScrollHandle::new(),
+            plan_scroll: ScrollHandle::new(),
             http_scroll: ScrollHandle::new(),
             db_scroll: UniformListScrollHandle::new(),
             side_has_focus: Default::default(),
@@ -2597,7 +2610,7 @@ impl TaskView {
             RightPane::Changes => self.files.len(),
             RightPane::Structure => self.structure_items(cx).len(),
             RightPane::Tabs => self.listed_tabs().len(),
-            RightPane::Files | RightPane::Run | RightPane::Database | RightPane::Http => return,
+            RightPane::Files | RightPane::Run | RightPane::Database | RightPane::Http | RightPane::Plan => return,
         };
         match event.keystroke.key.as_str() {
             "down" if len > 0 => self.side_selected = (self.side_selected + 1).min(len - 1),

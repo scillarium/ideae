@@ -163,7 +163,10 @@ impl Workspace {
 
     /// A question of the task at `path` itself, beside its agent: asked
     /// by ideae (a review before a push), in view once asked.
-    pub(super) fn ask_in_task(&mut self, path: &Path, prompt: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// `profile`: its agent, empty for the project's; `quiet`: the window
+    /// stays on what you look at; `then` has its number once it is asked.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn ask_in_task(&mut self, path: &Path, prompt: String, title: String, profile: String, quiet: bool, then: Option<AskedThen>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, _)) = self.find(path) else { return };
         let path = path.to_path_buf();
         cx.spawn_in(window, async move |this, cx| {
@@ -172,8 +175,12 @@ impl Workspace {
                 cx.background_spawn(async move { crate::machine::reserve(Some(&task)) }).await
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(n) = this.ask_now(pi, &path, prompt, String::new(), Given::Nothing, false, reserved, window, cx) {
+                let asked = this.ask_now(pi, &path, prompt, profile, Given::Nothing, quiet, reserved, window, cx);
+                if let Some(n) = asked {
                     this.rename_question(&path, n, title, cx);
+                }
+                if let Some(then) = then {
+                    then(this, &path, asked, window, cx);
                 }
             });
         })
@@ -719,6 +726,8 @@ impl Workspace {
             t.set_agent_status(who, status.clone(), seen, cx);
             if turn_over && event.replayed.is_none() {
                 t.deliver_queued(who, window, cx);
+                // A reviewer's turn is its review.
+                t.reviewer_turn_over(n, window, cx);
             }
         });
         // Told on the desktop only with the window in the back: in front, its row says it.

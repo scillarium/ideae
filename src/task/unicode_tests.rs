@@ -110,6 +110,17 @@ fn statements_and_names() {
 }
 
 #[test]
+fn a_reviewer_is_told_a_diff_cut_where_its_text_allows() {
+    for end in places(TEXT) {
+        let head = &TEXT[..end];
+        for most in [0, 1, 3, 17, 200] {
+            let (told, cut) = super::reviewer::diff_told(head, most);
+            assert!(head.starts_with(told) && told.chars().count() <= most.max(head.chars().count() * usize::from(!cut)));
+        }
+    }
+}
+
+#[test]
 fn names_and_what_is_shown_short() {
     for end in places(TEXT) {
         let head = &TEXT[..end];

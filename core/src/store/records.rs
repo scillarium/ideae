@@ -146,6 +146,14 @@ pub struct ReviewNote {
     /// How much it matters, as the agent judged: blocker, major, minor, nit.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub severity: String,
+    /// A finding of the task's reviewer (its agent's name), not yours nor
+    /// its agent's.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reviewer: String,
+    /// A reviewer's finding you have not kept yet: it goes with no Send
+    /// until you keep it (or it went back to the agent by itself).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub proposed: bool,
 }
 
 impl ReviewNote {
@@ -172,7 +180,7 @@ impl ReviewNote {
     /// To go with the next Send: never sent, or sent and its code is still
     /// as it was after the agent's turn.
     pub fn open(&self) -> bool {
-        self.sent == 0 || self.changed == Some(false)
+        !self.proposed && (self.sent == 0 || self.changed == Some(false))
     }
 
     /// Where its code is in `text` (the file now): the place nearest to

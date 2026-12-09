@@ -152,8 +152,8 @@ impl Workspace {
             "ask_agent" | "start_task" | "wait_for" | "tell_agent" | "agent_changes" => self.on_crew(request, answer, window, cx),
             "ticket" => self.mcp_ticket(request, answer, window, cx),
             "report_findings" => {
-                let findings = request.args.get("findings").cloned().unwrap_or_default();
-                view.update(cx, |t, cx| t.mcp_findings(findings, answer, cx));
+                let who = crate::task::Who::of_tag(request.agent.as_deref());
+                view.update(cx, |t, cx| t.mcp_findings(request.args, who, answer, window, cx));
             }
             "present_files" => {
                 let paths: Vec<String> = request.args.get("paths").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)).collect();
@@ -282,7 +282,11 @@ impl Workspace {
         let variant = !self.projects[pi].tasks[ti].group.is_empty();
         let fixes = self.projects[pi].values().check_to_agent;
         if let Some(view) = &self.projects[pi].tasks[ti].view {
-            view.update(cx, |t, _| t.set_check_to_agent(fixes));
+            view.update(cx, |t, cx| {
+                t.set_check_to_agent(fixes);
+                // Its reviewer's rounds counted, a review of the turn asked.
+                t.main_turn_over(cx);
+            });
         }
         let root = path.to_path_buf();
         self.resolved(path, window, cx, move |this, resolved, window, cx| {
@@ -362,6 +366,10 @@ impl Workspace {
         if let TaskEvent::ReviewBeforePush = event {
             let root = view.read(cx).root.clone();
             return self.review_before_push(&root, window, cx);
+        }
+        if let TaskEvent::Review { prompt, title } = event {
+            let root = view.read(cx).root.clone();
+            return self.start_reviewer(&root, prompt.clone(), title.clone(), true, window, cx);
         }
         if let TaskEvent::ToProject = event {
             let root = view.read(cx).root.clone();
