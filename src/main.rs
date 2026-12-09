@@ -67,6 +67,7 @@ mod prompts;
 mod procs;
 mod project_config;
 mod replace;
+mod ui_scale;
 mod said;
 mod search;
 mod mcp;
@@ -837,7 +838,8 @@ fn main() {
     procs::catch_quit_signals();
 
     menu::before_launch();
-    let app = gpui_kit::application().with_assets(task::Assets);
+    ui_scale::set_at_start(ui_scale::interface_text(&state::settings()));
+    let app = gpui_kit::Application::with_platform(std::rc::Rc::new(ui_scale::Scaled(gpui_kit::platform::current_platform(false)))).with_assets(task::Assets);
     // macOS hands a link of the app's scheme to the app, not to a new process.
     app.on_open_urls(|urls| {
         for url in urls {

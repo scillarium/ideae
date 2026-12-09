@@ -246,6 +246,9 @@ pub struct Settings {
     pub code_font: String,
     /// Pairs such as `->` and `!=` are drawn as one sign where the font has one.
     pub ligatures: bool,
+    /// The interface text's size in points, the whole window drawn to it (ui_scale.rs); None: as the system's
+    /// text is scaled.
+    pub interface_text: Option<f32>,
     /// A terminal's cell, in percent of the font's own width and height.
     pub terminal_letter_spacing: u32,
     pub terminal_line_height: u32,
@@ -482,6 +485,7 @@ impl Default for Settings {
             send_new_prompt: false,
             code_font: crate::theme::CODE_FONT.into(),
             ligatures: true,
+            interface_text: None,
             terminal_letter_spacing: 100,
             terminal_line_height: 100,
             terminal_padding: 2,
@@ -564,6 +568,7 @@ impl Settings {
             self.quick_agent.clear();
         }
         self.agent = self.default_profile().map(|p| p.command.clone()).unwrap_or_default();
+        self.interface_text = self.interface_text.map(|size| size.clamp(crate::ui_scale::LEAST_TEXT, crate::ui_scale::MOST_TEXT));
         self.terminal_letter_spacing = self.terminal_letter_spacing.clamp(SPACING.0, SPACING.1);
         self.terminal_line_height = self.terminal_line_height.clamp(SPACING.0, SPACING.1);
         self.terminal_padding = self.terminal_padding.clamp(TERMINAL_PADDING.0, TERMINAL_PADDING.1);
