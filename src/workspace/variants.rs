@@ -2330,6 +2330,7 @@ pub(crate) mod tests {
             let limits = vec![crate::meter::Limit { name: "5h".into(), used: 23., resets: crate::state::now() + 3600 }, crate::meter::Limit { name: "7d".into(), used: 41., resets: 1 }];
             let used = crate::usage::Usage { context: 170_000, recent: 495_000, limits, limits_at: 1, ..Default::default() };
             w.usage.insert(paths[0].clone(), (None, used));
+            w.recount_usage();
             cx.notify();
         });
         // The screen draws with all of it on.

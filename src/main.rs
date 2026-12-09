@@ -214,7 +214,7 @@ impl Render for Workspace {
                                             .child(self.sysmon.clone()),
                                     )
                                 })
-                                .when(shown.show_tokens && !quiet && self.tokens_of_the_day() > 0, |row| {
+                                .when(shown.show_tokens && !quiet && self.usage_shown.tokens > 0, |row| {
                                     row.child(
                                         div()
                                             .id("tokens-day")
@@ -222,7 +222,7 @@ impl Render for Workspace {
                                             .mr_2()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child(format!("tokens 24h {}", usage::tokens(self.tokens_of_the_day())))
+                                            .child(format!("tokens 24h {}", usage::tokens(self.usage_shown.tokens)))
                                             .tooltip({
                                                 let mut told = "What the agents of the tasks open here took in the last 24 hours: input not read from the cache, and output".to_string();
                                                 for (name, n) in self.tokens_by_agent() {
@@ -512,7 +512,7 @@ impl Workspace {
     /// agent nearest to one, every agent's in the tooltip, put in words only
     /// when it opens (this is drawn every frame).
     fn render_limits(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let limits = self.limits();
+        let limits = self.usage_shown.limits.clone();
         let most = |limits: &[meter::Limit]| limits.iter().map(|l| l.used).fold(0., f32::max);
         let shown = limits.iter().max_by(|a, b| most(&a.1).total_cmp(&most(&b.1)))?.1.clone();
         let text = shown.iter().map(|l| format!("{} {:.0}%", l.name, l.used)).collect::<Vec<_>>().join(" · ");

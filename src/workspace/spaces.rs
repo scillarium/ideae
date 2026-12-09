@@ -175,6 +175,7 @@ impl Workspace {
             self.last_in_space.insert(self.space.clone(), active);
         }
         self.space = space;
+        self.recount_usage();
         let fits = |w: &Self, path: &PathBuf| w.find(path).is_some_and(|(pi, ti)| w.shows(pi, ti));
         if !self.active.clone().is_some_and(|path| fits(self, &path)) {
             // The one last looked at here, else the one last worked in.
@@ -247,6 +248,7 @@ impl Workspace {
         self.resolve_projects(cx);
         if shown != self.space {
             self.space = shown;
+            self.recount_usage();
             if self.active.clone().is_some_and(|path| self.find(&path).is_some_and(|(pi, ti)| !self.task_in_space(pi, ti))) {
                 self.leave_task(window, cx);
             }

@@ -340,6 +340,15 @@ impl Project {
     }
 }
 
+/// What the title bar tells of the agents' usage (`Workspace::recount_usage`).
+#[derive(Default)]
+pub struct UsageShown {
+    /// Tokens of the last day.
+    pub tokens: u64,
+    /// The plan's limits by agent.
+    pub limits: Vec<(String, Vec<crate::meter::Limit>)>,
+}
+
 pub struct Workspace {
     pub projects: Vec<Project>,
     /// The task in view, by worktree path.
@@ -491,6 +500,9 @@ pub struct Workspace {
     /// What each task's agent has used, by worktree, with when the
     /// transcript it is read from was last written to.
     pub usage: std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, crate::usage::Usage)>,
+    /// The title bar's sums of `usage` for the space in the window, made again when it, the space or the settings
+    /// change (`recount_usage`), not at each frame.
+    pub usage_shown: UsageShown,
     reading_usage: bool,
     /// Sessions already told of as over the limit set.
     usage_warned: std::collections::HashSet<PathBuf>,
@@ -1019,6 +1031,7 @@ impl Workspace {
             menu_on: None,
             variant_info: Default::default(),
             usage: Default::default(),
+            usage_shown: Default::default(),
             reading_usage: false,
             usage_warned: Default::default(),
             whole_answers: Default::default(),
@@ -3472,9 +3485,15 @@ impl Workspace {
                     this.usage.insert(path, (written, usage));
                     cx.notify();
                 }
+                this.recount_usage();
             });
         })
         .detach();
+    }
+
+    /// The title bar's sums made again: after `usage` was read, the space switched, the settings (agents' names) changed.
+    pub fn recount_usage(&mut self) {
+        self.usage_shown = UsageShown { tokens: self.tokens_of_the_day(), limits: self.limits() };
     }
 
     /// What all the tasks' agents took in the last day.
@@ -3742,6 +3761,7 @@ impl Workspace {
             }
         }
         crate::predict::settings_changed(&old, &new, cx);
+        self.recount_usage();
         self.save_later(cx);
         cx.notify();
     }
