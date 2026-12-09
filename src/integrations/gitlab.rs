@@ -96,12 +96,12 @@ const BRANCHES_A_QUERY: usize = 50;
 /// What its reviewers decided and a conflict, for Air's mark of a request: fields an older GitLab does not
 /// know (`detailedMergeStatus` is of 15.6, `approved` of 16.3 on the free edition), which fail the whole query
 /// there. Such a server is asked without them, from then on.
-const REVIEW_FIELDS: &str = "conflicts detailedMergeStatus approved approvedBy{nodes{username}}";
+const REVIEW_FIELDS: &str = "conflicts detailedMergeStatus approved approvedBy{nodes{username}} headPipeline{jobs(statuses:[FAILED],first:20){nodes{name allowFailure retried}}}";
 
 /// Whether GraphQL's errors say it does not know one of `REVIEW_FIELDS` ("Field 'approved' doesn't exist on type
-/// 'MergeRequest'"), rather than anything else that went wrong.
+/// 'MergeRequest'", an argument of `jobs` an older server has not), rather than anything else that went wrong.
 fn refuses_review_fields(answer: &Value) -> bool {
-    let named = |message: &str| ["conflicts", "detailedMergeStatus", "approved", "approvedBy"].iter().any(|field| message.contains(&format!("'{field}'")));
+    let named = |message: &str| ["conflicts", "detailedMergeStatus", "approved", "approvedBy", "jobs", "statuses", "allowFailure", "retried"].iter().any(|field| message.contains(&format!("'{field}'")));
     answer["errors"].as_array().into_iter().flatten().any(|error| error["message"].as_str().is_some_and(named))
 }
 
@@ -167,7 +167,7 @@ impl CodeHost for GitLab {
             }
             let query = |review: &str| {
                 format!(
-                    "query{{project(fullPath:{}){{mergeRequests(sourceBranches:{},first:100,sort:CREATED_DESC){{nodes{{iid webUrl state draft sourceBranch targetBranch {review} headPipeline{{status jobs(statuses:[FAILED],first:20){{nodes{{name}}}}}} discussions(first:100){{nodes{{resolvable resolved}}}}}}}}}}}}",
+                    "query{{project(fullPath:{}){{mergeRequests(sourceBranches:{},first:100,sort:CREATED_DESC){{nodes{{iid webUrl state draft sourceBranch targetBranch {review} headPipeline{{status}} discussions(first:100){{nodes{{resolvable resolved}}}}}}}}}}}}",
                     serde_json::to_string(&self.path).unwrap_or_default(),
                     serde_json::to_string(&asked).unwrap_or_default()
                 )
@@ -365,7 +365,14 @@ fn parse_listed(v: &Value) -> Option<Pr> {
         Review::Waiting
     };
     let conflicts = v["conflicts"].as_bool() == Some(true);
-    let failed = v["headPipeline"]["jobs"]["nodes"].as_array().into_iter().flatten().filter_map(|j| j["name"].as_str().map(str::to_string)).collect();
+    // A job allowed to fail, or retried and passed since, failed at nothing.
+    let failed = v["headPipeline"]["jobs"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|j| j["allowFailure"].as_bool() != Some(true) && j["retried"].as_bool() != Some(true))
+        .filter_map(|j| j["name"].as_str().map(str::to_string))
+        .collect();
     Some(Pr { number, url: v["webUrl"].as_str()?.to_string(), state, checks: checks(v["headPipeline"]["status"].as_str()), open_feedback, open_threads: open_feedback, review, conflicts, target: v["targetBranch"].as_str().unwrap_or_default().to_string(), failed })
 }
 
@@ -500,15 +507,26 @@ mod tests {
         assert_eq!(query_value("feature/DEV-1 ä"), "feature%2FDEV-1%20%C3%A4");
     }
 
+    /// An older server that knows no `jobs` of a pipeline, or not its
+    /// arguments, is asked again without them; another error is not.
+    #[test]
+    fn an_older_server_refuses_the_fields_it_does_not_know() {
+        let said = |m: &str| serde_json::json!({ "data": { "project": null }, "errors": [{ "message": m }] });
+        assert!(refuses_review_fields(&said("Field 'jobs' doesn't exist on type 'Pipeline'")));
+        assert!(refuses_review_fields(&said("Field 'jobs' doesn't accept argument 'statuses'")));
+        assert!(refuses_review_fields(&said("Field 'approved' doesn't exist on type 'MergeRequest'")));
+        assert!(!refuses_review_fields(&said("The resource that you are attempting to access does not exist")));
+    }
+
     #[test]
     fn merge_requests_of_branches() {
         let v: Value = serde_json::from_str(
             r#"{"iid":"12","webUrl":"https://gitlab.example.com/g/s/a/-/merge_requests/12","state":"opened","draft":true,"sourceBranch":"fix",
-            "headPipeline":{"status":"FAILED","jobs":{"nodes":[{"name":"rspec"}]}},"discussions":{"nodes":[{"resolvable":true,"resolved":false},{"resolvable":true,"resolved":true},{"resolvable":false,"resolved":false}]}}"#,
+            "headPipeline":{"status":"FAILED","jobs":{"nodes":[{"name":"rspec"},{"name":"lint","allowFailure":true},{"name":"flaky","retried":true}]}},"discussions":{"nodes":[{"resolvable":true,"resolved":false},{"resolvable":true,"resolved":true},{"resolvable":false,"resolved":false}]}}"#,
         )
         .unwrap();
         let pr = parse_listed(&v).unwrap();
-        assert_eq!(pr.failed, ["rspec"]);
+        assert_eq!(pr.failed, ["rspec"], "a job allowed to fail or retried is no failure");
         assert_eq!((pr.number, pr.state, pr.checks, pr.open_feedback), (12, PrState::Draft, Checks::Failed, 1));
         assert_eq!(pr.label(), "#12 draft");
         let merged: Value = serde_json::from_str(r#"{"iid":"3","webUrl":"u","state":"merged","draft":false,"headPipeline":null}"#).unwrap();

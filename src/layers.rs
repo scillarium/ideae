@@ -407,7 +407,8 @@ pub fn into_global(overrides: &Overrides, settings: &mut crate::state::Settings)
             None => settings.integrations.push(entry.clone()),
         }
     }
-    for snippet in &overrides.prompts {
+    // A snippet the space turned off (no text) was off there only: the one of Settings stays.
+    for snippet in overrides.prompts.iter().filter(|s| !s.text.is_empty()) {
         put_snippet(&mut settings.prompts, snippet.clone());
     }
 }
@@ -590,6 +591,17 @@ pub fn new_space_id(taken: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A space's snippets moved to Settings as it goes: its own kept, one it
+    /// turned off not turned off for every project.
+    #[test]
+    fn a_space_s_snippets_go_to_settings_not_its_turning_off() {
+        let snippet = |id: &str, text: &str| Snippet { id: id.into(), text: text.into() };
+        let mut settings = crate::state::Settings { prompts: vec![snippet("review", "Review it")], ..Default::default() };
+        let space = Overrides { prompts: vec![snippet("review", ""), snippet("ship", "Ship it")], ..Default::default() };
+        into_global(&space, &mut settings);
+        assert_eq!(settings.prompts, [snippet("review", "Review it"), snippet("ship", "Ship it")]);
+    }
 
     fn entry(id: &str, kind: Option<&str>, url: Option<&str>) -> Entry {
         Entry { id: id.into(), kind: kind.map(Into::into), url: url.map(Into::into), ..Default::default() }

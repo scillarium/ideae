@@ -387,7 +387,19 @@ pub fn write(job: Job) -> Result<Meta, String> {
     }
     let mut outs = out_files(&root);
     if meta.chat {
-        outs.extend(files_under(&root, FILES, &[".git", ".ideae"]));
+        // A chat's folder is removed after: what would not fit stops the archive, never lost unsaid.
+        let (files, left) = files_under(&root, FILES, &[".git", ".ideae"]);
+        if !left.is_empty() {
+            let shown: Vec<&str> = left.iter().take(5).map(String::as_str).collect();
+            let more = if left.len() > shown.len() { format!(" and {} more", left.len() - shown.len()) } else { String::new() };
+            return Err(format!(
+                "Not archived: the chat's {}{more} would not be kept (a file over {} MB, all over {} MB, or a link). Move or delete them, then archive again.",
+                shown.join(", "),
+                OUT_FILE_MOST >> 20,
+                OUT_MOST >> 20
+            ));
+        }
+        outs.extend(files);
     }
 
     let tmp = dir.join(format!(".{name}.tmp{}", std::process::id()));
@@ -444,14 +456,16 @@ pub fn write(job: Job) -> Result<Meta, String> {
 /// The files of the task's `.ideae/out/` and their names in the archive,
 /// links not followed, within the bounds.
 fn out_files(root: &Path) -> Vec<(PathBuf, String)> {
-    files_under(&root.join(ideae_core::out::OUT), OUT, &[])
+    files_under(&root.join(ideae_core::out::OUT), OUT, &[]).0
 }
 
 /// The files under `base` and their names in the archive under `prefix`,
 /// links not followed, within the bounds; `skip`: names of `base` left out.
-fn files_under(base: &Path, prefix: &str, skip: &[&str]) -> Vec<(PathBuf, String)> {
+/// Then those that were not taken: too large, over the bounds, links.
+fn files_under(base: &Path, prefix: &str, skip: &[&str]) -> (Vec<(PathBuf, String)>, Vec<String>) {
     let base = base.to_path_buf();
     let mut found = Vec::new();
+    let mut left = Vec::new();
     let mut total = 0;
     let mut dirs = vec![base.clone()];
     while let Some(dir) = dirs.pop() {
@@ -469,11 +483,15 @@ fn files_under(base: &Path, prefix: &str, skip: &[&str]) -> Vec<(PathBuf, String
                 if size <= OUT_FILE_MOST && total + size <= OUT_MOST {
                     total += size;
                     found.push((path, format!("{prefix}/{name}")));
+                } else {
+                    left.push(name);
                 }
+            } else if kind.is_symlink() {
+                left.extend(path.strip_prefix(&base).ok().and_then(archive_name));
             }
         }
     }
-    found
+    (found, left)
 }
 
 /// What git tells of the task for its archive: where it is, what it made,
@@ -1575,6 +1593,11 @@ mod tests {
         assert_eq!((&restored.commits, &restored.changes), (&Applied::None, &Applied::None));
         assert_eq!(std::fs::read_to_string(restored.path.join("notes/plan.md")).unwrap(), "plan\n");
         assert_eq!(std::fs::read_to_string(restored.path.join("run.sh")).unwrap(), "loose\n");
+        // What it would not keep stops the archive, the folder left as it is.
+        sh(&restored.path, "ln -s notes/plan.md latest.md");
+        let meta = Meta { title: "A chat".into(), project: repo.clone(), worktree: restored.path.clone(), branch: "chat-2".into(), chat: true, ..Default::default() };
+        let refused = write(Job { meta, profiles: Vec::new(), dest: file_of(&dir.join("archive"), &repo, "chat-2-1") }).unwrap_err();
+        assert!(refused.contains("latest.md") && refused.starts_with("Not archived"), "{refused}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

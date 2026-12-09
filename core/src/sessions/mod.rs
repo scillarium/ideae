@@ -838,6 +838,10 @@ pub struct Entry {
 pub struct Index {
     pub version: u32,
     pub files: BTreeMap<PathBuf, Entry>,
+    /// The newest of the transcripts let go for the bounds: one no newer is
+    /// not read again, and they would be let go again.
+    #[serde(default)]
+    pub dropped_to: u64,
 }
 
 /// FNV-1a: the same in every run and build.
@@ -1156,6 +1160,9 @@ pub fn update(file: &Path, transcripts: &[Transcript]) -> Index {
     let wanted: BTreeSet<&PathBuf> = transcripts.iter().map(|t| &t.path).collect();
     index.files.retain(|path, _| wanted.contains(path));
     for t in transcripts {
+        if !index.files.contains_key(&t.path) && index.dropped_to > 0 && std::fs::metadata(&t.path).map(|m| mtime(&m)).unwrap_or(0) <= index.dropped_to {
+            continue;
+        }
         let entry = index.files.entry(t.path.clone()).or_insert_with(|| Entry { kind: t.kind, of: t.of, ..Entry::default() });
         if read_on(t, entry).is_err() {
             index.files.remove(&t.path);
@@ -1168,8 +1175,9 @@ pub fn update(file: &Path, transcripts: &[Transcript]) -> Index {
             let mut by_age: Vec<(u64, PathBuf)> = index.files.iter().map(|(p, e)| (e.mtime, p.clone())).collect();
             by_age.sort();
             let over = index.files.len().saturating_sub(MOST_FILES).max(index.files.len() / 10).max(1);
-            for (_, path) in by_age.into_iter().take(over) {
+            for (age, path) in by_age.into_iter().take(over) {
                 index.files.remove(&path);
+                index.dropped_to = index.dropped_to.max(age);
             }
         }
         bytes = serde_json::to_vec(&index).unwrap_or_default();

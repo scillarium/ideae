@@ -66,11 +66,17 @@ pub struct Read {
 /// The findings of the sessions and ideae's own, the costliest first,
 /// those you hid and those with nothing to do left out.
 pub fn cards(sessions: Vec<ideae_core::sessions::Finding>, own: Vec<events::Own>, hidden: &std::collections::BTreeSet<String>) -> Vec<Card> {
-    let mut cards: Vec<Card> = sessions
-        .into_iter()
-        .map(|finding| Card { cost: events::Cost { tokens: finding.weight.into(), ..Default::default() }, finding, tasks: Vec::new() })
-        .chain(own.into_iter().map(|o| Card { finding: o.finding, cost: o.cost, tasks: o.tasks }))
-        .collect();
+    let mut cards: Vec<Card> = own.into_iter().map(|o| Card { finding: o.finding, cost: o.cost, tasks: o.tasks }).collect();
+    for finding in sessions {
+        // The same problem seen by ideae and in the transcripts (a permission waited for): one card, its
+        // evidence both's, its cost the larger, not both added.
+        if let Some(card) = cards.iter_mut().find(|c| c.finding.key == finding.key) {
+            card.cost.tokens = card.cost.tokens.max(finding.weight.into());
+            card.finding.lines.extend(finding.lines.into_iter().skip(1));
+            continue;
+        }
+        cards.push(Card { cost: events::Cost { tokens: finding.weight.into(), ..Default::default() }, finding, tasks: Vec::new() });
+    }
     cards.retain(|c| !c.finding.actions.is_empty() && !hidden.contains(&c.finding.key));
     cards.sort_by(|a, b| b.cost.score().cmp(&a.cost.score()).then(a.finding.key.cmp(&b.finding.key)));
     cards
@@ -104,11 +110,13 @@ mod tests {
         let task = || vec![Action::Task { title: "t".into(), prompt: "p".into() }];
         let sessions = vec![finding("cmd:x", 180_000, task()), finding("none", 900_000, Vec::new()), finding("hid", 1, task())];
         let own = vec![events::Own { finding: finding("allow:Bash", 0, vec![Action::Allow { rule: "Bash".into() }]), cost: events::Cost { minutes: 30, ..Default::default() }, tasks: Vec::new() }];
+        let mut sessions = sessions;
+        sessions.push(finding("allow:Bash", 5_000, vec![Action::Allow { rule: "Bash".into() }]));
         let hidden = ["hid".to_string()].into();
         let cards = cards(sessions, own, &hidden);
         let keys: Vec<&str> = cards.iter().map(|c| c.finding.key.as_str()).collect();
-        assert_eq!(keys, ["allow:Bash", "cmd:x"], "30 min waiting weighs more than 180k tokens");
-        assert_eq!(lost(&cards).label(), "≈180k tokens' worth · 30 min waiting for you");
+        assert_eq!(keys, ["allow:Bash", "cmd:x"], "30 min waiting weighs more than 180k tokens; the same allow from the transcripts, one card");
+        assert_eq!(lost(&cards).label(), "≈185k tokens' worth · 30 min waiting for you");
         assert_eq!(new_since(&["a".into(), "b".into()], &["a".to_string()].into()), 1);
     }
 }

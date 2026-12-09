@@ -46,7 +46,7 @@ fn used(input: u64) -> Event {
 }
 
 fn index(entries: Vec<(&str, Entry)>) -> Index {
-    Index { version: VERSION, files: entries.into_iter().map(|(p, e)| (PathBuf::from(p), e)).collect() }
+    Index { version: VERSION, files: entries.into_iter().map(|(p, e)| (PathBuf::from(p), e)).collect(), dropped_to: 0 }
 }
 
 fn keys(found: &[Finding]) -> Vec<&str> {
@@ -496,6 +496,8 @@ fn an_index_is_kept_under_its_bounds() {
         .collect();
     let index = update(&dir.join("p.idx"), &claude(&files));
     assert!(index.files.len() <= MOST_FILES && index.files.len() > MOST_FILES / 2, "{}", index.files.len());
+    let again = update(&dir.join("p.idx"), &claude(&files));
+    assert_eq!(again.files.keys().collect::<Vec<_>>(), index.files.keys().collect::<Vec<_>>(), "those let go are not read again to be let go again");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

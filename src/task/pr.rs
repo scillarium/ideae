@@ -649,9 +649,11 @@ impl TaskView {
                 }
                 let failed = put == 0 && !refused.is_empty();
                 if reviewer.is_some() {
+                    let over = verdict.is_some();
                     this.reviewer_found(who, put, verdict, window, cx);
                     if !failed {
-                        text.push_str(" Your review is over: stop here.");
+                        // Findings without a verdict are a part: the review ends with one.
+                        text.push_str(if over { " Your review is over: stop here." } else { " Call report_findings again with your verdict (and any findings left) to end your review." });
                     }
                 }
                 let _ = answer.try_send(if failed { crate::mcp::Answer::error(text) } else { crate::mcp::Answer::ok(text) });
@@ -673,7 +675,9 @@ impl TaskView {
     /// click; those off its diff go into the text.
     pub(super) fn post_review_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pr) = self.pr.clone().filter(|pr| matches!(pr.state, crate::pr::PrState::Open | crate::pr::PrState::Draft)) else { return };
-        let notes: Rc<Vec<crate::state::ReviewNote>> = Rc::new(self.changes.read(cx).review.clone());
+        // A reviewer's finding not kept is the user's to decide on, not posted.
+        let notes: Rc<Vec<crate::state::ReviewNote>> = Rc::new(self.changes.read(cx).review.iter().filter(|n| !n.proposed).cloned().collect());
+        let unkept = self.changes.read(cx).review.iter().filter(|n| n.proposed).count();
         let body = cx.new(|cx| gpui_kit::component::input::TextareaState::new(window, cx).auto_grow(3, 10).placeholder("The review's text (Markdown), optional"));
         let view = cx.weak_entity();
         let what = if pr.url.contains("/-/merge_requests/") { "MR" } else { "PR" };
@@ -693,6 +697,10 @@ impl TaskView {
                 0 => "No comments in Changes: the text and the verdict alone.".to_string(),
                 1 => "1 comment goes on its line; one outside the request's diff goes into the text.".to_string(),
                 n => format!("{n} comments go on their lines; those outside the request's diff go into the text."),
+            };
+            let said = match unkept {
+                0 => said,
+                n => format!("{said} The reviewer's {n} finding{} not kept stay{} in Changes, not posted.", if n == 1 { "" } else { "s" }, if n == 1 { "s" } else { "" }),
             };
             dialog
                 .title(title.clone())

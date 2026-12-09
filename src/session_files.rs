@@ -203,7 +203,8 @@ fn rollout_cwd(path: &Path) -> Option<String> {
 /// own files where they still are, else taken out of the archive once
 /// (into `insights/archived/`, gone with the archive).
 fn archived(w: &Wanted) -> Vec<Transcript> {
-    let cache = crate::state::state_dir().join("insights").join("archived");
+    // A folder per project: one project's read never clears another's.
+    let cache = crate::state::state_dir().join("insights").join("archived").join(format!("{:016x}", sessions::hash(w.project.to_string_lossy().as_bytes())));
     let mut kept = BTreeSet::new();
     let mut out = Vec::new();
     for item in crate::archive::list(&w.archive_root).into_iter().filter(|a| a.meta.project == w.project && !crate::archive::is_stub(&a.file)) {

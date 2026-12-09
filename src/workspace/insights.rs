@@ -408,7 +408,12 @@ impl Workspace {
             return;
         }
         if let Some((project, title)) = self.insight_of(task) {
-            let failed = if pr.checks == Checks::Failed && pr.failed.is_empty() { vec!["CI".to_string()] } else { pr.failed.clone() };
+            // A run that passed failed at nothing that counts (a job allowed to fail, one retried).
+            let failed = match pr.checks {
+                Checks::Failed if pr.failed.is_empty() => vec!["CI".to_string()],
+                Checks::Failed => pr.failed.clone(),
+                _ => Vec::new(),
+            };
             ins::note(&project, Event::Ci { task: task.to_path_buf(), title, failed });
         }
     }
