@@ -210,6 +210,7 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
     let agent = given("agent").or_else(|| std::env::var(AGENT_ENV).ok()).filter(|a| !a.is_empty());
     // Claude Code's own (it names the event in the payload): what it had
     // under way is noted, and told when a conversation goes on in a new process.
+    let mut cut_off = None;
     if payload["hook_event_name"].is_string() {
         let tree = crate::cut::worktree_of(&task, &payload);
         // `.ideae/out/` kept out of git before the agent writes there.
@@ -219,8 +220,9 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
         let noted = tree.and_then(|tree| crate::cut::log_file(&tree, agent.as_deref()));
         if let Some(told) = noted.and_then(|file| crate::cut::claude_hook(event, &payload, &file)) {
             let mut out = std::io::stdout();
-            let _ = writeln!(out, "{told}");
+            let _ = writeln!(out, "{}", told.notice);
             let _ = out.flush();
+            cut_off = Some(told.summary).filter(|s| !s.is_empty());
         }
     }
     let asks_user = event == "PreToolUse" && asks_user(&payload);
@@ -233,6 +235,8 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
     let said = match event {
         "Stop" => crate::said::last_words(&payload),
         "PreToolUse" => crate::said::asks(&payload),
+        // A resumed conversation: what the process before had under way.
+        "SessionStart" => cut_off,
         _ => None,
     };
     if let Some(log) = log {

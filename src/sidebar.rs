@@ -2401,11 +2401,14 @@ impl Workspace {
         };
         let gone = state == KeptState::Gone;
         let place = kept.path.clone().or_else(|| kept.url.clone()).unwrap_or_default();
+        // What its agent made for you, in the task's results folder.
+        let made = kept.path.as_deref().is_some_and(|p| p.starts_with(&format!("{}/", ideae_core::out::OUT)));
         let tip: SharedString = match mark {
             Some((_, _, said)) => format!("{place}\n{said}"),
             None => place.clone(),
         }
         .into();
+        let tip: SharedString = if made { format!("{tip}\nMade by its agent").into() } else { tip };
         let key = format!("{}-{place}", t.path.display());
         let group = SharedString::from(format!("kept-{key}"));
         let (path, shown, removed, menu_kept) = (t.path.clone(), kept.clone(), kept.clone(), kept.clone());
@@ -2430,6 +2433,7 @@ impl Workspace {
             .hover(|s| s.text_color(cx.theme().foreground))
             .child(div().flex_none().size(size).flex().items_center().justify_center().child(icon))
             .child(div().min_w_0().truncate().when(gone, |n| n.line_through()).child(name))
+            .when(made && !rail, |row| row.child(div().flex_none().text_size(spx(10.)).opacity(0.7).child("agent")))
             .children(mark.map(|(icon, color, _)| svg().path(SharedString::from(format!("side-icons/{icon}.svg"))).size(size).flex_none().text_color(color)))
             .child(div().flex_1())
             .when(!rail, |row| {

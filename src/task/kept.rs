@@ -309,12 +309,103 @@ impl TaskView {
     }
 }
 
+/// What of `.ideae/out/` changed since `since` (seconds since the epoch):
+/// its files relative to the worktree, the most recent few. Not for the UI
+/// thread.
+fn new_results(root: &std::path::Path, since: u64) -> Vec<String> {
+    const MOST: usize = 20;
+    let out = root.join(ideae_core::out::OUT);
+    let mut found: Vec<(u64, String)> = Vec::new();
+    if crate::hosts::is_remote(root) {
+        let since = format!("@{}", since.saturating_sub(1));
+        let Ok(listed) = crate::hostfs::run(root, "find", &[ideae_core::out::OUT, "-maxdepth", "3", "-type", "f", "-newermt", &since], &[], None) else { return Vec::new() };
+        found = String::from_utf8_lossy(&listed.stdout).lines().filter(|l| !l.trim().is_empty()).map(|l| (0, l.trim().trim_start_matches("./").to_string())).collect();
+    } else {
+        let mut dirs = vec![(out, 0)];
+        while let Some((dir, depth)) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten().take(500) {
+                let Ok(meta) = entry.metadata() else { continue };
+                if meta.is_dir() {
+                    if depth < 2 {
+                        dirs.push((entry.path(), depth + 1));
+                    }
+                    continue;
+                }
+                let at = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+                if at >= since {
+                    if let Ok(rel) = entry.path().strip_prefix(root) {
+                        found.push((at, rel.to_string_lossy().replace('\\', "/")));
+                    }
+                }
+            }
+        }
+    }
+    // A file being written, an editor's swap: not a result.
+    found.retain(|(_, rel)| !rel.rsplit('/').next().unwrap_or_default().starts_with('.'));
+    found.sort();
+    found.into_iter().rev().take(MOST).rev().map(|(_, rel)| rel).collect()
+}
+
+impl TaskView {
+    /// At the end of a turn, what the agent put in `.ideae/out/` since the
+    /// last is shown under the task, as `present_files` would (it may not
+    /// have called it), without opening it.
+    pub fn pick_up_results(&mut self, cx: &mut Context<Self>) {
+        let (root, since) = (self.root.clone(), self.results_since);
+        self.results_since = ideae_core::cut::now();
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_spawn(async move { new_results(&root, since) }).await;
+            if found.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                let mut added = false;
+                for rel in found {
+                    let kept = Kept { path: Some(rel), ..Default::default() };
+                    if !this.is_kept(&kept) {
+                        this.kept.push(kept);
+                        added = true;
+                    }
+                }
+                if added {
+                    this.check_kept(cx);
+                    cx.emit(TaskEvent::Kept);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::state::Kept;
 
     /// A file of the worktree is shown where it is; one elsewhere is copied
     /// into `.ideae/out/`, a second of the same name beside it.
+    /// What changed in `.ideae/out/` since a moment: its files, not the
+    /// older ones nor a hidden one being written.
+    #[test]
+    fn the_results_of_a_turn_are_the_files_it_changed() {
+        let root = std::env::temp_dir().join(format!("ideae-results-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let out = root.join(".ideae/out");
+        std::fs::create_dir_all(out.join("shots")).unwrap();
+        std::fs::write(out.join("old.md"), "before").unwrap();
+        let old = std::fs::File::options().write(true).open(out.join("old.md")).unwrap();
+        old.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(600)).unwrap();
+        std::fs::write(out.join("report.md"), "now").unwrap();
+        std::fs::write(out.join("shots/a.png"), "png").unwrap();
+        std::fs::write(out.join(".report.md.swp"), "x").unwrap();
+        let since = ideae_core::cut::now() - 60;
+        let mut found = super::new_results(&root, since);
+        found.sort();
+        assert_eq!(found, [".ideae/out/report.md", ".ideae/out/shots/a.png"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_presented_file_is_kept_in_the_task_s_folder() {
         let dir = std::env::temp_dir().join(format!("ideae-present-{}", std::process::id()));

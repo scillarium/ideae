@@ -31,7 +31,11 @@ goes: the review asked, the ticket its branch or title names (one a tracker
 set up owns), "Do not push.", and how to review: the whole diff and what it
 touches, one concern at a time, each finding tried (the code that would
 prevent it read, the check or a throwaway test run) before it is kept, the
-repository left as it was; choosing another row changes what choosing
+repository left as it was. **Thorough** (on at first) is that; off, a
+quick read of the diff and the findings that plainly hold, for a small
+change. A team's own method goes in its `.ideae.toml` (`[project] review =
+"…"`, How to review in a project's Settings) and is told in place of
+ideae's when thorough; choosing another row changes what choosing
 wrote, not what you wrote, and a prompt that names another request is said
 so. It is sent as it stands. What has a task (a request by its link) is
 switched to instead. Push in a review, and Create PR, ask first: the branch
@@ -39,7 +43,9 @@ is someone else's. What is pushed to a branch following origin's is fetched
 with the request's state, and the branch bar offers **Review again ↓N**: the
 new commits brought in (after a force-push, the branch moved onto them, the
 old ones not brought back) and a review of what they change (`git diff
-old..new`) put in the agent's input, to send as it is or edit. Its request
+old..new`) put in the agent's input, to send as it is or edit, with the
+agent's findings still in Changes: it says whether the new commits deal
+with them and reports only what is new. Its request
 merged or closed offers to archive it; archived and restored, it is a review
 still.
 
@@ -49,8 +55,9 @@ much each matters), to read, change or drop as your own. **Post review…** in
 Changes (a task whose request is open) posts them on the request in one go,
 with a text and a verdict you click: Comment, Request changes or Approve,
 never chosen for you. Those on lines of the request's diff go on their lines
-of its last commit (fetched when not here); the others, and those on removed
-lines, are told in the text. GitHub takes it as one review; GitLab as a
+of its last commit (fetched when not here), those on removed lines on the
+old side; the others are told in the text. The worktree must be at that
+commit: with new ones pushed since, Review again comes first. GitHub takes it as one review; GitLab as a
 discussion on each line, the text as a note (Request changes said in it:
 GitLab has none) and an approval. Posted, they leave Changes and come back
 as the request's threads.

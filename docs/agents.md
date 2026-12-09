@@ -79,7 +79,9 @@ decides from your next request whether to do any of it again, and nothing is
 started for it. Claude Code's hooks note this in the worktree's own git
 folder (`ideae/agent-*.jsonl` there, on the machine the agent runs on) and
 give it at `SessionStart` of the resumed conversation; a chat agent gets it
-beside its next prompt, with the tool calls that were running.
+beside its next prompt, with the tool calls that were running. You see the
+same over a Claude Code agent's tab ("Cut off when its process ended: …")
+until its next turn ends.
 
 **Continue with another agent…** (a task's menu, with more than one profile)
 stops the task's agent and starts another in the same worktree, in a new
@@ -198,8 +200,9 @@ as ideae's MCP server tells it. Git does not see that folder: a line
 `/.ideae/` in the repository's own `info/exclude` (shared by its
 worktrees, no file of the repository changed), written when the agent
 starts. `present_files` shows such files under the task in the sidebar
-(as a tab kept there) and opens the first when you are looking at the
-task; one elsewhere (`/tmp`) is copied into `.ideae/out/` first, a file of
+(as a tab kept there, marked the agent's) and opens the first when you are
+looking at the task; what the agent wrote there in a turn without calling it
+is shown so at the turn's end, not opened; one elsewhere (`/tmp`) is copied into `.ideae/out/` first, a file of
 the repository is shown where it is. The folder goes into the task's
 archive and comes back with a restore.
 

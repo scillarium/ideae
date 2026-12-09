@@ -59,10 +59,11 @@ pub(crate) fn review_body(refs: &super::ReviewRefs, event: super::ReviewEvent, b
     let comments: Vec<Value> = comments
         .iter()
         .map(|c| {
-            let mut v = serde_json::json!({ "path": c.path, "line": c.line, "side": "RIGHT", "body": c.body });
+            let side = if c.left { "LEFT" } else { "RIGHT" };
+            let mut v = serde_json::json!({ "path": c.path, "line": c.line, "side": side, "body": c.body });
             if let Some(start) = c.start.filter(|s| *s < c.line) {
                 v["start_line"] = start.into();
-                v["start_side"] = "RIGHT".into();
+                v["start_side"] = side.into();
             }
             v
         })

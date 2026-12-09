@@ -60,6 +60,29 @@ impl Cut {
         self.turn.is_none() && self.calls.is_empty() && self.background.is_empty()
     }
 
+    /// One line for the user, beside the agent: what did not survive.
+    pub fn summary(&self) -> Option<String> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut parts = Vec::new();
+        if self.turn.is_some() {
+            parts.push(match &self.doing {
+                Some(doing) => format!("its turn, at {}", crate::said::cap(doing, 120)),
+                None => "its turn".to_string(),
+            });
+        }
+        let commands = |runs: &[Run]| runs.iter().rev().take(3).map(|r| crate::said::cap(r.what.split("  (").next().unwrap_or_default(), 60)).collect::<Vec<_>>().join(", ");
+        if !self.calls.is_empty() {
+            parts.push(format!("{} running ({})", if self.calls.len() == 1 { "a call".to_string() } else { format!("{} calls", self.calls.len()) }, commands(&self.calls)));
+        }
+        if !self.background.is_empty() {
+            let n = self.background.len();
+            parts.push(format!("{} in the background ({}{})", if n == 1 { "a command".to_string() } else { format!("{n} commands") }, commands(&self.background), if n > 3 { ", …" } else { "" }));
+        }
+        Some(parts.join("; "))
+    }
+
     /// The words for the agent, `now` in seconds since the epoch; none when
     /// nothing was cut.
     pub fn notice(&self, now: u64) -> Option<String> {
@@ -217,10 +240,18 @@ pub fn worktree_of(task: &str, payload: &Value) -> Option<PathBuf> {
     payload["cwd"].as_str().map(PathBuf::from)
 }
 
+/// What a hook tells of what was cut off: the notice Claude Code reads,
+/// and the line for the user beside the agent.
+#[derive(Debug, Default, PartialEq)]
+pub struct Told {
+    pub notice: String,
+    pub summary: String,
+}
+
 /// One of Claude Code's hooks noted in the log; what it prints for Claude
 /// Code to read, if anything: the notice, at the start of a resumed
-/// conversation.
-pub fn claude_hook(event: &str, payload: &Value, file: &Path) -> Option<String> {
+/// conversation, and its summary for the window.
+pub fn claude_hook(event: &str, payload: &Value, file: &Path) -> Option<Told> {
     match event {
         "UserPromptSubmit" => append(file, &Line::Turn { at: now() }),
         "PreToolUse" => {
@@ -250,7 +281,10 @@ pub fn claude_hook(event: &str, payload: &Value, file: &Path) -> Option<String> 
                 let cut = cut_of(&read(file));
                 let _ = std::fs::remove_file(file);
                 let notice = cut.notice(now())?;
-                return Some(json!({ "hookSpecificOutput": { "hookEventName": "SessionStart", "additionalContext": notice } }).to_string());
+                return Some(Told {
+                    notice: json!({ "hookSpecificOutput": { "hookEventName": "SessionStart", "additionalContext": notice } }).to_string(),
+                    summary: cut.summary().unwrap_or_default(),
+                });
             }
             // Another conversation: what the one before ran is not its own.
             Some("startup" | "clear") => {
@@ -279,7 +313,7 @@ mod tests {
     }
 
     fn hook(file: &Path, event: &str, payload: Value) -> Option<String> {
-        claude_hook(event, &payload, file)
+        claude_hook(event, &payload, file).map(|t| t.notice)
     }
 
     #[test]
@@ -300,7 +334,9 @@ mod tests {
         hook(&file, "UserPromptSubmit", json!({ "prompt": "fix it" }));
         hook(&file, "PreToolUse", json!({ "tool_name": "Bash", "tool_input": { "command": "npm run dev", "run_in_background": true } }));
         hook(&file, "PreToolUse", json!({ "tool_name": "Bash", "tool_input": { "command": "cargo test", "description": "" } }));
-        let told = hook(&file, "SessionStart", json!({ "source": "resume" })).expect("a notice");
+        let both = claude_hook("SessionStart", &json!({ "source": "resume" }), &file).expect("a notice");
+        assert_eq!(both.summary, "its turn, at Running cargo test; a command in the background (npm run dev)");
+        let told = both.notice;
         let v: Value = serde_json::from_str(&told).unwrap();
         let notice = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
         assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart");

@@ -223,11 +223,21 @@ struct DiffFile {
     unchanged: std::collections::HashMap<usize, usize>,
 }
 
+/// A file of a unified diff by its old name: the old-side lines of its
+/// hunks, where a note on removed lines can go, and its new name (none
+/// when it was deleted).
+#[derive(Default)]
+struct OldSide {
+    new_path: Option<String>,
+    ranges: Vec<(usize, usize)>,
+}
+
 /// Each file of a unified diff by its new name. A header is read only
 /// between hunks: an added line "++ x" is "+++ x" in the diff. A name with
 /// a space ends with a tab there.
-fn diff_files(diff: &str) -> std::collections::HashMap<String, DiffFile> {
+fn diff_files(diff: &str) -> (std::collections::HashMap<String, DiffFile>, std::collections::HashMap<String, OldSide>) {
     let mut found: std::collections::HashMap<String, DiffFile> = std::collections::HashMap::new();
+    let mut olds: std::collections::HashMap<String, OldSide> = std::collections::HashMap::new();
     let (mut old_path, mut file): (Option<String>, Option<String>) = (None, None);
     // Lines of the hunk still to come, of each side, and the next number of each.
     let (mut old_left, mut new_left, mut old_at, mut new_at) = (0usize, 0usize, 0usize, 0usize);
@@ -245,6 +255,11 @@ fn diff_files(diff: &str) -> std::collections::HashMap<String, DiffFile> {
             let mut parts = hunk.split_whitespace();
             let (Some(old), Some(new)) = (parts.next().and_then(|p| p.strip_prefix('-')), parts.next().and_then(|p| p.strip_prefix('+'))) else { continue };
             ((old_at, old_left), (new_at, new_left)) = (side(old), side(new));
+            if let (Some(old), true) = (&old_path, old_at > 0 && old_left > 0) {
+                let entry = olds.entry(old.clone()).or_default();
+                entry.new_path = file.clone();
+                entry.ranges.push((old_at, old_at + old_left - 1));
+            }
             if let (Some(file), true) = (&file, new_at > 0 && new_left > 0) {
                 let entry = found.entry(file.clone()).or_default();
                 entry.old_path = old_path.clone().filter(|o| o != file);
@@ -268,32 +283,46 @@ fn diff_files(diff: &str) -> std::collections::HashMap<String, DiffFile> {
             file = path.trim_end_matches('\t').strip_prefix("b/").map(str::to_string);
         }
     }
-    found
+    (found, olds)
 }
 
 /// The new-side lines of each file of a unified diff that a review can
 /// comment on: those of its hunks, context included.
 pub fn commentable(diff: &str) -> std::collections::HashMap<String, Vec<(usize, usize)>> {
-    diff_files(diff).into_iter().filter(|(_, f)| !f.ranges.is_empty()).map(|(path, f)| (path, f.ranges)).collect()
+    diff_files(diff).0.into_iter().filter(|(_, f)| !f.ranges.is_empty()).map(|(path, f)| (path, f.ranges)).collect()
 }
 
 /// The notes that lie on lines of the diff, to go on them, and the text of
 /// the review with the others told in it, where they are.
 pub fn place_notes(notes: &[ToPost], diff: &str, body: &str) -> (Vec<crate::integrations::ReviewComment>, String) {
-    let files = diff_files(diff);
+    let (files, olds) = diff_files(diff);
     let mut on_lines = Vec::new();
     let mut elsewhere = Vec::new();
     for note in notes {
         let start = note.start.filter(|s| *s < note.line);
+        let within = |ranges: &[(usize, usize)]| ranges.iter().any(|(a, b)| (*a..=*b).contains(&note.line) && start.is_none_or(|s| (*a..=*b).contains(&s)));
         let file = files.get(&note.path).filter(|_| !note.removed);
-        let fits = file.is_some_and(|f| f.ranges.iter().any(|(a, b)| (*a..=*b).contains(&note.line) && start.is_none_or(|s| (*a..=*b).contains(&s))));
-        if let (true, Some(file)) = (fits, file) {
+        let fits = file.is_some_and(|f| within(&f.ranges));
+        // On removed lines: of the old side, by the file's old name or its new one.
+        let old = note.removed.then(|| olds.get(&note.path).map(|o| (note.path.clone(), o)).or_else(|| olds.iter().find(|(_, o)| o.new_path.as_deref() == Some(note.path.as_str())).map(|(k, o)| (k.clone(), o)))).flatten().filter(|(_, o)| within(&o.ranges));
+        if let Some((old_path, side)) = old {
+            on_lines.push(crate::integrations::ReviewComment {
+                path: side.new_path.clone().unwrap_or_else(|| old_path.clone()),
+                old_path,
+                start,
+                line: note.line,
+                old_line: None,
+                left: true,
+                body: note.text.clone(),
+            });
+        } else if let (true, Some(file)) = (fits, file) {
             on_lines.push(crate::integrations::ReviewComment {
                 path: note.path.clone(),
                 old_path: file.old_path.clone().unwrap_or_else(|| note.path.clone()),
                 start,
                 line: note.line,
                 old_line: file.unchanged.get(&note.line).copied(),
+                left: false,
                 body: note.text.clone(),
             });
         } else {
@@ -355,6 +384,17 @@ mod review_tests {
 
     const DIFF: &str = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,7 +10,8 @@ fn f() {\n ctx\n+new\n@@ -40 +41 @@\n-old\n+new\ndiff --git a/gone.rs b/gone.rs\n--- a/gone.rs\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\n";
 
+    /// A note on removed lines goes on them, on the old side: of a file
+    /// that stays, and of one deleted; one outside the hunks into the text.
+    #[test]
+    fn a_note_on_removed_lines_goes_on_the_old_side() {
+        let removed = |path: &str, line: usize| ToPost { path: path.into(), start: None, line, text: "t".into(), removed: true };
+        let (on_lines, text) = place_notes(&[removed("src/a.rs", 40), removed("gone.rs", 2), removed("src/a.rs", 90)], DIFF, "");
+        let got: Vec<_> = on_lines.iter().map(|c| (c.path.as_str(), c.old_path.as_str(), c.line, c.left)).collect();
+        assert_eq!(got, [("src/a.rs", "src/a.rs", 40, true), ("gone.rs", "gone.rs", 2, true)]);
+        assert!(text.contains("src/a.rs, removed line 90"), "{text}");
+    }
+
     #[test]
     fn the_lines_a_review_can_comment_on_are_those_of_the_diff() {
         let lines = commentable(DIFF);
@@ -387,9 +427,9 @@ mod review_tests {
         assert!(text.contains("**src/a.rs:16-41**: about 41") && text.contains("**src/a.rs:30**") && text.contains("**src/b.rs:1**"), "{text}");
         let (_, text) = place_notes(&notes[..1], DIFF, "  ");
         assert_eq!(text, "");
-        let removed = ToPost { removed: true, ..note("src/a.rs", None, 12) };
+        let removed = ToPost { removed: true, ..note("src/a.rs", None, 30) };
         let (on_lines, text) = place_notes(&[removed], DIFF, "");
-        assert!(on_lines.is_empty() && text.contains("**src/a.rs, removed line 12**"), "{text}");
+        assert!(on_lines.is_empty() && text.contains("**src/a.rs, removed line 30**"), "{text}");
     }
 
     #[test]

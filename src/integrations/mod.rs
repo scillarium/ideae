@@ -312,6 +312,9 @@ pub struct ReviewComment {
     /// `line`'s number on the old side when the request left it as it was:
     /// GitLab places a comment on such a line by both.
     pub old_line: Option<usize>,
+    /// On lines the request removes: `start..=line` are of the old side,
+    /// of `old_path`.
+    pub left: bool,
     pub body: String,
 }
 

@@ -126,11 +126,16 @@ impl CodeHost for GitLab {
             let mut position = serde_json::json!({
                 "position_type": "text",
                 "base_sha": refs.base, "start_sha": refs.start, "head_sha": refs.head,
-                "new_path": c.path, "old_path": old_path, "new_line": c.line,
+                "new_path": c.path, "old_path": old_path,
             });
-            // A line the request left as it was is placed by both of its numbers, or GitLab refuses it.
-            if let Some(old) = c.old_line {
-                position["old_line"] = old.into();
+            if c.left {
+                position["old_line"] = c.line.into();
+            } else {
+                position["new_line"] = c.line.into();
+                // A line the request left as it was is placed by both of its numbers, or GitLab refuses it.
+                if let Some(old) = c.old_line {
+                    position["old_line"] = old.into();
+                }
             }
             self.api_json("POST", &format!("{mr}/discussions"), &serde_json::json!({ "body": c.body, "position": position }))?;
         }
