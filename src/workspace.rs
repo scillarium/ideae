@@ -3500,7 +3500,7 @@ impl Workspace {
             }
         });
         by.into_iter()
-            .map(|(name, (_, limits))| (name, limits.iter().filter(|l| l.resets == 0 || l.resets > now).cloned().collect::<Vec<_>>()))
+            .map(|(name, (at, limits))| (name, limits.iter().filter(|l| !l.stale(at, now)).cloned().collect::<Vec<_>>()))
             .filter(|(_, limits)| !limits.is_empty())
             .collect()
     }

@@ -204,14 +204,16 @@ pub const FAST: &str = "fast";
 
 /// What `tokens` of `model` cost by the table; None when its price is not
 /// known. A write to the cache is 1.25 times the input's price for five
-/// minutes, twice for an hour; fast mode is twice the whole.
+/// minutes, twice for an hour; fast mode a multiple of the whole.
 pub fn estimate(model: &str, tokens: &Tokens) -> Option<f64> {
     let p = price(model)?;
     let m = |n: u64| n as f64 / 1e6;
     let hour = tokens.cache_write_1h.min(tokens.cache_write);
     let writes = m(tokens.cache_write - hour) * p.input * 1.25 + m(hour) * p.input * 2.;
     let usd = m(tokens.input) * p.input + writes + m(tokens.cache_read) * p.cache_read + m(tokens.output) * p.output;
-    Some(if model.ends_with(&format!(" {FAST}")) { usd * 2. } else { usd })
+    // Six times on Opus 4.6, where it began; twice since (Opus 5, 5.5, Fable 5.2).
+    let fast = if model.contains("opus-4-6") { 6. } else { 2. };
+    Some(if model.ends_with(&format!(" {FAST}")) { usd * fast } else { usd })
 }
 
 /// How a transcript's agent is paid for.
@@ -419,6 +421,7 @@ mod tests {
         assert_eq!(estimate("claude-opus-5-5", &writes), Some(4. * 1.25 + 4. * 2.));
         let out = Tokens { output: 1_000_000, ..Tokens::default() };
         assert_eq!(estimate(&format!("claude-opus-5-5 {FAST}"), &out), Some(40.), "fast mode: twice");
+        assert_eq!(estimate(&format!("claude-opus-4-6 {FAST}"), &out), Some(150.), "six times where it began");
         assert_eq!(tokens_label(1_234_567.), "1.2M");
         assert_eq!(date(20_431), "2025-12-09");
     }

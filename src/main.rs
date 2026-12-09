@@ -505,38 +505,14 @@ impl Workspace {
     }
 
     /// A subscription's limits as the agents last told them: those of the
-    /// agent nearest to one, every agent's in the tooltip.
+    /// agent nearest to one, every agent's in the tooltip, put in words only
+    /// when it opens (this is drawn every frame).
     fn render_limits(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let limits = self.limits();
         let most = |limits: &[meter::Limit]| limits.iter().map(|l| l.used).fold(0., f32::max);
-        let (_, shown) = limits.iter().max_by(|a, b| most(&a.1).total_cmp(&most(&b.1)))?;
+        let shown = limits.iter().max_by(|a, b| most(&a.1).total_cmp(&most(&b.1)))?.1.clone();
         let text = shown.iter().map(|l| format!("{} {:.0}%", l.name, l.used)).collect::<Vec<_>>().join(" · ");
-        let now = state::now();
-        let until = |at: u64| {
-            let left = at.saturating_sub(now) / 60;
-            match (left / 1440, left % 1440 / 60, left % 60) {
-                (0, 0, m) => format!("{m}m"),
-                (0, h, m) => format!("{h}h {m}m"),
-                (d, h, _) => format!("{d}d {h}h"),
-            }
-        };
-        let mut told = "The plan's limits, as the agents last told them".to_string();
-        for (name, limits) in &limits {
-            told.push_str(&format!("\n{name}:"));
-            for l in limits {
-                let window = match l.name.as_str() {
-                    "5h" => "5 hours".to_string(),
-                    "7d" => "week".to_string(),
-                    "spend" => "spend limit".to_string(),
-                    other => other.to_string(),
-                };
-                told.push_str(&format!("\n  {window}: {:.0}% used", l.used));
-                if l.resets > 0 {
-                    told.push_str(&format!(", starts again in {}", until(l.resets)));
-                }
-            }
-        }
-        let color = if most(shown) >= 90. { cx.theme().warning } else { cx.theme().muted_foreground };
+        let color = if most(&shown) >= 90. { cx.theme().warning } else { cx.theme().muted_foreground };
         Some(
             div()
                 .id("plan-limits")
@@ -545,7 +521,7 @@ impl Workspace {
                 .text_xs()
                 .text_color(color)
                 .child(text)
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx)),
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(limits_told(&limits, state::now())).build(window, cx)),
         )
     }
 
@@ -717,6 +693,35 @@ fn visible_scrollbars(cx: &mut App) {
                 .thumb_hover(|s| s.bg(fg.opacity(0.8)))
                 .thumb_active(|s| s.bg(fg.opacity(0.8))),
         );
+}
+
+/// The plan's limits of each agent, with when each starts again.
+fn limits_told(limits: &[(String, Vec<meter::Limit>)], now: u64) -> String {
+    let until = |at: u64| {
+        let left = at.saturating_sub(now) / 60;
+        match (left / 1440, left % 1440 / 60, left % 60) {
+            (0, 0, m) => format!("{m}m"),
+            (0, h, m) => format!("{h}h {m}m"),
+            (d, h, _) => format!("{d}d {h}h"),
+        }
+    };
+    let mut told = "The plan's limits, as the agents last told them".to_string();
+    for (name, limits) in limits {
+        told.push_str(&format!("\n{name}:"));
+        for l in limits {
+            let window = match l.name.as_str() {
+                "5h" => "5 hours",
+                "7d" => "week",
+                "spend" => "spend limit",
+                other => other,
+            };
+            told.push_str(&format!("\n  {window}: {:.0}% used", l.used));
+            if l.resets > 0 {
+                told.push_str(&format!(", starts again in {}", until(l.resets)));
+            }
+        }
+    }
+    told
 }
 
 fn main() {

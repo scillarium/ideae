@@ -107,7 +107,8 @@ impl Adapter for Glm {
     }
 
     fn usage(&self, transcript: &Path) -> Option<crate::usage::Usage> {
-        crate::usage::read(transcript).map(|usage| crate::meter::apply(usage, transcript))
+        // Claude Code prices it as Anthropic's model: not what Z.ai bills.
+        crate::usage::read(transcript).map(|usage| crate::usage::Usage { cost: None, ..crate::meter::apply(usage, transcript) })
     }
 
     fn meter(&self, transcript: &Path) -> Option<PathBuf> {

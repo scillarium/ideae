@@ -227,7 +227,7 @@ impl Rollout {
             return;
         }
         let at = v["timestamp"].as_str().and_then(crate::usage::epoch).unwrap_or(0);
-        let limits = limits_of(&payload["rate_limits"]);
+        let limits = limits_of(&payload["rate_limits"], at);
         if !limits.is_empty() {
             usage.limits = limits;
             usage.limits_at = at;
@@ -265,8 +265,9 @@ impl Rollout {
 
 /// A plan's limits as Codex records them with its counts (`primary`, the
 /// five hours, and `secondary`, the week; each `used_percent`,
-/// `window_minutes`, `resets_at`), named by their window.
-fn limits_of(v: &serde_json::Value) -> Vec<crate::meter::Limit> {
+/// `window_minutes`, `resets_at`; before, `resets_in_seconds` from the
+/// count, `at`), named by their window.
+fn limits_of(v: &serde_json::Value, at: u64) -> Vec<crate::meter::Limit> {
     ["primary", "secondary"]
         .into_iter()
         .filter_map(|key| {
@@ -278,7 +279,8 @@ fn limits_of(v: &serde_json::Value) -> Vec<crate::meter::Limit> {
                 Some(m) if m > 0 => format!("{m}m"),
                 _ => key.to_string(),
             };
-            Some(crate::meter::Limit { name, used, resets: window["resets_at"].as_f64().map_or(0, |at| at as u64) })
+            let resets = window["resets_at"].as_f64().map(|t| t as u64).or_else(|| window["resets_in_seconds"].as_u64().filter(|_| at > 0).map(|s| at + s));
+            Some(crate::meter::Limit { name, used, resets: resets.unwrap_or(0) })
         })
         .collect()
 }

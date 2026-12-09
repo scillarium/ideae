@@ -88,10 +88,12 @@ impl Usage {
 pub fn guessed_window(model: &str, context: u64) -> u64 {
     let small = || if context > 200_000 || model.contains("[1m]") { 1_000_000 } else { 200_000 };
     let Some(at) = model.find("claude-") else { return small() };
-    let mut words = model.get(at + "claude-".len()..).unwrap_or_default().split(['-', '@', '.', '[']);
+    let mut words = model.get(at + "claude-".len()..).unwrap_or_default().split(['-', '@', '.', '[', ':']);
     let family = words.next().unwrap_or_default();
     // The ids of before put the version first: `claude-3-5-sonnet`.
-    if family.chars().next().is_some_and(|c| c.is_ascii_digit()) || family == "instant" {
+    // So did `claude-v2` (Bedrock's `anthropic.claude-v2:1`).
+    let old = family.chars().next().is_some_and(|c| c.is_ascii_digit()) || family == "instant" || family.strip_prefix('v').is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()));
+    if old {
         return small();
     }
     // A date (`20250514`) or a revision (`v1`) is no part of the version.
@@ -380,6 +382,7 @@ mod tests {
         assert_eq!(w("claude-haiku-4-5", 0), 200_000);
         assert_eq!(w("claude-opus-4-5", 0), 200_000);
         assert_eq!(w("claude-3-5-sonnet-20241022", 0), 200_000);
+        assert_eq!(w("anthropic.claude-v2:1", 0), 200_000);
         assert_eq!(w("claude-opus-4-6[1m]", 0), 1_000_000);
         assert_eq!(w("glm-4.6", 0), 200_000, "not Claude's: guessed as before");
         assert_eq!(w("glm-4.6", 300_000), 1_000_000);

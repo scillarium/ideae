@@ -25,6 +25,22 @@ pub struct Limit {
     pub resets: u64,
 }
 
+impl Limit {
+    /// Whether it no longer holds at `now`, told at `at`: its reset passed,
+    /// or with none told, its whole window gone by since.
+    pub fn stale(&self, at: u64, now: u64) -> bool {
+        if self.resets > 0 {
+            return self.resets <= now;
+        }
+        let window = match self.name.as_str() {
+            "5h" => 5 * 3600,
+            "7d" => 7 * 86_400,
+            _ => 86_400,
+        };
+        at + window <= now
+    }
+}
+
 /// What a session's status line was last told.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -109,7 +125,7 @@ fn status_line_in(file: &Path) -> Option<Value> {
 
 /// Whether a status line is ideae's own: not to be run from itself.
 fn is_ours(command: &str) -> bool {
-    command.contains("--statusline")
+    command.contains("--statusline --dir=") || command.contains("--statusline \"--dir=")
 }
 
 /// The user's own status line for a project, as Claude Code would take it
@@ -118,7 +134,12 @@ fn is_ours(command: &str) -> bool {
 pub fn users_line(project: Option<&Path>) -> Option<String> {
     let mut files: Vec<PathBuf> = project.map(|p| vec![p.join(".claude/settings.local.json"), p.join(".claude/settings.json")]).unwrap_or_default();
     files.extend(claude_config().map(|c| c.join("settings.json")));
-    let line = files.iter().find_map(|file| status_line_in(file))?;
+    let read: Vec<Value> = files.iter().filter_map(|file| serde_json::from_slice(&std::fs::read(file).ok()?).ok()).collect();
+    // Turned off with the hooks: Claude Code would run no line of these.
+    if read.iter().any(|v| v["disableAllHooks"] == true) {
+        return None;
+    }
+    let line = read.iter().find_map(|v| v.get("statusLine"))?;
     line["command"].as_str().filter(|c| !c.trim().is_empty() && !is_ours(c)).map(str::to_string)
 }
 
@@ -195,8 +216,8 @@ pub fn run(args: &[String]) -> i32 {
 /// Git Bash when there is one, else PowerShell.
 fn shell(command: &str) -> std::process::Command {
     if cfg!(windows) {
-        if crate::procs::which("bash").is_some() {
-            let mut c = crate::procs::command("bash");
+        if let Some(bash) = git_bash() {
+            let mut c = crate::procs::command(bash);
             c.args(["-c", command]);
             c
         } else {
@@ -209,6 +230,18 @@ fn shell(command: &str) -> std::process::Command {
         c.args(["-c", command]);
         c
     }
+}
+
+/// Git Bash, as Claude Code finds it: `CLAUDE_CODE_GIT_BASH_PATH`, else the
+/// bash beside git; never WSL's in System32.
+fn git_bash() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH").map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(path);
+    }
+    let git = crate::procs::which("git")?;
+    // `Git\cmd\git.exe` or `Git\bin\git.exe`: bash is in `Git\bin`.
+    let root = git.parent()?.parent()?;
+    Some(root.join("bin").join("bash.exe")).filter(|p| p.is_file())
 }
 
 #[cfg(test)]
@@ -234,6 +267,15 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_holds_until_it_starts_again() {
+        let limit = |name: &str, resets: u64| Limit { name: name.into(), used: 50., resets };
+        assert!(!limit("5h", 100).stale(0, 99) && limit("5h", 100).stale(0, 100));
+        assert!(!limit("5h", 0).stale(1000, 1000 + 5 * 3600 - 1), "none told: its window from when it was told");
+        assert!(limit("5h", 0).stale(1000, 1000 + 5 * 3600));
+        assert!(!limit("7d", 0).stale(0, 6 * 86_400));
+    }
+
+    #[test]
     fn a_session_id_is_a_file_name_or_nothing() {
         let dir = Path::new("/m");
         assert_eq!(file_of(dir, "1f0c-aa_b"), Some(dir.join("1f0c-aa_b.json")));
@@ -252,6 +294,10 @@ mod tests {
         assert_eq!(users_line(Some(&project)).as_deref(), Some("echo local"), "the local settings over the shared");
         std::fs::write(project.join(".claude/settings.local.json"), r#"{"statusLine":{"type":"command","command":"'/x/ideae' --statusline --dir=/m"}}"#).unwrap();
         assert_eq!(users_line(Some(&project)), None, "ours is never run from itself");
+        std::fs::write(project.join(".claude/settings.local.json"), r#"{"statusLine":{"type":"command","command":"ccline --statusline"}}"#).unwrap();
+        assert_eq!(users_line(Some(&project)).as_deref(), Some("ccline --statusline"), "another's with a flag of the name");
+        std::fs::write(project.join(".claude/settings.json"), r#"{"disableAllHooks":true,"statusLine":{"type":"command","command":"echo shared"}}"#).unwrap();
+        assert_eq!(users_line(Some(&project)), None, "turned off with the hooks");
         let _ = std::fs::remove_dir_all(root);
     }
 }
