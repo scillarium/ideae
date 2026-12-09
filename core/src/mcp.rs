@@ -236,6 +236,20 @@ fn tools() -> Value {
             }, "required": ["paths"] }
         },
         {
+            "name": "report_findings",
+            "description": "Puts review findings on their lines in ideae's Changes tab of this task, as review comments the user reads, edits or drops, and posts on the pull request with one click (Post review…). Report only findings you have checked (read the code around them, ran it or a test where you could) and could not refute; leave out the refuted. Several at once; call again for more.",
+            "inputSchema": { "type": "object", "properties": {
+                "findings": { "type": "array", "items": { "type": "object", "properties": {
+                    "path": { "type": "string", "description": "A file of the worktree, relative to it." },
+                    "line": { "type": "integer", "description": "The line it is about, in the file as it is in the worktree, counted from 1; the last of several." },
+                    "start_line": { "type": "integer", "description": "The first line, when it is about several." },
+                    "severity": { "type": "string", "enum": ["blocker", "major", "minor", "nit"] },
+                    "title": { "type": "string", "description": "What is wrong, in one line." },
+                    "body": { "type": "string", "description": "Why, what happens because of it, how you checked it, and what to do instead. Markdown." }
+                }, "required": ["path", "line", "title"] } }
+            }, "required": ["findings"] }
+        },
+        {
             "name": "run_check",
             "description": "Runs the project's check (its tests or build, as set up in ideae for this project) in this task's worktree, as ideae does after a turn, and gives its result and the end of its output. Can take minutes.",
             "inputSchema": { "type": "object", "properties": {} }

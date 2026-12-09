@@ -1106,7 +1106,7 @@ impl TaskView {
                 match brought {
                     Ok((old, new)) if old != new => {
                         this.action = Some((true, format!("Review again: {old}..{new}")));
-                        let told = format!("The branch has new commits since the last review ({old}..{new}): review what they change, `git diff {old}..{new}`. Do not push.");
+                        let told = format!("The branch has new commits since the last review ({old}..{new}): review what they change, `git diff {old}..{new}`, as before: each finding tried before you keep it, those that hold put on their lines with report_findings. Do not push.");
                         this.queue_prompt(told, false, window, cx);
                     }
                     Ok(_) => this.action = Some((true, "Review again: nothing new".into())),

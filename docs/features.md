@@ -28,7 +28,10 @@ its branch, following origin's (a request's head is fetched, a fork's too),
 named after it and marked a review in the list; a branch gone from origin
 since it was listed makes none. Its prompt is shown to change before it
 goes: the review asked, the ticket its branch or title names (one a tracker
-set up owns), "Do not push."; choosing another row changes what choosing
+set up owns), "Do not push.", and how to review: the whole diff and what it
+touches, one concern at a time, each finding tried (the code that would
+prevent it read, the check or a throwaway test run) before it is kept, the
+repository left as it was; choosing another row changes what choosing
 wrote, not what you wrote, and a prompt that names another request is said
 so. It is sent as it stands. What has a task (a request by its link) is
 switched to instead. Push in a review, and Create PR, ask first: the branch
@@ -39,6 +42,18 @@ old ones not brought back) and a review of what they change (`git diff
 old..new`) put in the agent's input, to send as it is or edit. Its request
 merged or closed offers to archive it; archived and restored, it is a review
 still.
+
+The agent puts the findings that hold on their lines with ideae's
+`report_findings`: review comments in Changes (marked the agent's, with how
+much each matters), to read, change or drop as your own. **Post review…** in
+Changes (a task whose request is open) posts them on the request in one go,
+with a text and a verdict you click: Comment, Request changes or Approve,
+never chosen for you. Those on lines of the request's diff go on their lines
+of its last commit (fetched when not here); the others, and those on removed
+lines, are told in the text. GitHub takes it as one review; GitLab as a
+discussion on each line, the text as a note (Request changes said in it:
+GitLab has none) and an approval. Posted, they leave Changes and come back
+as the request's threads.
 
 A prompt written with the title waits in the agent's input for you to finish
 and send; Settings → Tasks → "Send the prompt at once" sends it once the agent

@@ -127,9 +127,24 @@ fn names(prompt: &str, pick: &Pick) -> bool {
     }
 }
 
+/// How a review goes, after what is reviewed: each finding tried before it
+/// is kept, those that hold put on their lines for the user to post.
+const REVIEW_METHOD: &str = "Leave the repository as you found it: no commit, no push, no change to tracked files; a throwaway test or script you write goes before you end (`git status --short` shows nothing of yours).
+
+1. Take it in: the description, the commits, the whole diff from where it leaves its base (`git diff <base>...HEAD`, every file, not a summary), and the code around what changed.
+2. Map what it touches beyond the diff: callers, data and its migrations, configuration, other services, the tests.
+3. Hunt one concern at a time: correctness and edge cases, errors and failure paths, concurrency, security, compatibility of data and interfaces, performance, tests that miss the change.
+4. Try to refute each finding before you keep it: read the code that would prevent it, run the project's check (run_check) or a small throwaway test where you can. A finding is a candidate until it survives that; expect a good part to fall.
+5. Put what survives on its lines with report_findings (ideae's tool), the most serious first, each with its severity (blocker, major, minor, nit) and how you checked it. Post nothing yourself: the user reads your findings and posts them.
+6. End with a short summary: what the change does, whether it is ready, and the questions you would ask its author.";
+
 /// What the agent is told, shown in the dialog to change: the review asked,
-/// the ticket its title or branch names, and not to push.
+/// the ticket its title or branch names, not to push, and how to review.
 pub(super) fn review_prompt(pick: &Pick, integrations: &[Integration], base: &str) -> String {
+    format!("{}\n\n{REVIEW_METHOD}", review_head(pick, integrations, base))
+}
+
+fn review_head(pick: &Pick, integrations: &[Integration], base: &str) -> String {
     // A key its tracker owns, never guessed: "UTF-8" in a title is none.
     let issue = |text: &str| {
         crate::integrations::tickets::keys_in(text)
@@ -419,7 +434,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{BRANCHES_SHOWN, Pick, review_prompt, rows};
+    use super::{BRANCHES_SHOWN, Pick, review_head as review_prompt, rows};
     use crate::git::OriginBranch;
     use crate::integrations::OpenRequest;
 
@@ -468,6 +483,8 @@ mod tests {
         let mr = OpenRequest { url: "https://gitlab.com/g/p/-/merge_requests/4".into(), ..request(4, "x", false, false) };
         assert!(review_prompt(&Pick::Request(mr), &[], "main").starts_with("Review MR #4 "));
         assert_eq!(review_prompt(&Pick::Branch(branch("spike")), &[], "master"), "Review the branch spike against origin/master. Do not push.");
+        let whole = super::review_prompt(&Pick::Branch(branch("spike")), &[], "master");
+        assert!(whole.starts_with("Review the branch spike against origin/master. Do not push.\n\n") && whole.contains("report_findings") && whole.contains("refute"), "{whole}");
     }
 
     /// A pick's task: a request's by its link or number, whatever its branch
@@ -582,7 +599,7 @@ mod dialog_tests {
         let made = workspace.update(cx, |w, _| w.projects[0].tasks.iter().filter(|t| !t.main).map(|t| (t.title.clone(), t.branch.clone(), t.review, t.prompt.clone())).collect::<Vec<_>>());
         assert_eq!(
             made,
-            [("Review DEV-7_fix".to_string(), "DEV-7_fix".to_string(), true, "Review the branch DEV-7_fix against origin/main. Do not push.".to_string())],
+            [("Review DEV-7_fix".to_string(), "DEV-7_fix".to_string(), true, format!("Review the branch DEV-7_fix against origin/main. Do not push.\n\n{}", super::REVIEW_METHOD))],
             "a review of the branch, its prompt as shown"
         );
         let _ = std::fs::remove_dir_all(&dir);
