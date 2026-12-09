@@ -363,9 +363,13 @@ impl Workspace {
             let root = view.read(cx).root.clone();
             return self.to_project_dialog(&root, window, cx);
         }
-        if let TaskEvent::Typed(text) = event {
+        if let TaskEvent::Typed(who, text) | TaskEvent::Drafted(who, text) = event {
             let root = view.read(cx).root.clone();
-            return self.prompt_sent(&root, text, cx);
+            return self.prompt_sent(&root, *who, text, matches!(event, TaskEvent::Drafted(..)), cx);
+        }
+        if let TaskEvent::KeepSnippet { layer, snippet } = event {
+            let root = view.read(cx).root.clone();
+            return self.keep_snippet(&root, *layer, snippet.clone(), cx);
         }
         if let TaskEvent::Rename = event {
             let root = view.read(cx).root.clone();

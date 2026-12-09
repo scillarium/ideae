@@ -109,6 +109,16 @@ impl Entry {
     }
 }
 
+/// A prompt kept to insert again (Insert snippet…, a new task's prompt):
+/// `$1`…`$n` where what changes goes. A layer's of an id a layer under it
+/// has replaces it; empty text takes it out.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Eq, Debug)]
+#[serde(default)]
+pub struct Snippet {
+    pub id: String,
+    pub text: String,
+}
+
 /// Declares the layered settings: each one's type, default, title, what
 /// it does and the layers it may be set in. Out of it come [`Overrides`]
 /// (what one layer sets, every field optional), [`Values`] (what applies),
@@ -125,6 +135,8 @@ macro_rules! layered {
             )*
             #[serde(skip_serializing_if = "Vec::is_empty")]
             pub integrations: Vec<Entry>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            pub prompts: Vec<Snippet>,
         }
 
         /// What applies, every setting given.
@@ -161,7 +173,7 @@ macro_rules! layered {
         impl Overrides {
             /// How many settings it holds, its list's entries counted.
             pub fn count(&self) -> usize {
-                0 $( + usize::from(self.$name.is_some()) )* + self.integrations.len()
+                0 $( + usize::from(self.$name.is_some()) )* + self.integrations.len() + self.prompts.len()
             }
 
             pub fn is_empty(&self) -> bool {
@@ -263,6 +275,8 @@ pub struct Resolved {
     pub values: Values,
     pub from: Sources,
     pub integrations: Vec<(Entry, Layer)>,
+    /// Snippets of prompts, each with the layer that gave its text.
+    pub prompts: Vec<(Snippet, Layer)>,
     /// Entries left out, and why: shown, never a reason to stop.
     pub errors: Vec<String>,
 }
@@ -277,6 +291,12 @@ pub fn resolve(global: &Overrides, space: Option<&Overrides>, team: Option<&Over
         overrides.apply(layer, &mut resolved.values, &mut resolved.from);
         for entry in &overrides.integrations {
             merge_entry(&mut resolved, entry, layer);
+        }
+        for snippet in overrides.prompts.iter().filter(|s| !s.id.trim().is_empty()) {
+            resolved.prompts.retain(|(s, _)| s.id != snippet.id);
+            if !snippet.text.trim().is_empty() {
+                resolved.prompts.push((snippet.clone(), layer));
+            }
         }
     }
     resolved.integrations.retain(|(entry, _)| !entry.disabled);
@@ -312,6 +332,7 @@ pub fn global_layer(settings: &crate::state::Settings) -> Overrides {
         pull_requests: Some(settings.pr_status),
         remote_browser: Some(settings.remote_browser),
         integrations: settings.integrations.clone(),
+        prompts: settings.prompts.clone(),
         // Empty: the default, not set here.
         branch: Some(settings.branch_template.clone()).filter(|t| !t.trim().is_empty()),
         pr_title: Some(settings.pr_title.clone()).filter(|t| !t.trim().is_empty()),
@@ -358,6 +379,41 @@ pub fn into_global(overrides: &Overrides, settings: &mut crate::state::Settings)
             None => settings.integrations.push(entry.clone()),
         }
     }
+    for snippet in &overrides.prompts {
+        put_snippet(&mut settings.prompts, snippet.clone());
+    }
+}
+
+/// A snippet into a layer's list: one of its id replaced.
+pub fn put_snippet(list: &mut Vec<Snippet>, snippet: Snippet) {
+    match list.iter_mut().find(|s| s.id == snippet.id) {
+        Some(known) => *known = snippet,
+        None => list.push(snippet),
+    }
+}
+
+/// An id for a new snippet out of `name`, none of `taken`.
+pub fn new_snippet_id(name: &str, taken: &[&str]) -> String {
+    let base = if name.trim().is_empty() { "snippet".to_string() } else { name.trim().to_string() };
+    let mut id = base.clone();
+    let mut n = 2;
+    while taken.contains(&id.as_str()) {
+        id = format!("{base}-{n}");
+        n += 1;
+    }
+    id
+}
+
+/// A `.ideae.toml` with the snippet `id` set in its `[prompts]`, the rest
+/// of the file as it was.
+pub fn with_team_snippet(text: &str, id: &str, body: &str) -> Result<String, String> {
+    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|e| format!("{}: {e}", crate::services::FILE))?;
+    if !doc.contains_key("prompts") {
+        doc.insert("prompts", toml_edit::Item::Table(toml_edit::Table::new()));
+    }
+    let table = doc["prompts"].as_table_mut().ok_or_else(|| format!("{}: [prompts] is not a table", crate::services::FILE))?;
+    table[id] = toml_edit::value(body);
+    Ok(doc.to_string())
 }
 
 /// The team's layer out of a `.ideae.toml`: `[project]` and
@@ -368,6 +424,7 @@ pub fn team_layer(text: &str) -> Result<Overrides, String> {
     struct File {
         project: Overrides,
         integrations: std::collections::BTreeMap<String, Entry>,
+        prompts: std::collections::BTreeMap<String, String>,
     }
     let file: File = toml::from_str(text).map_err(|e| format!("{}: {e}", crate::services::FILE))?;
     let mut layer = file.project.allowed_in(Layer::Team);
@@ -381,6 +438,7 @@ pub fn team_layer(text: &str) -> Result<Overrides, String> {
             entry
         })
         .collect();
+    layer.prompts = file.prompts.into_iter().map(|(id, text)| Snippet { id, text }).collect();
     Ok(layer)
 }
 
@@ -607,6 +665,24 @@ keys = ["DEV"]
         assert_eq!(layer.integrations, vec![Entry { keys: Some(vec!["DEV".into()]), ..entry("acme", Some("jira"), Some("https://example.atlassian.net")) }]);
         assert_eq!(team_layer("[task]\ncheck = \"x\"\n").unwrap(), Overrides::default());
         assert!(team_layer("[project\n").is_err());
+    }
+
+    /// Snippets by id from every layer, a team's from `[prompts]` in its
+    /// file; a layer's text over the one under it, empty text one taken out.
+    #[test]
+    fn snippets_are_put_together_by_id() {
+        let snippet = |id: &str, text: &str| Snippet { id: id.into(), text: text.into() };
+        let team = team_layer("[prompts]\nreview = \"Review $1 as the team does\"\nnotes = \"Write the release notes\"\n").unwrap();
+        assert_eq!(team.prompts, [snippet("notes", "Write the release notes"), snippet("review", "Review $1 as the team does")]);
+        let global = Overrides { prompts: vec![snippet("tests", "Write tests first"), snippet("review", "Review $1")], ..Default::default() };
+        let mine = Overrides { prompts: vec![snippet("notes", "")], ..Default::default() };
+        let r = resolve(&global, None, Some(&team), &mine);
+        let got: Vec<(&str, &str, Layer)> = r.prompts.iter().map(|(s, l)| (s.id.as_str(), s.text.as_str(), *l)).collect();
+        assert_eq!(got, [("tests", "Write tests first", Layer::Global), ("review", "Review $1 as the team does", Layer::Team)]);
+        let file = with_team_snippet("[task]\ncheck = \"x\" # kept\n", "fix", "Fix \"$1\"\nthen test").unwrap();
+        assert!(file.starts_with("[task]\ncheck = \"x\" # kept\n"), "{file}");
+        assert_eq!(team_layer(&file).unwrap().prompts, [snippet("fix", "Fix \"$1\"\nthen test")]);
+        assert_eq!(new_snippet_id("fix", &["fix", "fix-2"]), "fix-3");
     }
 
     #[test]

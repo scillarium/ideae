@@ -2168,6 +2168,7 @@ impl Workspace {
     /// New task, its title and prompt filled in: a follow-up of a ticket's task.
     pub fn new_task_dialog_with(&mut self, project: usize, filled: Option<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::component::input::{Textarea, TextareaState};
+        use gpui_kit::component::menu::DropdownMenu as _;
         let prefill = filled;
         let Some(p) = self.projects.get(project) else { return };
         let name = p.name.clone();
@@ -2274,6 +2275,7 @@ impl Workspace {
         let repo = p.path.clone();
         let integrations = crate::integrations::of_resolved(&p.resolved);
         let template = p.values().branch.clone();
+        let snippets: Rc<Vec<crate::layers::Snippet>> = Rc::new(p.resolved.prompts.iter().map(|(s, _)| s.clone()).collect());
         let keyed_history = p.keys_in_history == Some(true);
         // origin's branches as last fetched, read once as the dialog opens, no
         // network: what Create will start from is said before it. origin is asked
@@ -2465,7 +2467,7 @@ impl Workspace {
         window.open_dialog(cx, move |dialog, _, cx| {
             let (input, prompt, submit, focused) = (input.clone(), prompt.clone(), submit.clone(), focused.clone());
             let (same, go) = (existing.borrow().clone(), this_for_existing.clone());
-            let (template, on_origin) = (template.clone(), on_origin.clone());
+            let (template, on_origin, snippets) = (template.clone(), on_origin.clone(), snippets.clone());
             let clipboard = from_clipboard.clone().filter(|_| input.read(cx).value().trim().is_empty());
             let (count, notes, agents) = (count.clone(), notes.clone(), agents.clone());
             let _ = &listening;
@@ -2529,6 +2531,30 @@ impl Workspace {
                                 )
                             })
                             .child(Textarea::new(&prompt))
+                            .when(!snippets.is_empty(), |form| {
+                                let (snippets, prompt) = (snippets.clone(), prompt.clone());
+                                form.child(
+                                    h_flex().child(
+                                        Button::new("new-task-snippet")
+                                            .xsmall()
+                                            .ghost()
+                                            .label("Insert snippet ▾")
+                                            .tooltip("A prompt kept, at the cursor; its $1…$n are yours to fill")
+                                            .dropdown_menu(move |mut menu, _, _| {
+                                                for snippet in snippets.iter() {
+                                                    let (prompt, text) = (prompt.clone(), snippet.text.clone());
+                                                    menu = menu.item(gpui_kit::component::menu::PopupMenuItem::new(snippet.id.clone()).on_click(move |_, window, cx| {
+                                                        prompt.update(cx, |p, cx| {
+                                                            p.insert(text.clone(), window, cx);
+                                                            p.focus(window, cx);
+                                                        });
+                                                    }));
+                                                }
+                                                menu
+                                            }),
+                                    ),
+                                )
+                            })
                             .when(many == 1 && (several || agents_ui::model_picker("probe", agents[0].clone()).is_some()), |form| {
                                 form.child(
                                     h_flex()
@@ -3132,7 +3158,7 @@ impl Workspace {
         }
         // What you sent: said again across the project's tasks, offered to keep.
         if let (true, None, Some(prompt)) = (event.event == "UserPromptSubmit", event.replayed, event.said.as_deref()) {
-            self.prompt_sent(&event.task.clone(), prompt, cx);
+            self.prompt_sent(&event.task.clone(), crate::task::Who::Main, prompt, false, cx);
         }
         let Some(status) = event.status() else { return };
         let Some((pi, ti)) = self.find(&event.task) else { return };

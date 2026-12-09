@@ -239,3 +239,20 @@ fn a_review_thread_s_first_words_at_its_line_s_end() {
         assert!(shown.chars().count() <= "💬 ревьюер: ".chars().count() + 61, "{shown}");
     }
 }
+
+#[test]
+fn a_prompt_said_again_made_a_snippet_a_skill_a_name() {
+    // Every prefix and suffix of a text in many scripts, with code, paths and `$` cut anywhere.
+    let text = format!("{TEXT} `код` src/путь.rs #12 $1 $ ```блок 🎉``` 42,5");
+    for at in places(&text) {
+        let (head, tail) = text.split_at(at);
+        for part in [head, tail] {
+            let template = crate::prompts::template_of(part);
+            let _ = crate::prompts::fill(&template, &[(1, "мир 🎉".into()), (2, String::new())]);
+            let _ = crate::prompts::placeholders(part);
+            let _ = crate::prompts::kind_of(part);
+            assert!(crate::prompts::name_of(part).chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+            let _ = crate::prompts::skill_md("x", part);
+        }
+    }
+}
