@@ -241,9 +241,6 @@ impl Workspace {
                     false => tell(t, window, cx),
                 });
                 this.switch(&root, window, cx);
-                // What the last agent used is its own: the new one's is read from its own transcript.
-                this.usage.remove(&root);
-                let _ = this.recount_usage();
                 let how = if resumed { " in the same session" } else { "" };
                 window.push_notification(Notification::info(format!("{} carries the task on{how}.", profile.name)), cx);
                 cx.notify();

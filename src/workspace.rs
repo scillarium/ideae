@@ -3399,6 +3399,7 @@ impl Workspace {
         if std::mem::replace(&mut self.reading_usage, true) {
             return;
         }
+        let mut aged_out = Vec::new();
         let known: Vec<(PathBuf, crate::agents::SessionRef, Option<std::time::SystemTime>)> = self
             .projects
             .iter()
@@ -3411,6 +3412,9 @@ impl Workspace {
                 let aged = self.usage.get(&t.path).is_some_and(|(_, u)| u.recent_ages != 0 && now >= u.recent_ages);
                 if t.view.is_none() && !aged {
                     return None;
+                }
+                if aged {
+                    aged_out.push(t.path.clone());
                 }
                 let before = self.usage.get(&t.path).filter(|_| !aged).and_then(|(written, _)| *written);
                 Some((t.path.clone(), t.session_ref()?, before))
@@ -3449,7 +3453,10 @@ impl Workspace {
                         .filter_map(|(path, who, before)| {
                             let transcript = who.own_transcript(&path)?;
                             let written = who.written(&transcript);
-                            (written != before).then(|| who.profile.adapter().usage(&transcript)).flatten().map(|usage| (path, written, usage))
+                            (written != before)
+                                .then(|| who.profile.adapter().usage(&transcript))
+                                .flatten()
+                                .map(|usage| (path, written, crate::usage::Usage { profile: who.profile.id.clone(), ..usage }))
                         })
                         .collect::<Vec<_>>()
                 })
@@ -3479,8 +3486,19 @@ impl Workspace {
                     }
                     this.question_usage.insert((path, n), written);
                 }
+                // Aged and not to be read again (its transcript gone): what it counted of the day has left it.
+                for path in aged_out.iter().filter(|path| !read.iter().any(|(read, _, _)| read == *path)) {
+                    if let Some((_, usage)) = this.usage.get_mut(path) {
+                        (usage.recent, usage.recent_ages) = (0, 0);
+                    }
+                }
                 let limit = u64::from(state::with_settings(|s| s.token_warn_k)) * 1000;
                 for (path, written, usage) in read {
+                    // Read of an agent the task has since left: the one it goes on with is read next time.
+                    let now_with = this.find(&path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].sessions.last().map(|s| s.profile.clone()));
+                    if now_with.is_some_and(|id| id != usage.profile) {
+                        continue;
+                    }
                     // A new session of the task starts its count again.
                     if this.usage.get(&path).is_some_and(|(_, before)| before.spent() > usage.spent()) {
                         this.usage_warned.remove(&path);
@@ -3554,9 +3572,10 @@ impl Workspace {
         let mut by: std::collections::BTreeMap<String, (u64, &[crate::meter::Limit])> = Default::default();
         state::with_settings(|s| {
             for (path, (_, usage)) in self.usage.iter().filter(|(_, (_, usage))| !usage.limits.is_empty()) {
-                let Some((pi, ti)) = self.find(path).filter(|&(pi, ti)| self.task_in_space(pi, ti)) else { continue };
-                let id = self.projects[pi].tasks[ti].sessions.last().map(|x| x.profile.clone()).unwrap_or_default();
-                let name = s.profile(&id).map_or_else(|| "Agent".to_string(), |p| p.name.clone());
+                if self.find(path).filter(|&(pi, ti)| self.task_in_space(pi, ti)).is_none() {
+                    continue;
+                }
+                let name = s.profile(&usage.profile).map_or_else(|| "Agent".to_string(), |p| p.name.clone());
                 let latest = by.entry(name).or_default();
                 if usage.limits_at >= latest.0 {
                     *latest = (usage.limits_at, &usage.limits);
@@ -3574,9 +3593,10 @@ impl Workspace {
                 return;
             }
             for (path, (_, usage)) in &self.usage {
-                let Some((pi, ti)) = self.find(path).filter(|&(pi, ti)| self.task_in_space(pi, ti)) else { continue };
-                let id = self.projects[pi].tasks[ti].sessions.last().map(|x| x.profile.clone()).unwrap_or_default();
-                let name = s.profile(&id).map_or_else(|| "Other".to_string(), |p| p.name.clone());
+                if self.find(path).filter(|&(pi, ti)| self.task_in_space(pi, ti)).is_none() {
+                    continue;
+                }
+                let name = s.profile(&usage.profile).map_or_else(|| "Other".to_string(), |p| p.name.clone());
                 *by.entry(name).or_default() += usage.recent;
             }
         });
