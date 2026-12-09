@@ -664,6 +664,26 @@ this task sent, the last first (without their queries: a token is often
 there), each opening its file at the request; + makes a new file with two
 requests to start from. While presenting, a request as it went is not shown.
 
+## Plans and their steps
+
+An agent that keeps a plan (Claude Code's todo list, a chat agent's plan)
+shows it over its tab: "Plan 3/7" and the step in hand, all of it in the
+tooltip. Each time it marks a step done, the worktree is taken as a git
+tree (untracked files too, ignored ones not), kept by a ref of its own;
+nothing goes into the branch. **N steps done ▾** lists them: each opens its
+diff, from the step before it (or from where the plan began) to it, so a
+long task reads as a few small changes. A step in which you saved files too
+says so. **Commit by step** makes them commits of their own on the branch as
+it was when the plan began, what was there before the plan first and what
+came after the last step left uncommitted; when the branch moved meanwhile
+(a commit, a pull) it refuses. A step that changed nothing is none.
+
+**Review before a push** (Project settings, a space's or the team's): a
+task's Push first asks a reviewer of its own, a question beside its agent
+that only reads, to read what goes out, step by step where the agent kept a
+plan; what holds goes on its lines in Changes, marked the agent's, with its
+severity. Push again pushes it as it is. Each review is an agent run.
+
 ## Git
 
 - Changes with stage, unstage and discard, single hunks reverted or staged;

@@ -161,6 +161,8 @@ pub enum ChatEvent {
     FollowChanged { since: std::time::SystemTime },
     /// You sent it this prompt from its input.
     Typed(String),
+    /// Its plan now: each step's text and status.
+    Plan(Vec<(String, String)>),
 }
 
 impl EventEmitter<ChatEvent> for ChatView {}
@@ -298,6 +300,9 @@ impl ChatView {
                     }
                     if offered {
                         cx.emit(ChatEvent::Offered);
+                    }
+                    if let Some(Entry::Plan { items }) = touched.and_then(|ix| self.thread.entries.get(ix)) {
+                        cx.emit(ChatEvent::Plan(items.iter().map(|i| (i.text.clone(), i.status.clone())).collect()));
                     }
                     if reset {
                         self.began.clear();

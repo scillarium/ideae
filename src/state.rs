@@ -991,6 +991,44 @@ pub struct TaskSession {
     /// closed, is shown when the task opens.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub results_seen: u64,
+    /// The agent's plan and the worktree as each step of it was done
+    /// (task/steps.rs).
+    #[serde(default, skip_serializing_if = "Steps::is_empty")]
+    pub steps: Steps,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Steps {
+    /// The agent's plan as it last said it: each step's text and status
+    /// (pending, in_progress, completed).
+    pub plan: Vec<(String, String)>,
+    /// The worktree as a git tree when the plan began, and HEAD then.
+    pub base: String,
+    pub head: String,
+    /// The steps done, in their order, each with the worktree then.
+    pub done: Vec<StepDone>,
+    /// The commit a reviewer last read before a push.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reviewed: String,
+}
+
+impl Steps {
+    pub fn is_empty(&self) -> bool {
+        *self == Steps::default()
+    }
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct StepDone {
+    pub text: String,
+    pub tree: String,
+    /// Unix seconds.
+    pub at: u64,
+    /// You saved files in it too, not its agent alone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mixed: bool,
 }
 
 

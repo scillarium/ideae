@@ -210,6 +210,7 @@ pub mod agents_ui;
 pub mod archive_ui;
 mod repeats_ui;
 pub mod chats;
+mod steps_ui;
 mod elsewhere;
 mod hosts_ui;
 pub(crate) use hosts_ui::HostState;
@@ -1527,6 +1528,7 @@ impl Workspace {
         let chat = self.find(path).is_some_and(|(pi, _)| self.projects[pi].chats);
         let kept: Vec<String> = self.find(path).map(|(pi, _)| self.projects[pi].hints_off.iter().filter_map(|key| key.strip_prefix(automation::KEPT_BRANCH)).map(str::to_string).collect()).unwrap_or_default();
         let lsp_off = self.find(path).is_some_and(|(pi, _)| !self.projects[pi].values().language_servers);
+        let review_before_push = self.find(path).is_some_and(|(pi, _)| self.projects[pi].values().review_before_push);
         let hint = self.find(path).filter(|_| !main).and_then(|(pi, _)| base_hint(pr.as_ref(), &self.projects[pi].values().base));
         // Its agent goes on as the task opens when it ran when this was saved
         // (the last run's, coming back) or the task is new; paused or asleep,
@@ -1554,6 +1556,7 @@ impl Workspace {
             t.chat = chat;
             t.kept_branches = kept;
             t.lsp_off = lsp_off;
+            t.review_before_push = review_before_push;
             t
         });
         cx.subscribe_in(&view, window, |this, view, event: &TaskEvent, window, cx| this.on_task_event(view, event, window, cx)).detach();
@@ -3119,6 +3122,12 @@ impl Workspace {
             && made != event.task
         {
             self.projects[pi].made_by_agents.insert(made, event.task.clone());
+        }
+        // Its plan, as it writes it: each step done has the worktree taken (task/steps.rs).
+        if let (true, None, Some(plan)) = (event.event == "PreToolUse" && event.tool() == Some("TodoWrite"), event.replayed, event.said.as_deref().and_then(crate::task::steps::plan_of))
+            && let Some(view) = self.entry_mut(&event.task).and_then(|e| e.view.clone())
+        {
+            view.update(cx, |t, cx| t.plan_changed(plan, cx));
         }
         // What you sent: said again across the project's tasks, offered to keep.
         if let (true, None, Some(prompt)) = (event.event == "UserPromptSubmit", event.replayed, event.said.as_deref()) {

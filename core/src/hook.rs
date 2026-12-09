@@ -234,6 +234,8 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
     };
     let said = match event {
         "Stop" => crate::said::last_words(&payload),
+        // The plan it keeps, as it writes it (task/steps.rs reads it).
+        "PreToolUse" if payload["tool_name"].as_str() == Some("TodoWrite") => Some(crate::said::cap(&payload["tool_input"].to_string(), 20_000)),
         "PreToolUse" => crate::said::asks(&payload),
         // A resumed conversation: what the process before had under way.
         "SessionStart" => cut_off,

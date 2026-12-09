@@ -161,6 +161,25 @@ impl Workspace {
         self.ask(pi, prompt, String::new(), source, Some(then), true, window, cx);
     }
 
+    /// A question of the task at `path` itself, beside its agent: asked
+    /// by ideae (a review before a push), in view once asked.
+    pub(super) fn ask_in_task(&mut self, path: &Path, prompt: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((pi, _)) = self.find(path) else { return };
+        let path = path.to_path_buf();
+        cx.spawn_in(window, async move |this, cx| {
+            let reserved = {
+                let task = path.clone();
+                cx.background_spawn(async move { crate::machine::reserve(Some(&task)) }).await
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(n) = this.ask_now(pi, &path, prompt, String::new(), Given::Nothing, false, reserved, window, cx) {
+                    this.rename_question(&path, n, title, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// A question of the project's main thread going on from another
     /// agent's conversation (a chat's): in view once asked.
     #[allow(clippy::too_many_arguments)]

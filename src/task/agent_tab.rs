@@ -125,7 +125,9 @@ impl AgentState {
             ("PostToolUse", _) => self.asks = None,
             ("PreToolUse", _) => {
                 self.asks = None;
-                self.pending = event.said.clone().or_else(|| event.message.clone());
+                // A plan written is no question waiting.
+                let said = event.said.clone().filter(|_| event.tool() != Some("TodoWrite"));
+                self.pending = said.or_else(|| event.message.clone());
             }
             ("Stop", _) => {
                 self.cut_off = None;
@@ -1264,6 +1266,8 @@ impl TaskView {
             ChatEvent::Changed => this.chat_changed(who, chat, cx),
             ChatEvent::Typed(text) if who == Who::Main => cx.emit(TaskEvent::Typed(text.clone())),
             ChatEvent::Typed(_) => {}
+            ChatEvent::Plan(plan) if who == Who::Main => this.plan_changed(plan.clone(), cx),
+            ChatEvent::Plan(_) => {}
             ChatEvent::Chose { id, value } => crate::state::update_profile(&profile, |p| p.choices.insert(id.clone(), value.clone()).as_ref() != Some(value)),
             ChatEvent::Offered => {
                 let offered = chat.read(cx).thread.options.clone();

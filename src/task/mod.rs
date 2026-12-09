@@ -120,6 +120,7 @@ mod annotate;
 mod bookmarks;
 mod kept;
 mod repeats;
+pub mod steps;
 mod chat_bar;
 pub use repeats::Offer;
 pub use kept::{FrontRow, KeptState};
@@ -521,6 +522,8 @@ pub enum TaskEvent {
     Typed(String),
     /// A chat taken into a project (workspace/chats.rs).
     ToProject,
+    /// Push asked for a review of the branch first (steps.rs).
+    ReviewBeforePush,
 }
 
 impl EventEmitter<TaskEvent> for TaskView {}
@@ -602,6 +605,10 @@ pub struct TaskView {
     put: std::collections::VecDeque<String>,
     /// A prompt you wrote in other tasks before, offered to keep as a rule.
     repeat: Option<repeats::Offer>,
+    /// Its agent's plan and the worktree at each step done (steps.rs).
+    pub steps: crate::state::Steps,
+    /// Push has a reviewer read the branch first (the project's layers).
+    pub review_before_push: bool,
     /// Since when `.ideae/out/` was last looked at for what the agent made
     /// (seconds since the epoch): files newer than this are its results.
     results_since: u64,
@@ -1147,6 +1154,8 @@ impl TaskView {
             results_since: ideae_core::cut::now(),
             put: Default::default(),
             repeat: None,
+            steps: Default::default(),
+            review_before_push: false,
             kept_gone: HashSet::new(),
             kept_wanted: None,
             _kept_check: Task::ready(()),
