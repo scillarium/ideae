@@ -235,7 +235,16 @@ impl Call {
             return format!("Bash({}:*)", self.head);
         }
         if matches!(self.tool.as_str(), "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "Glob" | "Grep") && self.target.starts_with('/') {
-            let folders: Vec<&str> = Path::new(&self.target).parent().into_iter().flat_map(|p| p.iter()).filter_map(|c| c.to_str()).filter(|c| *c != "/").take(OUTSIDE_DEPTH).collect();
+            let folders: Vec<&str> = Path::new(&self.target)
+                .parent()
+                .into_iter()
+                .flat_map(|p| p.components())
+                .filter_map(|c| match c {
+                    std::path::Component::Normal(part) => part.to_str(),
+                    _ => None,
+                })
+                .take(OUTSIDE_DEPTH)
+                .collect();
             if !folders.is_empty() {
                 let tool = if self.tool == "MultiEdit" { "Edit" } else { self.tool.as_str() };
                 return format!("{tool}(//{}/**)", folders.join("/"));
