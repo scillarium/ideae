@@ -683,6 +683,10 @@ impl Workspace {
         if matches!(event.event.as_str(), "UserPromptSubmit" | "Stop") && event.replayed.is_none() {
             self.touch_question(&event.task.clone(), n);
         }
+        // What you asked it: counted with the task's, as one task.
+        if let (true, None, Some(prompt)) = (event.event == "UserPromptSubmit", event.replayed, event.said.as_deref()) {
+            self.prompt_sent(&event.task.clone(), who, prompt, false, cx);
+        }
         let entry = &mut self.projects[pi].tasks[ti];
         // What it writes, for its row in Changes and for taking along.
         if let (Some(file), Some(view)) = (event.file.as_deref().filter(|_| event.event == "PreToolUse"), entry.view.clone()) {

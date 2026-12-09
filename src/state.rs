@@ -124,6 +124,9 @@ pub struct Settings {
     /// the Global layer of the list a space and a project add to.
     #[serde(default)]
     pub integrations: Vec<crate::layers::Entry>,
+    /// Snippets of prompts for every project: the Global layer of `[prompts]`.
+    #[serde(default)]
+    pub prompts: Vec<crate::layers::Snippet>,
     /// Tickets off: no marks, questions, variables or tools of tickets,
     /// and the integrations of a team's file stay silent.
     #[serde(default = "yes")]
@@ -425,6 +428,7 @@ impl Default for Settings {
         Self {
             agent: "claude".into(),
             integrations: Vec::new(),
+            prompts: Vec::new(),
             tickets: true,
             branch_template: String::new(),
             pr_title: String::new(),

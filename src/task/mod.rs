@@ -125,7 +125,7 @@ pub use insights::InsightsView;
 pub mod steps;
 pub mod reviewer;
 mod chat_bar;
-pub use repeats::{MINE_SAID, Offer, RuleOf, RuleTarget, rule_dialog, rule_file, write_rule_file};
+pub use repeats::{MINE_SAID, Offer, RuleOf, RuleTarget, read_skills, rule_dialog, rule_file, write_rule_file};
 pub use kept::{FrontRow, KeptState};
 mod change_popup;
 mod file_tree;
@@ -524,9 +524,15 @@ pub enum TaskEvent {
     RestartServer(Arc<crate::lsp::LspClient>),
     /// A tab was shown in the sidebar, or no longer: the state is saved.
     Kept,
-    /// You sent its main agent's chat this prompt (a terminal agent's come
-    /// by its hooks).
-    Typed(String),
+    /// You sent an agent's chat this prompt (a terminal agent's come by
+    /// its hooks).
+    Typed(Who, String),
+    /// What you are writing in an agent's chat, as typing paused: offered
+    /// before it is sent if you wrote it in other tasks.
+    Drafted(Who, String),
+    /// A prompt said again, kept as a snippet in Settings, a space's or
+    /// the project's own (a team's is written in the worktree here).
+    KeepSnippet { layer: crate::layers::Layer, snippet: crate::layers::Snippet },
     /// A chat taken into a project (workspace/chats.rs).
     ToProject,
     /// Push asked for a review of the branch first (reviewer.rs).

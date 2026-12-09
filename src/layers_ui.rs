@@ -182,6 +182,7 @@ pub fn page(draft: &Rc<RefCell<state::Settings>>, layers: &LayersDraft, scope: S
         .description(about)
         .group(SettingGroup::new().title("Settings").items(items))
         .group(integrations_group(draft, layers, scope))
+        .group(snippets_group(draft, layers, scope))
 }
 
 /// One setting of a layer: its control shows what applies, its own value
@@ -749,4 +750,181 @@ impl Layers {
         // What the layers under it give, with nothing of this one turned off.
         copy.under(settings, scope).integrations.into_iter().find(|(e, _)| e.id == id)
     }
+}
+
+// ---------------------------------------------------------------- snippets
+
+use crate::layers::Snippet;
+
+/// A layer's snippets of prompts: its own, with Edit and Remove, and those
+/// under it, with where each comes from, to change or turn off here.
+pub fn snippets_group(draft: &Rc<RefCell<state::Settings>>, layers: &LayersDraft, scope: Scope) -> SettingGroup {
+    let (draft, layers) = (draft.clone(), layers.clone());
+    let list = SettingItem::render(move |_, _, cx| {
+        let muted = cx.theme().muted_foreground;
+        let own: Vec<Snippet> = match scope {
+            Scope::Global => draft.borrow().prompts.clone(),
+            _ => layers.borrow().own(scope).map(|o| o.prompts.clone()).unwrap_or_default(),
+        };
+        let under: Vec<(Snippet, Layer)> = match scope {
+            Scope::Global => Vec::new(),
+            _ => layers.borrow().under(&draft.borrow(), scope).prompts,
+        };
+        let mut rows = v_flex().gap_1();
+        let mut shown = 0usize;
+        for (snippet, from) in &under {
+            let here = own.iter().find(|s| s.id == snippet.id);
+            let off = here.is_some_and(|s| s.text.trim().is_empty());
+            let now = here.filter(|_| !off).unwrap_or(snippet).clone();
+            let id = snippet.id.clone();
+            let toggle = {
+                let layers = layers.clone();
+                Button::new(SharedString::from(format!("snippet-off-{shown}"))).xsmall().ghost().label(if off { "Turn on here" } else { "Turn off here" }).on_click(move |_, window, _| {
+                    if let Some(o) = layers.borrow_mut().own_mut(scope) {
+                        match o.prompts.iter().position(|s| s.id == id) {
+                            Some(at) if o.prompts[at].text.trim().is_empty() => {
+                                o.prompts.remove(at);
+                            }
+                            Some(at) => o.prompts[at].text.clear(),
+                            None => o.prompts.push(Snippet { id: id.clone(), text: String::new() }),
+                        }
+                    }
+                    window.refresh();
+                })
+            };
+            let edit = {
+                let (layers, draft, now) = (layers.clone(), draft.clone(), now.clone());
+                Button::new(SharedString::from(format!("snippet-edit-{shown}"))).xsmall().ghost().label("Change here…").on_click(move |_, window, cx| {
+                    snippet_dialog(Some(now.clone()), true, draft.clone(), layers.clone(), scope, window, cx)
+                })
+            };
+            let source = layers.borrow().source(scope, *from);
+            let said = format!("from {source}{}", if here.is_some() && !off { ", changed here" } else { "" });
+            rows = rows.child(snippet_row(shown, &now, said, off, muted, [edit, toggle]));
+            shown += 1;
+        }
+        for (ix, snippet) in own.iter().enumerate().filter(|(_, s)| !s.text.trim().is_empty() && !under.iter().any(|(u, _)| u.id == s.id)) {
+            let edit = {
+                let (layers, draft, snippet) = (layers.clone(), draft.clone(), snippet.clone());
+                Button::new(SharedString::from(format!("snippet-edit-{shown}"))).xsmall().ghost().label("Edit…").on_click(move |_, window, cx| {
+                    snippet_dialog(Some(snippet.clone()), false, draft.clone(), layers.clone(), scope, window, cx)
+                })
+            };
+            let remove = {
+                let (layers, draft) = (layers.clone(), draft.clone());
+                Button::new(SharedString::from(format!("snippet-remove-{shown}"))).xsmall().ghost().label("Remove").on_click(move |_, window, _| {
+                    match scope {
+                        Scope::Global => {
+                            draft.borrow_mut().prompts.remove(ix);
+                        }
+                        _ => {
+                            if let Some(o) = layers.borrow_mut().own_mut(scope) {
+                                o.prompts.remove(ix);
+                            }
+                        }
+                    }
+                    window.refresh();
+                })
+            };
+            rows = rows.child(snippet_row(shown, snippet, "set here".into(), false, muted, [edit, remove]));
+            shown += 1;
+        }
+        if shown == 0 {
+            rows = rows.child(div().text_xs().text_color(muted).child("None yet. A prompt you repeat is offered as one over the agent's tab; a team's .ideae.toml has them under [prompts]."));
+        }
+        let (draft, layers) = (draft.clone(), layers.clone());
+        rows.child(h_flex().pt_1().child(Button::new("snippet-add").small().outline().label("Add snippet…").on_click(move |_, window, cx| {
+            snippet_dialog(None, false, draft.clone(), layers.clone(), scope, window, cx)
+        })))
+    });
+    SettingGroup::new()
+        .title("Snippets")
+        .description("Prompts kept to insert again, for any agent: Insert snippet… in the palette puts one into the task's agent's input, asking its $1…$n; the new-task dialog has them beside its prompt. Settings', a space's, a team's (.ideae.toml [prompts]) and a project's own, put together by name.")
+        .item(list)
+}
+
+fn snippet_row(ix: usize, snippet: &Snippet, from: String, off: bool, muted: Hsla, buttons: [Button; 2]) -> impl IntoElement {
+    let first = snippet.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().to_string();
+    h_flex()
+        .id(SharedString::from(format!("snippet-row-{ix}")))
+        .test_support()
+        .gap_2()
+        .py_1()
+        .items_center()
+        .when(off, |row| row.opacity(0.5))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().text_sm().child(if off { format!("{} (off here)", snippet.id) } else { snippet.id.clone() }))
+                .child(div().text_xs().text_color(muted).truncate().child(first)),
+        )
+        .child(div().flex_none().text_xs().text_color(muted).child(from))
+        .children(buttons)
+}
+
+/// Adds a snippet to a layer, or changes one (`over`: one of a layer under
+/// it, changed in this one by its name). Settings' until Save.
+fn snippet_dialog(editing: Option<Snippet>, over: bool, draft: Rc<RefCell<state::Settings>>, layers: LayersDraft, scope: Scope, window: &mut Window, cx: &mut App) {
+    use gpui_kit::component::input::{Textarea, TextareaState};
+    let start = editing.clone().unwrap_or_default();
+    let name = cx.new(|cx| InputState::new(window, cx).placeholder("its name in the list: review-checklist"));
+    name.update(cx, |i, cx| i.set_value(start.id.clone(), window, cx));
+    let text = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 12).placeholder("The prompt; $1…$n where what changes goes"));
+    text.update(cx, |i, cx| i.set_value(start.text.clone(), window, cx));
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let (name, text, draft, layers, editing) = (name.clone(), text.clone(), draft.clone(), layers.clone(), editing.clone());
+        let muted = cx.theme().muted_foreground;
+        let editing_now = editing.is_some();
+        let save = {
+            let (name, text) = (name.clone(), text.clone());
+            move |window: &mut Window, cx: &mut App| {
+                let id = name.read(cx).value().trim().to_string();
+                let body = text.read(cx).value().trim().to_string();
+                if id.is_empty() || body.is_empty() {
+                    return;
+                }
+                let put = |list: &mut Vec<Snippet>| {
+                    if let Some(old) = editing.as_ref().filter(|e| !over && e.id != id) {
+                        list.retain(|s| s.id != old.id);
+                    }
+                    crate::layers::put_snippet(list, Snippet { id: id.clone(), text: body.clone() });
+                };
+                match scope {
+                    Scope::Global => put(&mut draft.borrow_mut().prompts),
+                    _ => {
+                        if let Some(o) = layers.borrow_mut().own_mut(scope) {
+                            put(&mut o.prompts);
+                        }
+                    }
+                }
+                window.close_dialog(cx);
+                window.refresh();
+            }
+        };
+        let save = Rc::new(save);
+        let save_btn = save.clone();
+        dialog
+            .title(if editing_now { "Snippet" } else { "Add a snippet" })
+            .w(px(600.))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(h_flex().gap_3().child(div().w(px(60.)).flex_none().text_sm().child("Name")).child(div().id("snippet-id").test_support().flex_1().child(Input::new(&name))))
+                    .child(Textarea::new(&text))
+                    .child(div().text_xs().text_color(muted).child(if over {
+                        "Changed in this layer by its name: what is under it stays as it is."
+                    } else {
+                        "$1, $2… are asked when it is inserted from the palette; left empty, they stay in the text to fill."
+                    })),
+            )
+            .footer(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(div().flex_1())
+                    .child(Button::new("snippet-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("snippet-save").primary().label(if editing_now { "Keep" } else { "Add" }).on_click(move |_, window, cx| save_btn(window, cx))),
+            )
+    });
 }
