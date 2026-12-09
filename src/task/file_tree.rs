@@ -22,6 +22,17 @@ pub(super) enum Mark {
 
 impl Mark {
     pub(super) fn color(self, cx: &App) -> Hsla {
+        // Red and green apart: the signals of the same meaning, which those eyes tell apart (theme.rs).
+        if crate::theme::color_blind() {
+            let s = crate::theme::signals(cx);
+            return match self {
+                Mark::Modified => s.working,
+                Mark::Added => s.good,
+                Mark::Untracked => s.pending,
+                Mark::Conflict => s.bad,
+                Mark::Ignored | Mark::Deleted => s.idle,
+            };
+        }
         let theme = cx.theme();
         let dark = theme.mode.is_dark();
         // On a light background the themes' blue and green are pale for text.

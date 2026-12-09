@@ -197,15 +197,18 @@ fn high_contrast(cx: &App) -> bool {
     family(cx) == "High Contrast"
 }
 
-static COLOR_BLIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    /// Of the UI thread, the one that draws: tests drawing alongside each have their own.
+    static COLOR_BLIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Settings' Red and green apart, taken at the next theme's applying (`apply`, `apply_everywhere`).
 pub fn set_color_blind(on: bool) {
-    COLOR_BLIND.store(on, std::sync::atomic::Ordering::Relaxed);
+    COLOR_BLIND.with(|flag| flag.set(on));
 }
 
 pub fn color_blind() -> bool {
-    COLOR_BLIND.load(std::sync::atomic::Ordering::Relaxed)
+    COLOR_BLIND.with(|flag| flag.get())
 }
 
 /// A color apart for eyes that confuse red and green (protan, deutan): green turned blue, red turned orange, the
@@ -839,21 +842,23 @@ const SIGNAL_CONTRAST: f32 = 4.5;
 const HIGH_CONTRAST: f32 = 7.;
 
 thread_local! {
-    static SIGNALS: std::cell::Cell<Option<([Hsla; 8], Signals)>> = const { std::cell::Cell::new(None) };
+    static SIGNALS: std::cell::Cell<Option<(([Hsla; 8], bool, f32), Signals)>> = const { std::cell::Cell::new(None) };
 }
 
 /// The theme's signals, made again only when one of the colors they come from changes.
 pub fn signals(cx: &App) -> Signals {
     let theme = Theme::global(cx);
     let least = if high_contrast(cx) { HIGH_CONTRAST } else { SIGNAL_CONTRAST };
-    let from = [theme.background, theme.warning, theme.danger, theme.success, theme.blue, theme.magenta, theme.muted_foreground, theme.primary];
+    let blind = color_blind();
+    let colors = [theme.background, theme.warning, theme.danger, theme.success, theme.blue, theme.magenta, theme.muted_foreground, theme.primary];
+    let from = (colors, blind, least);
     SIGNALS.with(|cache| {
         if let Some((_, signals)) = cache.get().filter(|(was, _)| *was == from) {
             return signals;
         }
-        let [bg, warning, danger, success, blue, magenta, muted, primary] = from;
+        let [bg, warning, danger, success, blue, magenta, muted, primary] = colors;
         let legible = |color: Hsla| legible(color, bg, least);
-        let signals = Signals {
+        let signals = if blind { apart_signals(bg, blue, muted, magenta, primary, least) } else { Signals {
             asks: legible(warning.mix_oklab(danger, 0.6)),
             working: legible(blue),
             good: legible(success),
@@ -862,7 +867,7 @@ pub fn signals(cx: &App) -> Signals {
             merged: legible(magenta),
             idle: muted,
             accent: legible(primary),
-        };
+        } };
         cache.set(Some((from, signals)));
         signals
     })
@@ -876,6 +881,37 @@ pub fn readable(color: Hsla, cx: &App) -> Hsla {
 
 /// `color` as it is if it reads on `bg` with at least `least` contrast, else its hue made darker (on a light
 /// background) or lighter (on a dark one) until it does, or as far as that goes.
+/// How much stronger the strong step of `apart_signals` is than the least.
+const APART_STEP: f32 = 2.4;
+
+/// Signals for eyes that confuse red and green (Settings: Red and green apart). To them two hues are left, blue and
+/// yellow, and how light a color is; so these are on those two and two steps of contrast. Went well: blue, at the
+/// least contrast; went wrong: vermilion, at the least too; waits (a pending check, a caution) and asks: amber, far
+/// stronger, so lighter than vermilion on a dark ground and darker on a light one; at work: sky blue, as strong,
+/// apart from went well by the same step. The steps' spacing is the tests' (`red_and_green_apart`): set nearer, a
+/// pair in some theme comes out too alike as those eyes see it.
+fn apart_signals(bg: Hsla, blue: Hsla, muted: Hsla, magenta: Hsla, primary: Hsla, least: f32) -> Signals {
+    let (low, high) = (least, least * APART_STEP);
+    let saturated = |s: f32| s.max(0.6);
+    let good = at_contrast(Hsla { h: 212. / 360., s: saturated(blue.s), ..blue }, bg, low);
+    let bad = at_contrast(Hsla { h: 18. / 360., s: 0.9, ..blue }, bg, low);
+    let amber = at_contrast(Hsla { h: 42. / 360., s: 0.9, ..blue }, bg, high);
+    let working = at_contrast(Hsla { h: 200. / 360., s: 0.8, ..blue }, bg, high);
+    Signals { asks: amber, working, good, bad, pending: amber, merged: legible(magenta, bg, least), idle: muted, accent: legible(primary, bg, least) }
+}
+
+/// `color`'s hue at `target` contrast with `bg`, on the side away from it (darker on a light one), as near as it
+/// goes.
+fn at_contrast(color: Hsla, bg: Hsla, target: f32) -> Hsla {
+    let toward = if bg.l > 0.5 { 0. } else { 1. };
+    let (mut near, mut far) = (bg.l, toward);
+    for _ in 0..20 {
+        let mid = (near + far) / 2.;
+        if contrast(Hsla { l: mid, a: 1., ..color }, bg) >= target { far = mid } else { near = mid }
+    }
+    Hsla { l: far, a: 1., ..color }
+}
+
 pub fn legible(color: Hsla, bg: Hsla, least: f32) -> Hsla {
     let color = Hsla { a: 1., ..bg.blend(color) };
     if contrast(color, bg) >= least {
@@ -904,4 +940,72 @@ pub fn contrast(a: Hsla, b: Hsla) -> f32 {
 fn air_step(cx: &App, of_text: f32) -> Hsla {
     let theme = Theme::global(cx);
     theme.background.blend(theme.foreground.opacity(of_text))
+}
+
+#[cfg(test)]
+mod apart_tests {
+    use super::{Appearance, FAMILIES, apply_everywhere, choose, init, set_color_blind, signals};
+    use gpui_kit::{Hsla, TestAppContext, component::Theme};
+
+    /// A color as eyes without red (protan) or green (deutan) cones see it: Machado, Oliveira and Fernandes (2009)
+    /// at full severity, in OKLab.
+    fn seen(color: Hsla, cones: [[f32; 3]; 3]) -> [f32; 3] {
+        let c = color.to_rgb();
+        let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        let rgb = [linear(c.r), linear(c.g), linear(c.b)];
+        let [r, g, b] = cones.map(|row| (row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2]).clamp(0., 1.));
+        let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_99 * b).cbrt();
+        let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+        let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+        [0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s, 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s, 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s]
+    }
+
+    const DEUTAN: [[f32; 3]; 3] = [[0.367_322, 0.860_646, -0.227_968], [0.280_085, 0.672_501, 0.047_413], [-0.011_820, 0.042_940, 0.968_881]];
+    const PROTAN: [[f32; 3]; 3] = [[0.152_286, 1.052_583, -0.204_868], [0.114_503, 0.786_281, 0.099_216], [-0.003_882, -0.048_116, 1.051_998]];
+
+    /// How far apart two colors look to the eyes that tell them apart worse of the two.
+    fn apart(a: Hsla, b: Hsla) -> f32 {
+        [DEUTAN, PROTAN]
+            .map(|cones| {
+                let (a, b) = (seen(a, cones), seen(b, cones));
+                ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+            })
+            .into_iter()
+            .fold(f32::MAX, f32::min)
+    }
+
+    /// With Red and green apart, the signals that are drawn side by side (an agent's states; a check's or a
+    /// request's outcomes; what needs the user and what failed) differ as protan and deutan eyes see them, in every
+    /// theme; without it, the theme's own colors confuse them (0.002–0.01 apart where they are nearest).
+    #[gpui_kit::test]
+    fn red_and_green_apart(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            set_color_blind(true);
+            for family in &FAMILIES {
+                choose(family.name, family.name, cx);
+                for appearance in [Appearance::Light, Appearance::Dark] {
+                    apply_everywhere(appearance, cx);
+                    let (s, name) = (signals(cx), Theme::global(cx).theme_name().to_string());
+                    for (what, a, b, least) in [
+                        ("idle and working", s.idle, s.working, 0.06),
+                        ("idle and asks", s.idle, s.asks, 0.06),
+                        ("idle and done", s.idle, s.good, 0.06),
+                        ("working and asks", s.working, s.asks, 0.06),
+                        ("working and done", s.working, s.good, 0.06),
+                        ("asks and done", s.asks, s.good, 0.06),
+                        ("passed and failed", s.good, s.bad, 0.1),
+                        ("passed and pending", s.good, s.pending, 0.1),
+                        ("failed and pending", s.bad, s.pending, 0.1),
+                        ("asks and failed", s.asks, s.bad, 0.1),
+                    ] {
+                        let seen = apart(a, b);
+                        assert!(seen >= least, "{name}: {what} look alike to protan or deutan eyes ({seen:.3})");
+                    }
+                }
+            }
+            set_color_blind(false);
+        });
+    }
 }

@@ -917,8 +917,11 @@ whose it is.
   text, a button's words, the colors of a status) and a field's edge and the focus
   ring show; a color that already did is left as the theme's author made it.
 - Red and green apart (Settings → General → Look), for eyes that confuse them: the
-  theme's greens drawn blue and its reds orange, in the window, diffs and terminals,
-  and git's letter of a file (M, A, U, C, I, D) beside its name wherever it is colored.
+  theme's greens drawn blue and its reds orange, in the window, diffs and terminals;
+  statuses that stand side by side (an agent's, a check's, a request's, a file's) in
+  blue, sky blue, amber and vermilion of two lightnesses, which a test holds apart as
+  protan and deutan eyes see them in every theme; and git's letter of a file (M, A,
+  U, C, I, D) beside its name wherever it is colored.
 - Style (Settings → General → Look): Classic, dense, or Air, with more room;
   its colors are the theme's, a step lighter or darker for heads and groups.
   In both a diff marks its changed lines with a bar by their numbers, as the

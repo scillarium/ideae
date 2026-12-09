@@ -444,7 +444,7 @@ fn pages(
                     draft,
                     "color_blind",
                     "Red and green apart",
-                    "For eyes that confuse red and green: the theme's greens drawn blue and its reds orange, in the window, the diffs and the terminal; and the letter of what git says of a file beside its name (M, A, U, C, I, D). High Contrast is a theme of its own, above.",
+                    "For eyes that confuse red and green: the theme's greens drawn blue and its reds orange, in the window, the diffs and the terminal; what a status tells (an agent's, a check's, a file's) in colors such eyes tell apart, blue and amber, light and dark; and the letter of what git says of a file beside its name (M, A, U, C, I, D). High Contrast is a theme of its own, above.",
                     |s| s.color_blind,
                     |s, v| s.color_blind = v,
                 ))
