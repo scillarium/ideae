@@ -22,12 +22,12 @@ fn gh_run(root: &Path, args: &[&str]) -> Result<Vec<u8>, IntError> {
 }
 
 /// `gh api` of `endpoint` with a JSON body on its standard input.
-fn gh_api_json(root: &Path, method: &str, endpoint: &str, body: &Value) -> Result<Value, IntError> {
+fn gh_api_json(root: &Path, host: &str, method: &str, endpoint: &str, body: &Value) -> Result<Value, IntError> {
     use std::io::Write as _;
     let mut child = gh_for(root)
         .ok_or_else(|| IntError::NoRepository("gh: no GitHub repository known for its origin".into()))?
         .env("GH_PROMPT_DISABLED", "1")
-        .args(["api", "--method", method, endpoint, "--input", "-"])
+        .args(["api", "--hostname", host, "--method", method, endpoint, "--input", "-"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -77,14 +77,16 @@ fn json(bytes: &[u8]) -> Result<Value, IntError> {
 
 impl CodeHost for GitHub {
     fn review_refs(&self, root: &Path, pr: &Pr) -> Result<super::ReviewRefs, IntError> {
-        let v = json(&gh_run(root, &["pr", "view", &pr.number.to_string(), "--json", "headRefOid,baseRefOid"])?)?;
+        let v = json(&gh_run(root, &review_refs_args(pr)?.iter().map(String::as_str).collect::<Vec<_>>())?)?;
         let field = |name: &str| v[name].as_str().map(str::to_string).filter(|s| !s.is_empty()).ok_or_else(|| IntError::Parse(format!("a pull request without its {name}")));
         let (head, start) = (field("headRefOid")?, field("baseRefOid")?);
         Ok(super::ReviewRefs { base: String::new(), start, head })
     }
 
-    fn post_review(&self, root: &Path, pr: &Pr, refs: &super::ReviewRefs, event: super::ReviewEvent, body: &str, comments: &[super::ReviewComment]) -> Result<String, IntError> {
-        let posted = gh_api_json(root, "POST", &format!("repos/{{owner}}/{{repo}}/pulls/{}/reviews", pr.number), &review_body(refs, event, body, comments))?;
+    /// Posted as one review: all of it, or none.
+    fn post_review(&self, root: &Path, pr: &Pr, refs: &super::ReviewRefs, event: super::ReviewEvent, body: &str, comments: &[super::ReviewComment]) -> Result<String, super::ReviewFailed> {
+        let (host, endpoint) = reviews_endpoint(pr)?;
+        let posted = gh_api_json(root, &host, "POST", &endpoint, &review_body(refs, event, body, comments))?;
         Ok(posted["html_url"].as_str().unwrap_or(&pr.url).to_string())
     }
 
@@ -108,7 +110,7 @@ impl CodeHost for GitHub {
     }
 
     fn feedback(&self, root: &Path, pr: &Pr) -> Result<Feedback, IntError> {
-        let (owner, name) = owner_repo(&pr.url).ok_or_else(|| IntError::Parse(format!("not a GitHub pull request: {}", pr.url)))?;
+        let (owner, name) = owner_repo(&pr.url).ok_or_else(|| not_a_pr(pr))?;
         let out = gh_run(
             root,
             &["api", "graphql", "-f", &format!("query={FEEDBACK_QUERY}"), "-F", &format!("owner={owner}"), "-F", &format!("name={name}"), "-F", &format!("n={}", pr.number)],
@@ -343,9 +345,33 @@ fn review_of(v: &Value) -> Review {
 
 /// "owner", "repo" from a PR's URL.
 fn owner_repo(url: &str) -> Option<(String, String)> {
-    let rest = url.split("github.com/").nth(1)?;
+    pr_repo(url).map(|(_, owner, repo)| (owner, repo))
+}
+
+/// Host, owner and repository of a PR's URL (`https://host/owner/repo/pull/N`):
+/// where it is, whatever the checkout's remotes or GH_REPO say (a fork's
+/// request lives in its upstream).
+fn pr_repo(url: &str) -> Option<(String, String, String)> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let mut parts = rest.split('/');
-    Some((parts.next()?.to_string(), parts.next()?.to_string()))
+    let (host, owner, repo) = (parts.next()?, parts.next()?, parts.next()?);
+    (!host.is_empty() && !owner.is_empty() && !repo.is_empty() && parts.next() == Some("pull")).then(|| (host.to_string(), owner.to_string(), repo.to_string()))
+}
+
+fn not_a_pr(pr: &Pr) -> IntError {
+    IntError::Parse(format!("not a GitHub pull request: {}", pr.url))
+}
+
+/// `gh pr view` of the request where its URL says it is.
+fn review_refs_args(pr: &Pr) -> Result<Vec<String>, IntError> {
+    let (host, owner, repo) = pr_repo(&pr.url).ok_or_else(|| not_a_pr(pr))?;
+    Ok(["pr", "view", &pr.number.to_string(), "--repo", &format!("{host}/{owner}/{repo}"), "--json", "headRefOid,baseRefOid"].map(str::to_string).to_vec())
+}
+
+/// The host and the API endpoint of the request's reviews, by its URL.
+fn reviews_endpoint(pr: &Pr) -> Result<(String, String), IntError> {
+    let (host, owner, repo) = pr_repo(&pr.url).ok_or_else(|| not_a_pr(pr))?;
+    Ok((host, format!("repos/{owner}/{repo}/pulls/{}/reviews", pr.number)))
 }
 
 const FEEDBACK_QUERY: &str = "query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){headRefOid \
@@ -466,6 +492,22 @@ fn log_tail(log: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A fork's request lives in its upstream: its review is read and posted
+    /// on the repository its URL names, not the checkout's own.
+    #[test]
+    fn a_review_goes_to_the_repository_of_the_request_s_url() {
+        let pr = |url: &str| super::Pr { number: 12, url: url.into(), state: super::PrState::Open, checks: super::Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), conflicts: false, target: String::new() };
+        let upstream = pr("https://github.com/upstream/proj/pull/12");
+        assert_eq!(super::reviews_endpoint(&upstream).unwrap(), ("github.com".to_string(), "repos/upstream/proj/pulls/12/reviews".to_string()));
+        let args = super::review_refs_args(&upstream).unwrap();
+        assert_eq!(args, ["pr", "view", "12", "--repo", "github.com/upstream/proj", "--json", "headRefOid,baseRefOid"]);
+        let enterprise = pr("https://ghe.example.com/team/svc/pull/12");
+        assert_eq!(super::reviews_endpoint(&enterprise).unwrap(), ("ghe.example.com".to_string(), "repos/team/svc/pulls/12/reviews".to_string()));
+        assert_eq!(super::owner_repo(&enterprise.url), Some(("team".to_string(), "svc".to_string())));
+        assert!(super::reviews_endpoint(&pr("https://github.com/upstream")).is_err());
+        assert!(super::review_refs_args(&pr("not a url")).is_err());
+    }
+
     /// Open requests as `gh` lists them, yours and those asking your review marked.
     #[test]
     fn open_requests_are_marked_yours_or_asking_you() {

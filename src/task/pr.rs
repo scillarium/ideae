@@ -711,15 +711,22 @@ impl TaskView {
                 this.action = Some(match &done {
                     Ok((_, 0)) if posted.is_empty() => (true, format!("Review posted: {}", event.label())),
                     Ok((_, on_lines)) => (true, format!("Review posted: {}, {on_lines} of {} comments on their lines", event.label(), posted.len())),
-                    Err(e) => (false, format!("The review was not posted: {e}")),
+                    Err(e) if e.posted.is_empty() => (false, format!("The review was not posted: {}", e.why)),
+                    Err(e) => (false, format!("The review was posted in part: {} of its comments went on and left Changes, the rest stay to post again: {}", e.posted.len(), e.why)),
                 });
-                if done.is_ok() {
-                    // Those posted, not any written since the dialog opened.
+                // Those posted, not any written since the dialog opened; failed part way, those that went on all the same.
+                let gone: Vec<&crate::state::ReviewNote> = match &done {
+                    Ok(_) => posted.iter().collect(),
+                    Err(e) => e.posted.iter().filter_map(|&ix| posted.get(ix)).collect(),
+                };
+                if !gone.is_empty() {
                     this.changes.update(cx, |c, cx| {
                         // By what they say, not where: a turn ending meanwhile may have moved one (recheck_review).
-                        c.review.retain(|n| !posted.iter().any(|p| p.path == n.path && p.modified_side == n.modified_side && p.code == n.code && p.text == n.text));
+                        c.review.retain(|n| !gone.iter().any(|p| p.path == n.path && p.modified_side == n.modified_side && p.code == n.code && p.text == n.text));
                         cx.notify();
                     });
+                }
+                if done.is_ok() || !gone.is_empty() {
                     this.pr_threads.read_at = None;
                     this.sync_pr_threads(cx);
                 }
