@@ -119,6 +119,8 @@ mod replace;
 mod annotate;
 mod bookmarks;
 mod kept;
+mod repeats;
+pub use repeats::Offer;
 pub use kept::{FrontRow, KeptState};
 mod change_popup;
 mod file_tree;
@@ -513,6 +515,9 @@ pub enum TaskEvent {
     RestartServer(Arc<crate::lsp::LspClient>),
     /// A tab was shown in the sidebar, or no longer: the state is saved.
     Kept,
+    /// You sent its main agent's chat this prompt (a terminal agent's come
+    /// by its hooks).
+    Typed(String),
 }
 
 impl EventEmitter<TaskEvent> for TaskView {}
@@ -586,6 +591,11 @@ pub struct TaskView {
     bookmarks: BTreeMap<String, Vec<u32>>,
     /// Tabs shown in the sidebar under the task (kept.rs), which of their files are gone, and one to show once the tabs of before are open.
     kept: Vec<crate::state::Kept>,
+    /// Texts ideae put in the agent's input itself, the last few
+    /// (repeats.rs): what of a prompt sent is not yours.
+    put: std::collections::VecDeque<String>,
+    /// A prompt you wrote in other tasks before, offered to keep as a rule.
+    repeat: Option<repeats::Offer>,
     /// Since when `.ideae/out/` was last looked at for what the agent made
     /// (seconds since the epoch): files newer than this are its results.
     results_since: u64,
@@ -1128,6 +1138,8 @@ impl TaskView {
             bookmarks: BTreeMap::new(),
             kept: Vec::new(),
             results_since: ideae_core::cut::now(),
+            put: Default::default(),
+            repeat: None,
             kept_gone: HashSet::new(),
             kept_wanted: None,
             _kept_check: Task::ready(()),

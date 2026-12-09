@@ -204,6 +204,7 @@ impl TaskEntry {
 
 pub mod agents_ui;
 pub mod archive_ui;
+mod repeats_ui;
 mod elsewhere;
 mod hosts_ui;
 pub(crate) use hosts_ui::HostState;
@@ -3077,6 +3078,10 @@ impl Workspace {
             && made != event.task
         {
             self.projects[pi].made_by_agents.insert(made, event.task.clone());
+        }
+        // What you sent: said again across the project's tasks, offered to keep.
+        if let (true, None, Some(prompt)) = (event.event == "UserPromptSubmit", event.replayed, event.said.as_deref()) {
+            self.prompt_sent(&event.task.clone(), prompt, cx);
         }
         let Some(status) = event.status() else { return };
         let Some((pi, ti)) = self.find(&event.task) else { return };

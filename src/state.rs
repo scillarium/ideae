@@ -202,6 +202,9 @@ pub struct Settings {
     /// A notification has the agent's words (its answer, its question);
     /// off, only "Finished" or "Needs your answer".
     pub notify_said: bool,
+    /// A prompt you sent that you wrote in three other tasks of the
+    /// project, on two days: offered to keep as a rule.
+    pub offer_rules: bool,
     /// The window's corner its notices show in: top-left, top-right,
     /// bottom-left, bottom-right.
     pub notices_at: String,
@@ -449,6 +452,7 @@ impl Default for Settings {
             agent_unanswered_minutes: 0,
             notifications: true,
             notify_said: true,
+            offer_rules: true,
             copy_env: true,
             pr_status: true,
             fetch_minutes: 5,

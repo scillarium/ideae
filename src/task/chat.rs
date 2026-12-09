@@ -159,6 +159,8 @@ pub enum ChatEvent {
     /// It ran something that named no file: the file of the task changed
     /// since then is the one to show.
     FollowChanged { since: std::time::SystemTime },
+    /// You sent it this prompt from its input.
+    Typed(String),
 }
 
 impl EventEmitter<ChatEvent> for ChatView {}
@@ -198,6 +200,7 @@ impl ChatView {
                     input.update(cx, |i, cx| i.set_value("", window, cx));
                     let files = this.mentioned(&text, cx);
                     let images = std::mem::take(&mut this.images).into_iter().map(|(i, _)| i).collect();
+                    cx.emit(ChatEvent::Typed(text.clone()));
                     this.send(ToHost::Prompt { text, files, images });
                     cx.notify();
                 }

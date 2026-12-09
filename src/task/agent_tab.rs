@@ -1164,6 +1164,9 @@ impl TaskView {
 
     pub fn paste_to(&mut self, who: Who, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.agent_ix(who) else { return };
+        if who == Who::Main {
+            self.note_put(&text);
+        }
         match &self.tabs[ix].kind {
             TabKind::Chat(chat) => chat.clone().update(cx, |c, cx| c.put(text, false, window, cx)),
             TabKind::Terminal(view) => {
@@ -1180,6 +1183,9 @@ impl TaskView {
     /// paste, which the agent would otherwise take for a line of it.
     pub fn submit_to(&mut self, who: Who, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(chat) = self.agent_chat(who) {
+            if who == Who::Main {
+                self.note_put(&text);
+            }
             chat.update(cx, |c, cx| c.put(text, true, window, cx));
             return;
         }
@@ -1256,6 +1262,8 @@ impl TaskView {
             ChatEvent::Follow { path, line } => this.follow_file(chat.clone(), path.clone(), *line, window, cx),
             ChatEvent::FollowChanged { since } => this.follow_changed(chat.clone(), *since, window, cx),
             ChatEvent::Changed => this.chat_changed(who, chat, cx),
+            ChatEvent::Typed(text) if who == Who::Main => cx.emit(TaskEvent::Typed(text.clone())),
+            ChatEvent::Typed(_) => {}
             ChatEvent::Chose { id, value } => crate::state::update_profile(&profile, |p| p.choices.insert(id.clone(), value.clone()).as_ref() != Some(value)),
             ChatEvent::Offered => {
                 let offered = chat.read(cx).thread.options.clone();

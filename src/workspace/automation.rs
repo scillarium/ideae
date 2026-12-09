@@ -355,6 +355,10 @@ impl Workspace {
             self.save_later(cx);
             return cx.notify();
         }
+        if let TaskEvent::Typed(text) = event {
+            let root = view.read(cx).root.clone();
+            return self.prompt_sent(&root, text, cx);
+        }
         if let TaskEvent::Rename = event {
             let root = view.read(cx).root.clone();
             return self.rename_task_dialog(&root, window, cx);
