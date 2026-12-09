@@ -360,3 +360,27 @@ quiet seconds after that is done, a bell or a desktop notification it asks
 for (OSC 9 / 777) is done, or a question when its words say so. The row's
 tooltip says when a status is guessed. Text for such an agent's prompt goes
 in once its terminal has been quiet a moment after it started.
+
+## Insights
+
+**Insights…** (a project's menu, or the palette) reads its agents' past
+sessions together: Claude Code's transcripts of the project's checkout, its
+tasks' worktrees and the worktrees beside it of tasks gone, the latest 300.
+What stands out comes as a card with its numbers and an example, and one
+thing to do: **Make a task…** opens a new task with its prompt written, to
+change before it starts; **Hide** keeps it from showing again. Nothing is
+applied by itself. Shown are:
+
+- a command that fails again and again: 3 failures or more, in at least 8%
+  of its runs and 2 sessions, with the error line seen most and the next run
+  of it that worked (a run you or a permission rule refused is no failure);
+- a result of 50,000 characters or more, asked for in 2 sessions;
+- the same call 3 times in a row, in 2 sessions;
+- a file changed 5 times or more over 3 sessions: worth describing in
+  CLAUDE.md for the next agent.
+
+The sessions are read in the background when Insights opens, each from where
+it was read last (a transcript that only grew is read on, one rewritten
+again from its start), into `insights/` beside the state. No prompt's text
+is kept; a command or an error line is kept short, what looks like a key or
+a password masked.

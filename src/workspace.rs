@@ -211,6 +211,7 @@ pub mod archive_ui;
 mod repeats_ui;
 pub mod chats;
 mod steps_ui;
+mod insights;
 mod elsewhere;
 mod hosts_ui;
 pub(crate) use hosts_ui::HostState;

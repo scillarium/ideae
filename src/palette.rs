@@ -343,6 +343,11 @@ impl Workspace {
                     w.review_dialog(project, window, cx);
                 }
             }),
+            own("Insights…", "project: what its agents' past sessions show, each with a task to do about it", |w, window, cx| {
+                if let Some(project) = w.project_in_hand() {
+                    w.insights(project, window, cx);
+                }
+            }),
             keyed("Next waiting task", "next_waiting", "task: an agent that asks or is done"),
             key(own("Recent tasks", "task", |w, window, cx| w.recent_tasks(window, cx)), "recent"),
             own("Recent files", "go to", |w, window, cx| w.recent_files(window, cx)).keys({

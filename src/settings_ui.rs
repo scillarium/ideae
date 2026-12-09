@@ -1257,15 +1257,14 @@ fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, off
                 .description("Minutes; 0 means never. A chat agent keeps working after the window closes; its questions come as desktop notifications and wait for you. With a limit, a question is declined after this long and the agent moves on."),
             ),
         )
-        .group(SettingGroup::new().title("Agents starting agents").item(switch(
+        .group(SettingGroup::new().title("What agents may do").item(switch(
             draft,
             "agents_start_agents",
             "Agents may start agents",
             "A task's agent can ask other agents of its project a question, which starts at once, can only read and spends your subscription's limit or tokens as any agent does, and propose tasks of their own, which you start or decline in Needs you. For agents started after a change.",
             |s| s.agents_start_agents,
             |s, v| s.agents_start_agents = v,
-        )))
-        .group(SettingGroup::new().title("What you repeat").item(offer_rules))
+        )).item(offer_rules))
         .group(SettingGroup::new().title("Claude Code").item(lsp_switch))
         .group(
             SettingGroup::new().title("Context and tokens").item(dial).item(

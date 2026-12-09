@@ -1817,9 +1817,10 @@ impl Workspace {
         };
         let stale = if self.is_presenting() { 0 } else { p.merged_branches.len() };
         let closed_questions = p.tasks.iter().any(|t| t.main && t.questions.iter().any(|q| q.closed > 0));
+        let chats = p.chats;
         let menu = move |menu: PopupMenu, this: WeakEntity<Workspace>| {
             let (profiles, project_agent, agent_w, inherited) = (profiles.clone(), project_agent.clone(), this.clone(), inherited.clone());
-            let settings = this.clone();
+            let (settings, insights) = (this.clone(), this.clone());
             let (a, b, d) = (this.clone(), this.clone(), this.clone());
             let (archived, ask, asked, review) = (this.clone(), this.clone(), this.clone(), this.clone());
             let stale_w = this;
@@ -1861,6 +1862,11 @@ impl Workspace {
                 }))
             })
             .separator()
+            .when(!chats, |menu| {
+                menu.item(PopupMenuItem::new("Insights…").icon(menu_icon("lightbulb")).on_click(move |_, window, cx| {
+                    let _ = insights.update(cx, |w, cx| w.insights(pi, window, cx));
+                }))
+            })
             .item(PopupMenuItem::new("Project settings…").icon(menu_icon("settings")).on_click(move |_, window, cx| {
                 let _ = settings.update(cx, |w, cx| w.project_settings(pi, window, cx));
             }))
