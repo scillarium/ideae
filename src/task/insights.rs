@@ -414,4 +414,24 @@ mod tests {
         assert_eq!(crate::insights::keys(&dir.join("app.hidden")).into_iter().collect::<Vec<_>>(), ["skill:x"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Many cards are more than a window: the page scrolls down to its charts.
+    #[gpui_kit::test]
+    fn the_page_scrolls(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{ScrollDelta, point, px};
+        cx.update(gpui_kit::init);
+        let charts = tokens::charts(&tokens::Index::default(), |_| tokens::Billing::Tokens, &[], 20_001, 7);
+        let cards = (0..20).map(|n| Card { finding: finding(&format!("k{n}"), vec![Action::Rule { text: "A rule".into() }], false), cost: Default::default(), tasks: Vec::new() }).collect();
+        let read = Read { cards, sessions: 3, lost: Default::default(), charts, remote: false };
+        let window = cx.add_window(|_, _| InsightsView::new(PathBuf::from("/w/app"), "app".into(), WeakEntity::new_invalid()));
+        window.update(cx, |v, _, cx| v.loaded(read, cx)).unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let top = window.find("insight-0").bounds().top();
+            window.scroll("insight-0", ScrollDelta::Pixels(point(px(0.), px(-800.))), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("insight-0").is_none_or(|c| c.bounds().top() < top), "the page scrolled");
+        })
+        .unwrap();
+    }
 }

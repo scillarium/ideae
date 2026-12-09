@@ -124,6 +124,10 @@ fn out(command: &str, chars: usize) -> Event {
     Event::ToolCall(ToolCall::of(Call::run(command), true, None, &"x".repeat(chars)))
 }
 
+fn read_ok(path: &str) -> Event {
+    read(path, 100)
+}
+
 fn read(path: &str, chars: usize) -> Event {
     Event::ToolCall(ToolCall::of(Call::of("Read", &json!({ "file_path": path }), ""), true, None, &"x".repeat(chars)))
 }
@@ -268,6 +272,11 @@ fn a_chain_is_not_a_command_written_wrong() {
     let session = || vec![failed("make build && git commit -m x", "Author identity unknown"), run("make build -j4 && git commit -m x", true)];
     assert!(!find(&indexed(vec![session(), session(), session()]), &Context::default()).iter().any(|f| f.key.starts_with("cmd:")));
     assert!(!Call::run("grep -rn pytest src").is_test(), "looking for tests runs none");
+    let mut digest = Digest::default();
+    for _ in 0..4 {
+        digest.take(read_ok("src/a.rs"));
+    }
+    assert!(digest.loops.is_empty(), "a file read again is a re-read, not a wait");
     let read = |path: &str| Call::of("Read", &json!({ "file_path": path }), "/w/p").allow_rule();
     assert_eq!(read("/w/p/src/a.rs"), "Read");
     assert_eq!(read("/home/me/.cache/tool/x/y.txt"), "Read(//home/me/.cache/**)", "a file outside the project: its folder");

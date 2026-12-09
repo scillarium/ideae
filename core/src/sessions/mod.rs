@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// Bumped when what is read changes: an index of before is read again.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 /// A result this long is one an agent should not have asked for whole.
 const BIG: usize = 50_000;
 /// The same call this many times in a row: going round.
@@ -641,7 +641,9 @@ impl Digest {
                 a.secs += t.waited;
             }
         }
-        if call.print == self.last {
+        // A file read again with what it gave is a re-read (`in_context`), not a wait.
+        let reread = t.ok && call.tool == "Read";
+        if call.print == self.last && !reread {
             self.times += 1;
             if self.times >= ROUND {
                 let label = call.label();
