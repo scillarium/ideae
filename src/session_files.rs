@@ -432,7 +432,7 @@ mod tests {
         let mut found: Vec<(String, Kind, Of)> = find(&w)
             .into_iter()
             .filter(|t| t.path.starts_with(&dir))
-            .map(|t| (t.path.strip_prefix(&dir).unwrap().display().to_string(), t.kind, t.of))
+            .map(|t| (t.path.strip_prefix(&dir).unwrap().display().to_string().replace('\\', "/"), t.kind, t.of))
             .collect();
         found.sort();
         assert_eq!(

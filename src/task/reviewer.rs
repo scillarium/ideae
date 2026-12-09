@@ -390,15 +390,21 @@ impl TaskView {
 #[cfg(test)]
 mod tests {
     use super::{Read, ReviewWhen, review_prompt};
+    #[cfg(unix)]
     use crate::state::{ProjectState, State};
+    #[cfg(unix)]
     use crate::task::{DiffScope, TaskView, Who};
+    #[cfg(unix)]
     use crate::workspace::Workspace;
+    #[cfg(unix)]
     use gpui_kit::test::TestWindowExt as _;
+    #[cfg(unix)]
     use gpui_kit::{AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
 
     /// A plan of two steps followed in a real repository: each step's
     /// diff By step in Changes; then its reviewer's answer: findings to
     /// keep or drop, its verdict among the reviews, what it used counted.
+    #[cfg(unix)]
     #[gpui_kit::test]
     fn a_step_reads_by_itself_and_its_reviewer_s_findings_wait_to_be_kept(cx: &mut TestAppContext) {
         let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
