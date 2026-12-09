@@ -326,11 +326,13 @@ pub struct ReviewComment {
 pub struct ReviewFailed {
     pub error: IntError,
     pub comments_posted: usize,
+    /// The review's text went on too: only its verdict failed.
+    pub text_posted: bool,
 }
 
 impl From<IntError> for ReviewFailed {
     fn from(error: IntError) -> Self {
-        Self { error, comments_posted: 0 }
+        Self { error, comments_posted: 0, text_posted: false }
     }
 }
 

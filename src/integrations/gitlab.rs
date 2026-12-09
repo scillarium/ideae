@@ -139,19 +139,20 @@ impl CodeHost for GitLab {
                 }
             }
             self.api_json("POST", &format!("{mr}/discussions"), &serde_json::json!({ "body": c.body, "position": position }))
-                .map_err(|error| super::ReviewFailed { error, comments_posted: posted })?;
+                .map_err(|error| super::ReviewFailed { error, comments_posted: posted, text_posted: false })?;
         }
-        let all = |error| super::ReviewFailed { error, comments_posted: comments.len() };
+        let all = |error| super::ReviewFailed { error, comments_posted: comments.len(), text_posted: false };
         let body = match event {
             super::ReviewEvent::RequestChanges if body.trim().is_empty() => "Changes requested.".to_string(),
             super::ReviewEvent::RequestChanges => format!("Changes requested.\n\n{body}"),
             _ => body.to_string(),
         };
-        if !body.trim().is_empty() {
+        let text = !body.trim().is_empty();
+        if text {
             self.api_json("POST", &format!("{mr}/notes"), &serde_json::json!({ "body": body })).map_err(all)?;
         }
         if event == super::ReviewEvent::Approve {
-            self.api("POST", &format!("{mr}/approve"), &[]).map_err(all)?;
+            self.api("POST", &format!("{mr}/approve"), &[]).map_err(|error| super::ReviewFailed { text_posted: text, ..all(error) })?;
         }
         Ok(pr.url.clone())
     }

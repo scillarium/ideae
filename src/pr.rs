@@ -399,7 +399,8 @@ pub fn post_review(root: &Path, pr: &Pr, event: crate::integrations::ReviewEvent
     };
     let (comments, text) = place_notes(notes, &diff, body, old_line);
     let url = host.post_review(root, pr, &refs, event, &text, &comments).map_err(|failed| NotPosted {
-        why: failed.error.to_string(),
+        // Posting again would put the text on twice: only the verdict is left to give, on the request.
+        why: if failed.text_posted { format!("its comments and text were posted, only the approval failed ({}): approve it on the request itself", failed.error) } else { failed.error.to_string() },
         // Those that went on before it failed: to leave Changes, or a retry posts them again.
         posted: comments.iter().take(failed.comments_posted).map(|c| c.note).collect(),
     })?;
