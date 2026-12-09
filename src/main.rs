@@ -239,7 +239,7 @@ impl Render for Workspace {
                                         .xsmall()
                                         .ghost()
                                         .label(format!("PRODUCTION unlocked {until}"))
-                                        .text_color(gpui_kit::red())
+                                        .text_color(crate::theme::signals(cx).bad)
                                         .tooltip("Statements run on production connections until then. Click to lock now")
                                         .on_click(|_, _, cx| crate::task::lock_now(cx))
                                 }))
@@ -603,7 +603,7 @@ impl Workspace {
             .ghost()
             .icon(gpui_kit::component::IconName::Battery)
             // Always there, dim until it is on: the one switch of the app that is wanted in a hurry.
-            .when(saving, |b| b.text_color(hsla(0.11, 0.9, 0.55, 1.)))
+            .when(saving, |b| b.text_color(crate::theme::signals(cx).pending))
             .when(!saving, |b| b.text_color(cx.theme().muted_foreground.opacity(0.6)))
             .tooltip(if saving {
                 "Power saving is on: no language servers, no background fetch, no pull request status, no load readout. Click to turn it off."

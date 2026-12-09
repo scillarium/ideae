@@ -535,7 +535,7 @@ impl TaskView {
             }
             panel = panel.children(self.reviews.done.iter().enumerate().rev().map(|(i, r)| {
                 let verdict = match r.verdict.as_str() {
-                    "approve" => ("approved".to_string(), gpui_kit::green()),
+                    "approve" => ("approved".to_string(), crate::theme::signals(cx).good),
                     "" => ("no verdict".to_string(), muted),
                     _ => (format!("changes asked · {} finding{}", r.findings, if r.findings == 1 { "" } else { "s" }), cx.theme().primary),
                 };

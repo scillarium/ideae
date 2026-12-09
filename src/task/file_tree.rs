@@ -376,7 +376,7 @@ impl TaskView {
                         .child(chevron)
                         .child(icon)
                         .child(div().truncate().child(label))
-                        .when_some(agent, |this, mark| this.child(div().text_xs().text_color(gpui_kit::blue()).child(mark))),
+                        .when_some(agent, |this, mark| this.child(div().text_xs().text_color(crate::theme::signals(cx).working).child(mark))),
                 )
                 .on_drag(dragged, |dragged, _, _, cx| {
                     start_drag(Drag::Files);
@@ -594,7 +594,7 @@ impl TaskView {
                             .gap_1()
                             .child(gpui_kit::component::input::Input::new(&input))
                             .child(div().text_xs().text_color(cx.theme().muted_foreground).child(hint.clone()))
-                            .children(said.borrow().clone().map(|why| div().text_xs().text_color(gpui_kit::red()).child(why))),
+                            .children(said.borrow().clone().map(|why| div().text_xs().text_color(crate::theme::signals(cx).bad).child(why))),
                     )
                 })
                 .footer(h_flex().justify_end().child(Button::new("name-ok").primary().label(ok).on_click(move |_, window, cx| {

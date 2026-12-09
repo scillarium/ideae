@@ -2629,7 +2629,7 @@ impl Workspace {
                                         form.child(
                                             div()
                                                 .text_xs()
-                                                .text_color(hsla(0.08, 0.9, 0.55, 1.))
+                                                .text_color(crate::theme::signals(cx).pending)
                                                 .child("Variants need a prompt: it is sent to every agent as it is."),
                                         )
                                     },

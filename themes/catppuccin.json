@@ -41,13 +41,13 @@
         "tab_bar.background": "#DCE0E8",
         "title_bar.background": "#DCE0E8",
         "title_bar.border": "#bec3d0",
-        "base.red": "#d26a53",
-        "base.green": "#5aa93b",
+        "base.red": "#d20f39",
+        "base.green": "#40a02b",
         "base.yellow": "#df8e1d",
-        "base.blue": "#78acdc",
-        "base.magenta": "#8778dc",
-        "base.magenta.light": "#9978dc66",
-        "base.cyan": "#53d2b0"
+        "base.blue": "#1e66f5",
+        "base.magenta": "#8839ef",
+        "base.magenta.light": "#8839ef66",
+        "base.cyan": "#179299"
       },
       "highlight": {
         "editor.foreground": "#4c4f69",

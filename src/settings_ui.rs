@@ -1956,7 +1956,8 @@ fn key_groups(
         let changed = d.keys.contains_key(id);
         let shown = display(&keys);
         let (dirty_draft, reset_all_draft) = (draft.clone(), draft.clone());
-        let field = SettingField::render(move |_, _, _| {
+        let field = SettingField::render(move |_, _, cx| {
+            let bad = crate::theme::signals(cx).bad;
             let (draft, recording, catcher) = (draft.clone(), recording.clone(), catcher.clone());
             let reset_draft = draft.clone();
             let keys = keys.clone();
@@ -1965,7 +1966,7 @@ fn key_groups(
                 .test_support()
                 .gap_2()
                 .when(!clash.is_empty(), |row| {
-                    row.child(div().text_xs().text_color(gpui_kit::red()).child(format!("also {}", clash.join(", "))))
+                    row.child(div().text_xs().text_color(bad).child(format!("also {}", clash.join(", "))))
                 })
                 .child(
                     Button::new(SharedString::from(format!("key-{id}")))

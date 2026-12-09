@@ -1,7 +1,7 @@
 //! The themes of the UI and the terminals, each light/dark/auto; the font of code.
 
 use gpui_cn::terminal::{TerminalAppearance, TerminalColors};
-use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
+use gpui_kit::component::{Colorize as _, Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -431,6 +431,75 @@ mod tests {
         assert_eq!(code_font(cx), BUILT_IN_FONTS[1], "the one chosen last");
     }
 
+    /// What each theme's text is against what it is drawn on (WCAG's contrast), printed: `cargo test contrast_report -- --nocapture`.
+    #[gpui_kit::test]
+    fn contrast_report(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            for family in &FAMILIES {
+                choose(family.name, family.name, cx);
+                for appearance in [Appearance::Light, Appearance::Dark] {
+                    apply_everywhere(appearance, cx);
+                    let t = Theme::global(cx);
+                    let bg = t.background;
+                    let pairs = [
+                        ("fg", t.foreground, bg),
+                        ("muted", t.muted_foreground, bg),
+                        ("fg/input", t.foreground, bg.blend(t.input_background())),
+                        ("fg/selected", t.foreground, bg.blend(t.list_active)),
+                        ("fg/selection", t.foreground, bg.blend(t.selection)),
+                        ("sidebar", t.sidebar_foreground, t.sidebar),
+                        ("muted/sidebar", t.muted_foreground, t.sidebar),
+                        ("primary btn", t.primary_foreground, t.primary),
+                        ("danger", t.danger, bg),
+                        ("warning", t.warning, bg),
+                        ("success", t.success, bg),
+                        ("info", t.info, bg),
+                        ("red", t.red, bg),
+                        ("green", t.green, bg),
+                        ("yellow", t.yellow, bg),
+                        ("blue", t.blue, bg),
+                        ("magenta", t.magenta, bg),
+                        ("border", bg.blend(t.border), bg),
+                    ];
+                    let row: Vec<String> = pairs.iter().map(|(name, fg, on)| format!("{name} {:.1}", super::contrast(on.blend(*fg), *on))).collect();
+                    println!("{:<22} {}", t.theme_name(), row.join("  "));
+                    let s = super::signals(cx);
+                    let signals = [("asks", s.asks), ("working", s.working), ("good", s.good), ("bad", s.bad), ("pending", s.pending), ("merged", s.merged)];
+                    let row: Vec<String> = signals.iter().map(|(name, c)| format!("{name} {:.1}", super::contrast(*c, bg))).collect();
+                    println!("{:<22} signals: {}", "", row.join("  "));
+                }
+            }
+        });
+    }
+
+    /// Every theme's signals read on its background as text must, whatever the theme had them; a color already
+    /// legible is left as it is.
+    #[gpui_kit::test]
+    fn every_theme_s_signals_are_legible(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            for family in &FAMILIES {
+                choose(family.name, family.name, cx);
+                for appearance in [Appearance::Light, Appearance::Dark] {
+                    apply_everywhere(appearance, cx);
+                    let (s, bg) = (super::signals(cx), Theme::global(cx).background);
+                    for (name, color) in [("asks", s.asks), ("working", s.working), ("good", s.good), ("bad", s.bad), ("pending", s.pending), ("merged", s.merged)] {
+                        let contrast = super::contrast(color, bg);
+                        assert!(contrast >= 4.49, "{} {name}: {contrast:.2}", Theme::global(cx).theme_name());
+                    }
+                }
+            }
+        });
+        let (white, red) = (gpui_kit::white(), gpui_kit::hsla(0., 0.8, 0.3, 1.));
+        assert_eq!(super::legible(red, white, 4.5), red, "one dark enough on white is kept");
+        let pale = gpui_kit::hsla(0.12, 0.9, 0.7, 1.);
+        let made = super::legible(pale, white, 4.5);
+        assert!((made.h, made.s) == (pale.h, pale.s) && made.l < pale.l && super::contrast(made, white) >= 4.49, "a pale one darkened, its hue kept");
+    }
+
     /// Percent in Settings, a fraction of the font's cell for the terminal.
     #[test]
     fn a_terminal_s_cell_is_sized_by_percent() {
@@ -476,6 +545,91 @@ pub fn air_frame(cx: &App) -> Hsla {
 /// quieter than the words of what is chosen, brighter than the theme's muted (which says "not now").
 pub fn air_ink(cx: &App) -> Hsla {
     Theme::global(cx).foreground.opacity(0.8)
+}
+
+/// The colors that tell something (an agent waits, a check failed, a request is merged), from the theme's own and as
+/// legible on its background as text must be: a theme's light side often has them too pale to read. Views take these,
+/// not colors of their own, so every theme, and a theme made to be read more easily, draws them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Signals {
+    /// Waits for the user: an agent's question, a task that needs them.
+    pub asks: Hsla,
+    /// At work: an agent working, a file being edited, a bookmark.
+    pub working: Hsla,
+    /// Went well: passed, connected, running, staged, added.
+    pub good: Hsla,
+    /// Went wrong: failed, an error, removed, behind.
+    pub bad: Hsla,
+    /// Not done or not safe yet: checks running, unsaved, a conflict ahead, a redirect.
+    pub pending: Hsla,
+    /// Merged.
+    pub merged: Hsla,
+    /// Nothing to tell: idle, exited.
+    pub idle: Hsla,
+}
+
+/// The least contrast of a signal's color with the background: WCAG AA's for text.
+const SIGNAL_CONTRAST: f32 = 4.5;
+
+thread_local! {
+    static SIGNALS: std::cell::Cell<Option<([Hsla; 7], Signals)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The theme's signals, made again only when one of the colors they come from changes.
+pub fn signals(cx: &App) -> Signals {
+    let theme = Theme::global(cx);
+    let from = [theme.background, theme.warning, theme.danger, theme.success, theme.blue, theme.magenta, theme.muted_foreground];
+    SIGNALS.with(|cache| {
+        if let Some((_, signals)) = cache.get().filter(|(was, _)| *was == from) {
+            return signals;
+        }
+        let [bg, warning, danger, success, blue, magenta, muted] = from;
+        let legible = |color: Hsla| legible(color, bg, SIGNAL_CONTRAST);
+        let signals = Signals {
+            asks: legible(warning.mix_oklab(danger, 0.6)),
+            working: legible(blue),
+            good: legible(success),
+            bad: legible(danger),
+            pending: legible(warning),
+            merged: legible(magenta),
+            idle: muted,
+        };
+        cache.set(Some((from, signals)));
+        signals
+    })
+}
+
+/// `color` as legible on the theme's background as a signal: a color of a kind (a symbol's, a connection's), not of
+/// the theme.
+pub fn readable(color: Hsla, cx: &App) -> Hsla {
+    legible(color, Theme::global(cx).background, SIGNAL_CONTRAST)
+}
+
+/// `color` as it is if it reads on `bg` with at least `least` contrast, else its hue made darker (on a light
+/// background) or lighter (on a dark one) until it does, or as far as that goes.
+pub fn legible(color: Hsla, bg: Hsla, least: f32) -> Hsla {
+    let color = Hsla { a: 1., ..bg.blend(color) };
+    if contrast(color, bg) >= least {
+        return color;
+    }
+    let toward = if bg.l > 0.5 { 0. } else { 1. };
+    let (mut near, mut far) = (color.l, toward);
+    for _ in 0..16 {
+        let mid = (near + far) / 2.;
+        if contrast(Hsla { l: mid, ..color }, bg) >= least { far = mid } else { near = mid }
+    }
+    Hsla { l: far, ..color }
+}
+
+/// WCAG's contrast of two opaque colors: 1 (the same) to 21 (black on white).
+pub fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let luminance = |c: Hsla| {
+        let c = c.to_rgb();
+        let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 fn air_step(cx: &App, of_text: f32) -> Hsla {
