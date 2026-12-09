@@ -508,8 +508,8 @@ pub struct Workspace {
     /// The title bar's sums of `usage` for the space in the window, made again when it, the space or the settings
     /// change (`recount_usage`), not at each frame.
     pub usage_shown: UsageShown,
-    /// Which tasks are seen, as the sums were last made for them (`tell_what_is_hidden`).
-    usage_seen: u64,
+    /// The tasks the sums were last made of, in the list's order (`tell_what_is_hidden`).
+    usage_seen: Vec<PathBuf>,
     reading_usage: bool,
     /// Sessions already told of as over the limit set.
     usage_warned: std::collections::HashSet<PathBuf>,
@@ -1041,7 +1041,7 @@ impl Workspace {
             variant_info: Default::default(),
             usage: Default::default(),
             usage_shown: Default::default(),
-            usage_seen: 0,
+            usage_seen: Vec::new(),
             reading_usage: false,
             usage_warned: Default::default(),
             whole_answers: Default::default(),
@@ -3403,11 +3403,16 @@ impl Workspace {
             .projects
             .iter()
             .flat_map(|p| &p.tasks)
-            .filter(|t| t.view.is_some() && !crate::hosts::is_remote(&t.path))
+            .filter(|t| !crate::hosts::is_remote(&t.path))
             .filter_map(|t| {
-                // A day gone by since an answer it counts: read again, as if written to.
+                // A day gone by since an answer it counts: read again, as if written to; a paused task's too, else
+                // only those open.
                 let now = state::now();
-                let before = self.usage.get(&t.path).filter(|(_, u)| u.recent_ages == 0 || now < u.recent_ages).and_then(|(written, _)| *written);
+                let aged = self.usage.get(&t.path).is_some_and(|(_, u)| u.recent_ages != 0 && now >= u.recent_ages);
+                if t.view.is_none() && !aged {
+                    return None;
+                }
+                let before = self.usage.get(&t.path).filter(|_| !aged).and_then(|(written, _)| *written);
                 Some((t.path.clone(), t.session_ref()?, before))
             })
             .collect();

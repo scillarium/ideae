@@ -183,9 +183,7 @@ impl Workspace {
                 if let Some(t) = this.projects[pi].tasks.iter_mut().find(|t| t.branch == branch) {
                     t.chat_space = space;
                 }
-                if this.tell_what_is_hidden() {
-                    cx.notify();
-                }
+                this.tell_what_is_hidden();
                 this.save_later(cx);
                 cx.notify();
             });
@@ -201,9 +199,7 @@ impl Workspace {
         if self.active.as_deref() == Some(path) && self.find(path).is_some_and(|(pi, ti)| !self.task_in_space(pi, ti)) {
             self.leave_task(window, cx);
         }
-        if self.tell_what_is_hidden() {
-            cx.notify();
-        }
+        self.tell_what_is_hidden();
         self.save_later(cx);
         cx.notify();
     }
