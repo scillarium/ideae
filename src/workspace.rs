@@ -3446,25 +3446,19 @@ impl Workspace {
                         .collect::<Vec<_>>()
                 })
                 .await;
-            let (read, gone) = cx
+            let read = cx
                 .background_spawn(async move {
-                    // Transcripts gone, by the agent they were of.
-                    let mut gone = Vec::new();
-                    let read = known
+                    known
                         .into_iter()
                         .filter_map(|(path, who, before)| {
-                            let Some(transcript) = who.own_transcript(&path).filter(|t| t.exists()) else {
-                                gone.push((path, who.profile.id.clone()));
-                                return None;
-                            };
+                            let transcript = who.own_transcript(&path)?;
                             let written = who.written(&transcript);
                             (written != before)
                                 .then(|| who.profile.adapter().usage(&transcript))
                                 .flatten()
                                 .map(|usage| (path, written, crate::usage::Usage { profile: who.profile.id.clone(), ..usage }))
                         })
-                        .collect::<Vec<_>>();
-                    (read, gone)
+                        .collect::<Vec<_>>()
                 })
                 .await;
             if std::env::var_os("IDEAE_DEBUG").is_some() {
@@ -3492,10 +3486,10 @@ impl Workspace {
                     }
                     this.question_usage.insert((path, n), written);
                 }
-                // Aged, and the transcript it was counted from is gone: what it counted of the day has left it. One not
-                // read for another reason keeps its count until it is.
-                for (path, profile) in gone.iter().filter(|(path, _)| aged_out.contains(path)) {
-                    if let Some((_, usage)) = this.usage.get_mut(path).filter(|(_, usage)| usage.profile == *profile) {
+                // Aged and not read again (its transcript gone, its agent changed or no longer known): its day is taken
+                // as gone, the count emptied, rather than kept for good and looked for at every refresh.
+                for path in aged_out.iter().filter(|path| !read.iter().any(|(read, _, _)| read == *path)) {
+                    if let Some((_, usage)) = this.usage.get_mut(path) {
                         (usage.recent, usage.recent_ages) = (0, 0);
                     }
                 }
@@ -3510,8 +3504,8 @@ impl Workspace {
                     if this.usage.get(&path).is_some_and(|(_, before)| before.spent() > usage.spent()) {
                         this.usage_warned.remove(&path);
                     }
-                    // Read again only as the day passed: no news of its agent, nothing to warn of.
-                    let aged = aged_out.contains(&path);
+                    // Read again only as the day passed, nothing new written: no news of its agent, nothing to warn of.
+                    let aged = aged_out.contains(&path) && this.usage.get(&path).is_some_and(|(was, _)| *was == written);
                     if !aged && limit > 0 && usage.spent() >= limit && this.shows_path(&path) && this.usage_warned.insert(path.clone()) {
                         let name = this.find(&path).map(|(pi, ti)| format!("{} · {}", this.projects[pi].name, this.projects[pi].tasks[ti].label())).unwrap_or_default();
                         let told = format!("{name}: its agent has used {} tokens in this session.", crate::usage::tokens(usage.spent()));
