@@ -213,9 +213,131 @@ impl TaskView {
     }
 }
 
+/// A file an agent presented, as the task keeps it: its path in the
+/// worktree, one elsewhere copied into `.ideae/out/` first (not one
+/// there already, nor one too large). Not for the UI thread.
+fn presented(root: &std::path::Path, given: &str) -> Result<(String, Option<String>), String> {
+    const MOST: u64 = 64 << 20;
+    let given = given.trim();
+    if given.is_empty() {
+        return Err("an empty path".into());
+    }
+    let printed = std::path::PathBuf::from(given);
+    let file = if printed.is_absolute() { crate::hostfs::rekey(root, printed) } else { root.join(given) };
+    let stat = crate::hostfs::stat(&file).map_err(|e| format!("{given}: {e}"))?;
+    if stat.dir {
+        return Err(format!("{given} is a folder: present its files"));
+    }
+    if let Ok(rel) = file.strip_prefix(root) {
+        if rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            return Ok((rel.to_string_lossy().replace('\\', "/"), None));
+        }
+    }
+    if stat.len > MOST {
+        return Err(format!("{given} is larger than {} MB: not copied", MOST >> 20));
+    }
+    let bytes = crate::hostfs::read(&file).map_err(|e| format!("{given}: {e}"))?;
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| format!("{given}: no file name"))?;
+    let out = root.join(ideae_core::out::OUT);
+    if crate::hosts::is_remote(root) {
+        crate::hostfs::run(root, "mkdir", &["-p", ideae_core::out::OUT], &[], None).map_err(|e| e.to_string())?;
+    } else {
+        std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        ideae_core::out::ensure_excluded(root);
+    }
+    // The same name taken by another file: "report-2.html".
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{ext}")),
+        _ => (name.clone(), String::new()),
+    };
+    for n in 1..100 {
+        let candidate = if n == 1 { name.clone() } else { format!("{stem}-{n}{ext}") };
+        let target = out.join(&candidate);
+        match crate::hostfs::read(&target) {
+            Ok(there) if there != bytes => continue,
+            Ok(_) => {}
+            Err(_) => crate::hostfs::write(&target, &bytes).map_err(|e| format!("{}: {e}", target.display()))?,
+        }
+        return Ok((format!("{}/{candidate}", ideae_core::out::OUT), Some(given.to_string())));
+    }
+    Err(format!("{given}: too many files named {name} in {}", ideae_core::out::OUT))
+}
+
+impl TaskView {
+    /// Files an agent presents (`present_files`): kept under the task in the
+    /// sidebar, the first opened when the user looks at the task.
+    pub fn mcp_present(&mut self, paths: Vec<String>, in_view: bool, answer: async_channel::Sender<crate::mcp::Answer>, window: &mut Window, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            let _ = answer.try_send(crate::mcp::Answer::error("No paths given."));
+            return;
+        }
+        let root = self.root.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let placed: Vec<Result<(String, Option<String>), String>> = cx.background_spawn(async move { paths.iter().map(|p| presented(&root, p)).collect() }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let mut told = Vec::new();
+                let mut first = None;
+                for place in &placed {
+                    match place {
+                        Ok((rel, copied)) => {
+                            let kept = Kept { path: Some(rel.clone()), ..Default::default() };
+                            if !this.is_kept(&kept) {
+                                this.kept.push(kept.clone());
+                            }
+                            first.get_or_insert(kept);
+                            told.push(match copied {
+                                Some(from) => format!("{rel} (copied from {from})"),
+                                None => rel.clone(),
+                            });
+                        }
+                        Err(e) => told.push(format!("not shown: {e}")),
+                    }
+                }
+                if let Some(first) = first.clone() {
+                    this.check_kept(cx);
+                    cx.emit(TaskEvent::Kept);
+                    if in_view {
+                        this.show_kept(&first, window, cx);
+                    }
+                    cx.notify();
+                }
+                let text = format!("{} under the task in ideae's sidebar:\n{}", if first.is_some() { "Shown to the user" } else { "Nothing shown" }, told.join("\n"));
+                let _ = answer.try_send(if first.is_some() { crate::mcp::Answer::ok(text) } else { crate::mcp::Answer::error(text) });
+            });
+        })
+        .detach();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::state::Kept;
+
+    /// A file of the worktree is shown where it is; one elsewhere is copied
+    /// into `.ideae/out/`, a second of the same name beside it.
+    #[test]
+    fn a_presented_file_is_kept_in_the_task_s_folder() {
+        let dir = std::env::temp_dir().join(format!("ideae-present-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (root, elsewhere) = (dir.join("t"), dir.join("tmp"));
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(elsewhere.join("b")).unwrap();
+        std::fs::write(root.join("docs/plan.md"), "# plan").unwrap();
+        std::fs::write(elsewhere.join("report.html"), "one").unwrap();
+        std::fs::write(elsewhere.join("b/report.html"), "two").unwrap();
+        assert_eq!(super::presented(&root, "docs/plan.md").unwrap(), ("docs/plan.md".to_string(), None));
+        let abs = root.join("docs/plan.md").display().to_string();
+        assert_eq!(super::presented(&root, &abs).unwrap().0, "docs/plan.md");
+        let one = elsewhere.join("report.html").display().to_string();
+        assert_eq!(super::presented(&root, &one).unwrap(), (".ideae/out/report.html".to_string(), Some(one.clone())));
+        assert_eq!(super::presented(&root, &one).unwrap().0, ".ideae/out/report.html", "the same file again: the same copy");
+        let two = elsewhere.join("b/report.html").display().to_string();
+        assert_eq!(super::presented(&root, &two).unwrap().0, ".ideae/out/report-2.html");
+        assert_eq!(std::fs::read_to_string(root.join(".ideae/out/report-2.html")).unwrap(), "two");
+        assert!(super::presented(&root, "nowhere.md").is_err());
+        assert!(super::presented(&root, "docs").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_kept_tab_is_named_by_its_file_or_its_page() {

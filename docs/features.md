@@ -190,7 +190,9 @@ nothing is lost. The task is paused, then one file is written for it,
 - the agent's session files (Claude Code's transcript and its subagents',
   Codex's rollout; OpenCode keeps its own in its database);
 - work that exists nowhere else: commits on no remote and no other branch
-  (a git bundle) and changes not committed, new files too (a binary patch).
+  (a git bundle) and changes not committed, new files too (a binary patch);
+- the task's results, its `.ideae/out/` (up to 64 MB a file, 256 MB in all),
+  put back there by a restore.
 
 The task leaves the list at once; it comes back if its archive fails. The
 file is read back before anything goes; only then the worktree and the

@@ -178,7 +178,7 @@ the worktree or for the open ones), `run_check` (the project's check,
 run as after a turn, the user's trust of a `.ideae.toml` asked first), and
 questions for the task's language servers: `definition`, `references`,
 `hover` (a file, a line and the name on it) and `symbols` (names the
-project declares). Those start the task's server when it sleeps, keep it
+project declares), and `present_files`. Those start the task's server when it sleeps, keep it
 from sleeping while the agent asks, and wait out its indexing rather
 than answer nothing: the agent needs no language server of its own. It
 asks the window over a socket of the app, with a token made for its
@@ -191,6 +191,17 @@ process runs beside each agent. It refuses a request without the
 worktree's token and any a browser's page sends. Other agents, chat
 agents, agents on another machine and terminals in the window (no daemon,
 Windows) run `ideae --mcp`.
+
+**Results.** What an agent makes for you rather than for the code (a
+report, a mockup, a screenshot, a table) goes in the task's `.ideae/out/`,
+as ideae's MCP server tells it. Git does not see that folder: a line
+`/.ideae/` in the repository's own `info/exclude` (shared by its
+worktrees, no file of the repository changed), written when the agent
+starts. `present_files` shows such files under the task in the sidebar
+(as a tab kept there) and opens the first when you are looking at the
+task; one elsewhere (`/tmp`) is copied into `.ideae/out/` first, a file of
+the repository is shown where it is. The folder goes into the task's
+archive and comes back with a restore.
 
 **Keys.** When it asks, with the prompt empty: **Y** allows, **A** allows
 always, **N** declines (the letters are on the buttons). **Esc** stops its

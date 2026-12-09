@@ -211,7 +211,12 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
     // Claude Code's own (it names the event in the payload): what it had
     // under way is noted, and told when a conversation goes on in a new process.
     if payload["hook_event_name"].is_string() {
-        let noted = crate::cut::worktree_of(&task, &payload).and_then(|tree| crate::cut::log_file(&tree, agent.as_deref()));
+        let tree = crate::cut::worktree_of(&task, &payload);
+        // `.ideae/out/` kept out of git before the agent writes there.
+        if let Some(tree) = tree.as_deref().filter(|_| event == "SessionStart") {
+            crate::out::ensure_excluded(tree);
+        }
+        let noted = tree.and_then(|tree| crate::cut::log_file(&tree, agent.as_deref()));
         if let Some(told) = noted.and_then(|file| crate::cut::claude_hook(event, &payload, &file)) {
             let mut out = std::io::stdout();
             let _ = writeln!(out, "{told}");
