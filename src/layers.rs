@@ -114,12 +114,13 @@ impl Entry {
 /// (what one layer sets, every field optional), [`Values`] (what applies),
 /// [`Sources`] (which layer each came from) and [`FIELDS`].
 macro_rules! layered {
-    ($( $name:ident : $ty:ty = $default:expr, $title:literal, $about:literal, [$($layer:ident),+]; )*) => {
+    ($( $(#[$meta:meta])* $name:ident : $ty:ty = $default:expr, $title:literal, $about:literal, [$($layer:ident),+]; )*) => {
         /// What one layer sets; what it does not set is left to the layers under it.
         #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
         #[serde(default)]
         pub struct Overrides {
             $(
+                $(#[$meta])*
                 #[serde(skip_serializing_if = "Option::is_none")]
                 pub $name: Option<$ty>,
             )*
@@ -205,6 +206,25 @@ macro_rules! layered {
     };
 }
 
+/// When a task's work is reviewed (`review_steps`), the first choice
+/// after off the one that costs least.
+pub const REVIEW_STEPS: [(&str, &str); 4] = [("off", "Off"), ("push", "Before a push"), ("step", "Each step done"), ("turn", "At the end of each turn")];
+
+/// `review_steps` as a layer gives it: a name, or the switch of before
+/// (`review_before_push`), true being before a push.
+fn review_steps_of_before<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Said {
+        Switch(bool),
+        Name(String),
+    }
+    Ok(Some(match Said::deserialize(d)? {
+        Said::Switch(on) => if on { "push" } else { "off" }.to_string(),
+        Said::Name(name) => name,
+    }))
+}
+
 /// A request's title unless a layer says otherwise.
 pub const DEFAULT_PR_TITLE: &str = "{key} {title}";
 
@@ -248,9 +268,17 @@ layered! {
     review: String = String::new(),
         "How to review", "What Review… tells the agent after what it reviews: the team's method, in place of ideae's (the whole diff, one concern at a time, each finding tried, those that hold put on their lines with report_findings). Empty: ideae's.",
         [Team, Project];
-    review_before_push: bool = false,
-        "Review before a push", "A task's Push first has a reviewer of its own read the branch, step by step where its agent kept a plan: an agent that only reads, its findings put on their lines in Changes. Push again pushes it as it is. Each review is an agent run, paid as any.",
+    /// A layer of before said `review_before_push = true`: before a push.
+    #[serde(alias = "review_before_push", deserialize_with = "review_steps_of_before")]
+    review_steps: String = "off".to_string(),
+        "Review steps", "When a reviewer of the task's own, an agent that only reads, goes over its work: each step its agent marks done, the end of each turn, before a push (with or without a plan), or never. Its findings come into Changes on their lines, to keep or drop. Each review is an agent run, paid as any: before a push costs least.",
         [Space, Team, Project];
+    reviewer: String = String::new(),
+        "Reviewer agent", "The agent that reviews: another model reads the work afresh. Empty: the task's own agent.",
+        [Space, Project];
+    review_to_agent: u32 = 0,
+        "Findings back to the agent", "How many rounds in a row a reviewer's findings go to the task's agent by themselves, to fix; 0: only by a click (Keep, then Send to agent).",
+        [Space, Project];
     closes: String = "refs".to_string(),
         "Ticket in a pull request", "What a request's description says of its tickets: fixes (the tracker may close them when it is merged), refs, or none. Asked each time; this is the first choice.",
         [Global, Space, Team, Project];
@@ -582,6 +610,19 @@ mod tests {
         space_only.integrations.retain(|e| e.id == "gl");
         let r = resolve(&Overrides::default(), Some(&space_only), Some(&project), &again);
         assert_eq!(r.integrations.iter().map(|(e, _)| e.id.as_str()).collect::<Vec<_>>(), ["gl"]);
+    }
+
+    #[test]
+    fn a_review_before_a_push_of_before_is_review_steps_before_a_push() {
+        let read = |json: &str| serde_json::from_str::<Overrides>(json).unwrap().review_steps;
+        assert_eq!(read(r#"{"review_before_push":true}"#).as_deref(), Some("push"));
+        assert_eq!(read(r#"{"review_before_push":false}"#).as_deref(), Some("off"));
+        assert_eq!(read(r#"{"review_steps":"step"}"#).as_deref(), Some("step"));
+        assert_eq!(read("{}"), None);
+        assert_eq!(team_layer("[project]\nreview_before_push = true\n").unwrap().review_steps.as_deref(), Some("push"));
+        let written = serde_json::to_string(&Overrides { review_steps: Some("turn".into()), ..Default::default() }).unwrap();
+        assert_eq!(written, r#"{"review_steps":"turn"}"#);
+        assert_eq!(Values::default().review_steps, "off", "reviews cost: none unless asked");
     }
 
     #[test]

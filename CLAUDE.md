@@ -22,6 +22,7 @@ src/workspace/crew.rs      agents a task's agent starts through the MCP server: 
 src/workspace/questions.rs questions asked aside: an agent of their own beside the main thread's (`Who::Question`), their rows, closing and asking again
 src/workspace/archive_ui.rs Archive (a task's everyday end), the archived list, Restore, an agent's worktree removed
 src/workspace/present.rs   presenting: only the tasks chosen stay in the window, the rest out of the list and the notifications
+src/workspace/steps_ui.rs  a task's reviewer asked (task/reviewer.rs): a question of the project's reviewer agent beside its agent, the review before a push
 src/sidebar.rs     left sidebar (inbox, projects, tasks, drag and drop)
 src/task/          one task, a module: what is private to it is seen by all of its files (`use super::*`)
   mod.rs           the task itself: its state, the refresh loop, tabs and panes
@@ -63,6 +64,8 @@ src/task/          one task, a module: what is private to it is seen by all of i
   file_tree.rs     the Files panel: names colored by git status, ignored folders read when opened
   unicode_tests.rs  everything that cuts text, run at every position of text in many scripts
   helpers.rs       patches parsed for the panels, symbol search, definition providers
+  steps.rs         its agent's plan followed: a snapshot of each step done, Changes By step, the Plan panel, commit by step
+  reviewer.rs      a reviewer of its own at each step, turn's end or push: what it is told, its verdict and findings, rounds back to the agent, what it cost
   outline.rs       a file's structure: a query per language (`queries/outline/`, each with its case in `cases.txt`), regions, a `.sql` file's statements
 src/copying.rs     text taken out of the app: selectable text, Copy items of menus, an error shown whole
 src/menu.rs        the macOS menu bar, kept short: tasks, git and the window, not the editor's commands

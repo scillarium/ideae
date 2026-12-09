@@ -229,12 +229,11 @@ fn item(field: &'static Field, draft: &Rc<RefCell<state::Settings>>, layers: &La
                     .on_reset(dirty, reset),
             )
         }
-        "pull_requests" | "language_servers" | "remote_browser" | "review_before_push" => {
+        "pull_requests" | "language_servers" | "remote_browser" => {
             let (get, set) = (get.clone(), set.clone());
             let fallback = match id {
                 "pull_requests" => values.pull_requests,
                 "language_servers" => values.language_servers,
-                "review_before_push" => values.review_before_push,
                 _ => values.remote_browser,
             };
             SettingItem::new(
@@ -245,7 +244,6 @@ fn item(field: &'static Field, draft: &Rc<RefCell<state::Settings>>, layers: &La
                         match id {
                             "pull_requests" => o.pull_requests,
                             "language_servers" => o.language_servers,
-                            "review_before_push" => o.review_before_push,
                             _ => o.remote_browser,
                         }
                         .unwrap_or(fallback)
@@ -254,7 +252,6 @@ fn item(field: &'static Field, draft: &Rc<RefCell<state::Settings>>, layers: &La
                         set(&|o| match id {
                             "pull_requests" => o.pull_requests = Some(on),
                             "language_servers" => o.language_servers = Some(on),
-                            "review_before_push" => o.review_before_push = Some(on),
                             _ => o.remote_browser = Some(on),
                         })
                     },
@@ -280,16 +277,44 @@ fn item(field: &'static Field, draft: &Rc<RefCell<state::Settings>>, layers: &La
                     .on_reset(dirty, reset),
             )
         }
-        "check_to_agent" => {
+        "check_to_agent" | "review_to_agent" => {
             let (get, set) = (get.clone(), set.clone());
+            let fallback = if id == "check_to_agent" { values.check_to_agent } else { values.review_to_agent };
             SettingItem::new(
                 field.title,
                 SettingField::number_input(
                     NumberFieldOptions { min: 0., max: 5., step: 1. },
-                    move |_| f64::from(get().check_to_agent.unwrap_or(values.check_to_agent)),
-                    move |n, _| set(&|o| o.check_to_agent = Some(n.clamp(0., 5.) as u32)),
+                    move |_| {
+                        let o = get();
+                        f64::from(if id == "check_to_agent" { o.check_to_agent } else { o.review_to_agent }.unwrap_or(fallback))
+                    },
+                    move |n, _| {
+                        let n = Some(n.clamp(0., 5.) as u32);
+                        set(&|o| if id == "check_to_agent" { o.check_to_agent = n } else { o.review_to_agent = n })
+                    },
                 )
                 .on_reset(dirty, reset),
+            )
+        }
+        "review_steps" => {
+            let (get, set) = (get.clone(), set.clone());
+            let options: Vec<(SharedString, SharedString)> = layers::REVIEW_STEPS.iter().map(|(k, v)| (SharedString::from(*k), SharedString::from(*v))).collect();
+            SettingItem::new(
+                field.title,
+                SettingField::dropdown(options, move |_| get().review_steps.unwrap_or_else(|| values.review_steps.clone()).into(), move |v: SharedString, _| set(&|o| o.review_steps = Some(v.to_string())))
+                    .on_reset(dirty, reset),
+            )
+        }
+        "reviewer" => {
+            // Empty: whichever agent the task runs.
+            let options: Vec<(SharedString, SharedString)> = std::iter::once((SharedString::default(), SharedString::from("The task's own agent")))
+                .chain(draft.borrow().agents.iter().map(|p| (SharedString::from(p.id.clone()), SharedString::from(p.name.clone()))))
+                .collect();
+            let (get, set) = (get.clone(), set.clone());
+            SettingItem::new(
+                field.title,
+                SettingField::dropdown(options, move |_| get().reviewer.unwrap_or_else(|| values.reviewer.clone()).into(), move |v: SharedString, _| set(&|o| o.reviewer = Some(v.to_string())))
+                    .on_reset(dirty, reset),
             )
         }
         // Text: empty is not set here.
