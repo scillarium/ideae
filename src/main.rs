@@ -225,8 +225,8 @@ impl Render for Workspace {
                                             .child(format!("tokens 24h {}", usage::tokens(self.usage_shown.tokens)))
                                             .tooltip({
                                                 let mut told = "What the agents of the tasks open here took in the last 24 hours: input not read from the cache, and output".to_string();
-                                                for (name, n) in self.tokens_by_agent() {
-                                                    told.push_str(&format!("\n{name}: {}", usage::tokens(n)));
+                                                for (name, n) in &self.usage_shown.by_agent {
+                                                    told.push_str(&format!("\n{name}: {}", usage::tokens(*n)));
                                                 }
                                                 move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx)
                                             }),
@@ -512,11 +512,16 @@ impl Workspace {
     /// agent nearest to one, every agent's in the tooltip, put in words only
     /// when it opens (this is drawn every frame).
     fn render_limits(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        // Those past their reset are left out as they are drawn: time passes them, nothing else tells.
+        fn live(at: u64, limits: &[meter::Limit], now: u64) -> impl Iterator<Item = &meter::Limit> {
+            limits.iter().filter(move |l| !l.stale(at, now))
+        }
+        let now = state::now();
+        let most = |at: u64, limits: &[meter::Limit]| live(at, limits, now).map(|l| l.used).fold(0., f32::max);
+        let (_, at, shown) = self.usage_shown.limits.iter().filter(|(_, at, l)| live(*at, l, now).next().is_some()).max_by(|a, b| most(a.1, &a.2).total_cmp(&most(b.1, &b.2)))?;
+        let text = live(*at, shown, now).map(|l| format!("{} {:.0}%", l.name, l.used)).collect::<Vec<_>>().join(" · ");
+        let color = if most(*at, shown) >= 90. { cx.theme().warning } else { cx.theme().muted_foreground };
         let limits = self.usage_shown.limits.clone();
-        let most = |limits: &[meter::Limit]| limits.iter().map(|l| l.used).fold(0., f32::max);
-        let shown = limits.iter().max_by(|a, b| most(&a.1).total_cmp(&most(&b.1)))?.1.clone();
-        let text = shown.iter().map(|l| format!("{} {:.0}%", l.name, l.used)).collect::<Vec<_>>().join(" · ");
-        let color = if most(&shown) >= 90. { cx.theme().warning } else { cx.theme().muted_foreground };
         Some(
             div()
                 .id("plan-limits")
@@ -525,7 +530,15 @@ impl Workspace {
                 .text_xs()
                 .text_color(color)
                 .child(text)
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(limits_told(&limits, state::now())).build(window, cx)),
+                .tooltip(move |window, cx| {
+                    let now = state::now();
+                    let live: Vec<(String, Vec<meter::Limit>)> = limits
+                        .iter()
+                        .map(|(name, at, l)| (name.clone(), l.iter().filter(|l| !l.stale(*at, now)).cloned().collect::<Vec<_>>()))
+                        .filter(|(_, l)| !l.is_empty())
+                        .collect();
+                    gpui_kit::component::tooltip::Tooltip::new(limits_told(&live, now)).build(window, cx)
+                }),
         )
     }
 

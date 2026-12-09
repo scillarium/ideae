@@ -241,6 +241,8 @@ impl Workspace {
                     false => tell(t, window, cx),
                 });
                 this.switch(&root, window, cx);
+                // Its limits are told under the new agent's name.
+                let _ = this.recount_usage();
                 let how = if resumed { " in the same session" } else { "" };
                 window.push_notification(Notification::info(format!("{} carries the task on{how}.", profile.name)), cx);
                 cx.notify();

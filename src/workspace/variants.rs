@@ -2330,7 +2330,7 @@ pub(crate) mod tests {
             let limits = vec![crate::meter::Limit { name: "5h".into(), used: 23., resets: crate::state::now() + 3600 }, crate::meter::Limit { name: "7d".into(), used: 41., resets: 1 }];
             let used = crate::usage::Usage { context: 170_000, recent: 495_000, limits, limits_at: 1, ..Default::default() };
             w.usage.insert(paths[0].clone(), (None, used));
-            w.recount_usage();
+            let _ = w.recount_usage();
             cx.notify();
         });
         // The screen draws with all of it on.
@@ -2486,7 +2486,7 @@ pub(crate) mod tests {
             let b = w.find(&paths[1]).unwrap();
             assert!(!w.in_space(0) && !w.shows(b.0, b.1) && w.active.is_none(), "another space: its task left the window");
             assert!(w.waiting_elsewhere(cx) >= 1, "that one waits there is a number by the switch");
-            assert_eq!(w.tokens_of_the_day(), 0, "what its agents took is not this space's");
+            assert_eq!(w.usage_shown.tokens, 0, "what its agents took is not this space's");
             let saved = w.snapshot(cx);
             assert_eq!((saved.space.as_deref(), saved.projects[0].space.as_deref()), (Some("Home"), Some("Work")), "by name, for older versions");
             assert_eq!((saved.space_id.as_deref(), saved.projects[0].space_id.as_deref()), (Some("h"), Some("w")));

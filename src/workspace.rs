@@ -341,12 +341,17 @@ impl Project {
 }
 
 /// What the title bar tells of the agents' usage (`Workspace::recount_usage`).
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct UsageShown {
     /// Tokens of the last day.
     pub tokens: u64,
-    /// The plan's limits by agent.
-    pub limits: Vec<(String, Vec<crate::meter::Limit>)>,
+    /// The same by agent, with more than one.
+    pub by_agent: Vec<(String, u64)>,
+    /// The plan's limits by agent, each with when it was told: those past their reset are left out where they are
+    /// drawn, as time passes them.
+    pub limits: std::rc::Rc<[(String, u64, Vec<crate::meter::Limit>)]>,
+    /// How many of them hold now: one fewer, a reset passed, and the bar is drawn again.
+    live: usize,
 }
 
 pub struct Workspace {
@@ -3485,28 +3490,48 @@ impl Workspace {
                     this.usage.insert(path, (written, usage));
                     cx.notify();
                 }
-                this.recount_usage();
+                // Read now and then: a limit whose reset passed goes from the bar though no transcript changed.
+                if this.recount_usage() {
+                    cx.notify();
+                }
             });
         })
         .detach();
     }
 
     /// The title bar's sums made again: after `usage` was read, the space switched, the settings (agents' names) changed.
-    pub fn recount_usage(&mut self) {
-        self.usage_shown = UsageShown { tokens: self.tokens_of_the_day(), limits: self.limits() };
+    /// Whether what it shows changed.
+    pub fn recount_usage(&mut self) -> bool {
+        let limits: std::rc::Rc<[_]> = self.limits_told().into();
+        let now = state::now();
+        let live = limits.iter().map(|(_, at, l)| l.iter().filter(|l| !l.stale(*at, now)).count()).sum();
+        let shown = UsageShown { tokens: self.tokens_of_the_day(), by_agent: self.tokens_by_agent(), limits, live };
+        let changed = shown != self.usage_shown;
+        self.usage_shown = shown;
+        changed
     }
 
     /// What all the tasks' agents took in the last day.
     pub fn tokens_of_the_day(&self) -> u64 {
         // Of the space in the window: what the others took is theirs to show.
-        self.usage.iter().filter(|(path, _)| self.find(path).is_none_or(|(pi, ti)| self.task_in_space(pi, ti))).map(|(_, (_, usage))| usage.recent).sum()
+        self.usage.iter().filter(|(path, _)| self.find(path).is_some_and(|(pi, ti)| self.task_in_space(pi, ti))).map(|(_, (_, usage))| usage.recent).sum()
     }
 
     /// The plan's limits the agents last told (Claude Code's status line,
     /// Codex's counts), by agent: the latest of each, those past their reset
     /// left out.
+    #[cfg(test)]
     pub fn limits(&self) -> Vec<(String, Vec<crate::meter::Limit>)> {
         let now = state::now();
+        self.limits_told()
+            .into_iter()
+            .map(|(name, at, limits)| (name, limits.into_iter().filter(|l| !l.stale(at, now)).collect::<Vec<_>>()))
+            .filter(|(_, limits)| !limits.is_empty())
+            .collect()
+    }
+
+    /// The latest limits each agent told, with when, stale or not.
+    fn limits_told(&self) -> Vec<(String, u64, Vec<crate::meter::Limit>)> {
         let mut by: std::collections::BTreeMap<String, (u64, &[crate::meter::Limit])> = Default::default();
         state::with_settings(|s| {
             for (path, (_, usage)) in self.usage.iter().filter(|(_, (_, usage))| !usage.limits.is_empty()) {
@@ -3519,10 +3544,7 @@ impl Workspace {
                 }
             }
         });
-        by.into_iter()
-            .map(|(name, (at, limits))| (name, limits.iter().filter(|l| !l.stale(at, now)).cloned().collect::<Vec<_>>()))
-            .filter(|(_, limits)| !limits.is_empty())
-            .collect()
+        by.into_iter().map(|(name, (at, limits))| (name, at, limits.to_vec())).collect()
     }
 
     /// The same by agent, with more than one: by profile name.
@@ -3761,7 +3783,7 @@ impl Workspace {
             }
         }
         crate::predict::settings_changed(&old, &new, cx);
-        self.recount_usage();
+        let _ = self.recount_usage();
         self.save_later(cx);
         cx.notify();
     }
