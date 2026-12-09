@@ -194,7 +194,14 @@ pub fn run(args: &[String]) -> i32 {
         }
     }
     let project = v["workspace"]["project_dir"].as_str().or_else(|| v["cwd"].as_str()).map(PathBuf::from);
-    let Some(command) = users_line(project.as_deref()) else { return 0 };
+    let Some(command) = users_line(project.as_deref()) else {
+        // Claude Code keeps the line's row: with none of the user's, what ideae was told fills it.
+        let line = default_line(&v);
+        if !line.is_empty() {
+            println!("\x1b[2m{line}\x1b[0m");
+        }
+        return 0;
+    };
     let mut shell = shell(&command);
     if let Some(cwd) = v["cwd"].as_str().map(Path::new).filter(|p| p.is_dir()) {
         shell.current_dir(cwd);
@@ -232,6 +239,33 @@ fn shell(command: &str) -> std::process::Command {
     }
 }
 
+/// The line shown when the user has none of their own: the model, how full
+/// its context is, what the session cost, the plan's limits.
+pub fn default_line(v: &Value) -> String {
+    let mut parts = Vec::new();
+    if let Some(name) = v["model"]["display_name"].as_str().filter(|n| !n.is_empty()) {
+        parts.push(name.to_string());
+    }
+    let window = v["context_window"]["context_window_size"].as_u64().unwrap_or(0);
+    let now = &v["context_window"]["current_usage"];
+    let n = |key: &str| now[key].as_u64().unwrap_or(0);
+    let context = match n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens") {
+        0 => v["context_window"]["total_input_tokens"].as_u64().unwrap_or(0),
+        held => held,
+    };
+    if window > 0 && context > 0 {
+        let size = if window % 1_000_000 == 0 { format!("{}M", window / 1_000_000) } else { format!("{}k", window / 1000) };
+        parts.push(format!("context {}% of {size}", (context * 100 / window).min(100)));
+    }
+    if let Some(usd) = v["cost"]["total_cost_usd"].as_f64().filter(|c| *c > 0.) {
+        parts.push(format!("${usd:.2}"));
+    }
+    if let Some((_, meter)) = of_status(v, 0) {
+        parts.extend(meter.limits.iter().map(|l| format!("{} {:.0}%", l.name, l.used)));
+    }
+    parts.join(" · ")
+}
+
 /// Git Bash, as Claude Code finds it: `CLAUDE_CODE_GIT_BASH_PATH`, else the
 /// bash beside git; never WSL's in System32.
 fn git_bash() -> Option<PathBuf> {
@@ -264,6 +298,20 @@ mod tests {
         let (_, bare) = of_status(&json!({ "session_id": "s-2" }), 0).unwrap();
         assert_eq!((bare.window, bare.cost, bare.limits.len()), (0, None, 0), "an API key's session: no limits, nothing guessed");
         assert!(of_status(&json!({}), 0).is_none());
+    }
+
+    #[test]
+    fn the_line_of_one_who_has_none() {
+        let v = json!({
+            "session_id": "s-1",
+            "model": { "id": "claude-opus-5-5", "display_name": "Opus" },
+            "cost": { "total_cost_usd": 7.4219 },
+            "context_window": { "context_window_size": 1_000_000, "total_input_tokens": 1, "current_usage": { "input_tokens": 2000, "cache_creation_input_tokens": 8000, "cache_read_input_tokens": 260_000, "output_tokens": 50 } },
+            "rate_limits": { "seven_day": { "used_percentage": 8, "resets_at": 1 } }
+        });
+        assert_eq!(default_line(&v), "Opus · context 27% of 1M · $7.42 · 7d 8%");
+        let first = json!({ "session_id": "s", "model": { "display_name": "Sonnet" }, "context_window": { "context_window_size": 200_000, "current_usage": null } });
+        assert_eq!(default_line(&first), "Sonnet", "before the first answer: nothing to count");
     }
 
     #[test]
