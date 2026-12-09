@@ -59,9 +59,9 @@ impl Mark {
         match self {
             Mark::Modified => "M",
             Mark::Added => "A",
-            Mark::Untracked => "U",
-            Mark::Conflict => "C",
-            Mark::Ignored => "I",
+            Mark::Untracked => "?",
+            Mark::Conflict => "U",
+            Mark::Ignored => "!",
             Mark::Deleted => "D",
         }
     }

@@ -921,7 +921,7 @@ whose it is.
   statuses that stand side by side (an agent's, a check's, a request's, a file's) in
   blue, sky blue, amber and vermilion of two lightnesses, which a test holds apart as
   protan and deutan eyes see them in every theme; and git's letter of a file (M, A,
-  U, C, I, D) beside its name wherever it is colored.
+  ? untracked, U a conflict, ! ignored, D) beside its name wherever it is colored.
 - Style (Settings → General → Look): Classic, dense, or Air, with more room;
   its colors are the theme's, a step lighter or darker for heads and groups.
   In both a diff marks its changed lines with a bar by their numbers, as the

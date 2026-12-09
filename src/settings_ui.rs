@@ -197,7 +197,7 @@ fn text_group(draft: &Draft, sizes: &Sizes, fonts: Vec<SharedString>, code_size:
         SettingField::number_input(
             NumberFieldOptions { min: f64::from(crate::ui_scale::LEAST_TEXT), max: f64::from(crate::ui_scale::MOST_TEXT), step: 1. },
             move |_| f64::from(crate::ui_scale::interface_text(&read.borrow())),
-            move |value, _| write.borrow_mut().interface_text = Some(value as f32).filter(|size| *size != system),
+            move |value, _| write.borrow_mut().interface_text = Some(value as f32).filter(|size| !crate::ui_scale::as_system(*size)),
         )
         .default_value(f64::from(system))
         .own(draft, "interface_text")
@@ -444,7 +444,7 @@ fn pages(
                     draft,
                     "color_blind",
                     "Red and green apart",
-                    "For eyes that confuse red and green: the theme's greens drawn blue and its reds orange, in the window, the diffs and the terminal; what a status tells (an agent's, a check's, a file's) in colors such eyes tell apart, blue and amber, light and dark; and the letter of what git says of a file beside its name (M, A, U, C, I, D). High Contrast is a theme of its own, above.",
+                    "For eyes that confuse red and green: the theme's greens drawn blue and its reds orange, in the window, the diffs and the terminal; what a status tells (an agent's, a check's, a file's) in colors such eyes tell apart, blue and amber, light and dark; and the letter of what git says of a file beside its name (M, A, ? untracked, U a conflict, ! ignored, D). High Contrast is a theme of its own, above.",
                     |s| s.color_blind,
                     |s, v| s.color_blind = v,
                 ))

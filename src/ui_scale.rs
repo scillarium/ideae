@@ -47,6 +47,10 @@ pub fn system_text() -> f32 {
 /// Reads how the system scales its text, off the UI thread, and draws the windows to it where Settings leaves the
 /// interface text to the system. GNOME's text scaling factor, Windows' text size; macOS has none of its own.
 pub fn read_system_text(cx: &mut App) {
+    // Under X11 GNOME puts its text scale in Xft.dpi, which gpui takes for the screen's scale: twice, else.
+    if cx.compositor_name() == "X11" || (cfg!(target_os = "linux") && cx.compositor_name() != "Wayland" && std::env::var_os("WAYLAND_DISPLAY").is_none()) {
+        return;
+    }
     let read = cx.background_spawn(async { system_text_scale() });
     cx.spawn(async move |cx| {
         let Some(scale) = read.await.filter(|scale| scale.is_finite() && *scale > 0. && *scale != 1.) else { return };
@@ -84,11 +88,21 @@ fn system_text_scale() -> Option<f32> {
     None
 }
 
-/// One step of the interface text: larger, smaller, or back to the system's.
+/// One step of the interface text: larger, smaller, or back to the system's. A step that reaches or passes the
+/// system's size (17.5 at GNOME's 1.25) stops there, and follows the system again.
 pub fn step(settings: &mut crate::state::Settings, by: Option<f32>) {
-    settings.interface_text = by
-        .map(|by| (interface_text(settings) + by).round().clamp(LEAST_TEXT, MOST_TEXT))
-        .filter(|size| *size != system_text());
+    let system = system_text();
+    settings.interface_text = by.and_then(|by| {
+        let now = interface_text(settings);
+        let next = (now + by).round().clamp(LEAST_TEXT, MOST_TEXT);
+        let passes = (now - system) * (next - system) <= 0. && now != system;
+        (!passes && !as_system(next)).then_some(next)
+    });
+}
+
+/// `size` is the system's interface text, as near as a whole point comes to it.
+pub fn as_system(size: f32) -> bool {
+    (size - system_text()).abs() < 0.5
 }
 
 /// Before the first window opens: no window to tell.
@@ -858,6 +872,15 @@ mod tests {
         assert_eq!(settings.interface_text, Some(MOST_TEXT), "no larger than the most");
         step(&mut settings, None);
         assert_eq!(settings.interface_text, None);
+        // GNOME's 1.25: 17.5 points, which whole steps never land on.
+        SYSTEM_TEXT.store(17.5f32.to_bits(), Ordering::Relaxed);
+        step(&mut settings, Some(1.));
+        assert_eq!(settings.interface_text, Some(19.));
+        step(&mut settings, Some(-1.));
+        assert_eq!(settings.interface_text, Some(18.));
+        step(&mut settings, Some(-1.));
+        assert_eq!(settings.interface_text, None, "a step past the system's size stops at it");
+        SYSTEM_TEXT.store(BASE_TEXT.to_bits(), Ordering::Relaxed);
 
         set_at_start(BASE_TEXT);
         let click = PlatformInput::MouseMove(MouseMoveEvent { position: point(px(300.), px(150.)), pressed_button: None, modifiers: Modifiers::default() });

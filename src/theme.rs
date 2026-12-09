@@ -439,10 +439,13 @@ fn words_on(own: Hsla, fills: [Hsla; 3], text: [Hsla; 2]) -> Option<(Hsla, [Hsla
 /// so the terminal sits flush with the panes, and Ayu's 16-color palette
 /// (Ghostty's "Ayu" / "Ayu Light") or Darcula's.
 pub fn terminal_colors(cx: &App) -> TerminalColors {
+    TerminalColors::from_ghostty_theme(&terminal_theme(cx)).unwrap_or_default()
+}
+
+/// `terminal_colors` as Ghostty's theme text.
+fn terminal_theme(cx: &App) -> String {
     let theme = Theme::global(cx);
-    // Red and green apart: the theme's own colors, which are moved apart, in place of a palette of its own.
-    let family = if color_blind() { "" } else { family(cx) };
-    let palette = match (family, theme.mode.is_dark()) {
+    let palette = match (family(cx), theme.mode.is_dark()) {
         ("High Contrast", true) => HIGH_CONTRAST_DARK.to_string(),
         ("High Contrast", false) => HIGH_CONTRAST_LIGHT.to_string(),
         ("Ayu", true) => AYU_DARK.to_string(),
@@ -460,12 +463,47 @@ pub fn terminal_colors(cx: &App) -> TerminalColors {
             palette
         }
     };
-    let text = format!(
-        "background = {}\nforeground = {}\n{palette}",
-        hex(theme.background),
-        hex(theme.foreground)
-    );
-    TerminalColors::from_ghostty_theme(&text).unwrap_or_default()
+    let palette = if color_blind() {
+        let least = if high_contrast(cx) { HIGH_CONTRAST } else { SIGNAL_CONTRAST };
+        apart_palette(&palette, theme.background, least)
+    } else {
+        palette
+    };
+    format!("background = {}\nforeground = {}\n{palette}", hex(theme.background), hex(theme.foreground))
+}
+
+/// A terminal's palette with Red and green apart: its reds (1, 9) vermilion and its greens (2, 10) sky blue, each
+/// legible, the greens a step of `apart_signals` away from the palette's own blue (4, 12) by how light they are, as
+/// `ls` draws a program and a folder: the least contrast beside a strong blue, the strong step beside a faint one.
+/// The rest as the palette has them.
+fn apart_palette(palette: &str, bg: Hsla, least: f32) -> String {
+    let entry = |line: &str| -> Option<(String, Hsla)> {
+        let (n, color) = line.strip_prefix("palette = ")?.split_once('=')?;
+        Some((n.trim().to_string(), serde_json::from_value(serde_json::Value::String(color.trim().to_string())).ok()?))
+    };
+    let colors: std::collections::HashMap<String, Hsla> = palette.lines().filter_map(entry).collect();
+    // A little over: the palette is written in hex, and its rounding takes some contrast off.
+    let least = least + 0.05;
+    let middle = least * APART_STEP.sqrt();
+    palette
+        .lines()
+        .map(|line| {
+            let moved = entry(line).and_then(|(n, color)| {
+                let color = match n.as_str() {
+                    "1" | "9" => legible(Hsla { h: 18. / 360., s: color.s.max(0.7), ..color }, bg, least),
+                    "2" | "10" => {
+                        let blue = colors.get(if n == "2" { "4" } else { "12" }).copied();
+                        let strong_blue = blue.is_some_and(|blue| contrast(blue, bg) >= middle);
+                        let step = if strong_blue { least } else { least * APART_STEP };
+                        at_contrast(Hsla { h: 200. / 360., s: color.s.max(0.7), ..color }, bg, step)
+                    }
+                    _ => return None,
+                };
+                Some(format!("palette = {n}={}", hex(color)))
+            });
+            moved.unwrap_or_else(|| line.to_string()) + "\n"
+        })
+        .collect()
 }
 
 fn hex(color: Hsla) -> String {
@@ -1002,6 +1040,20 @@ mod apart_tests {
                     ] {
                         let seen = apart(a, b);
                         assert!(seen >= least, "{name}: {what} look alike to protan or deutan eyes ({seen:.3})");
+                    }
+                    let text = super::terminal_theme(cx);
+                    let color = |n: &str| -> Hsla {
+                        let line = text.lines().find(|line| line.starts_with(&format!("palette = {n}="))).unwrap();
+                        serde_json::from_value(serde_json::Value::String(line.rsplit('=').next().unwrap().to_string())).unwrap()
+                    };
+                    let (bg, least) = (Theme::global(cx).background, if family.name == "High Contrast" { 7. } else { 4.5 });
+                    for n in ["1", "2", "9", "10"] {
+                        let read = super::contrast(color(n), bg);
+                        assert!(read >= least - 0.01, "{name}: the terminal's color {n} reads at {read:.2}");
+                    }
+                    for (green, blue) in [("2", "4"), ("10", "12")] {
+                        let seen = apart(color(green), color(blue));
+                        assert!(seen >= 0.06, "{name}: the terminal's {green} and {blue} look alike to protan or deutan eyes ({seen:.3})");
                     }
                 }
             }
