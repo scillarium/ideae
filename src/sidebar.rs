@@ -2325,7 +2325,7 @@ impl Workspace {
                     .tooltip({
                         let what = "A question asked aside";
                         let told: SharedString = if closed {
-                            format!("{what}, closed: a click opens it again, its conversation goes on").into()
+                            format!("{what}, closed {}: a click opens it again, its conversation goes on", crate::local_time::full(q.closed)).into()
                         } else {
                             answer_shown(&q.answer).unwrap_or_else(|| format!("{what}: a double click renames it")).into()
                         };
@@ -3268,6 +3268,9 @@ impl Workspace {
                 crate::usage::tokens(usage.spent()),
                 crate::usage::tokens(usage.recent)
             ));
+        }
+        if t.last_active > 0 {
+            told.push_str(&format!("\nLast active {}", crate::local_time::full(t.last_active)));
         }
         // Its last words, the start of them: a whole answer would cover the window.
         if let Some(said) = said {
