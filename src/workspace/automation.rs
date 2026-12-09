@@ -177,7 +177,11 @@ impl Workspace {
     /// `then` with whether the commands may run: those kept for yourself
     /// may; a file's once you said so for that version of them, asked the
     /// first time.
+    /// A chat's never: its folder is whatever its agent wrote (chats.rs).
     fn trusting(&mut self, path: &Path, resolved: &Resolved, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static) {
+        if self.is_chat(path) {
+            return then(self, false, window, cx);
+        }
         let key = project_config::trust_key(&resolved.config.task).filter(|_| resolved.from_file);
         let Some((key, pi)) = key.zip(self.find(path).map(|(pi, _)| pi)) else {
             return then(self, true, window, cx);
@@ -243,7 +247,7 @@ impl Workspace {
     /// next to the agent. Without one, a project that installs something
     /// is told it could.
     pub(super) fn task_made(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((pi, _)) = self.find(path) else { return };
+        let Some((pi, _)) = self.find(path).filter(|&(pi, _)| !self.projects[pi].chats) else { return };
         let (root, project) = (path.to_path_buf(), self.projects[pi].path.clone());
         cx.spawn_in(window, async move |this, cx| {
             let job_root = root.clone();
@@ -272,7 +276,7 @@ impl Workspace {
     /// An agent's turn ended: the project's check runs on what it left.
     pub(super) fn after_turn(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(path) else { return };
-        if self.projects[pi].tasks[ti].side.is_some() {
+        if self.projects[pi].tasks[ti].side.is_some() || self.projects[pi].chats {
             return;
         }
         let variant = !self.projects[pi].tasks[ti].group.is_empty();
@@ -402,7 +406,7 @@ impl Workspace {
     pub(super) fn teardown(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(path) else { return };
         let t = &self.projects[pi].tasks[ti];
-        if t.main || t.side.is_some() || self.auto.tearing.contains_key(path) {
+        if t.main || t.side.is_some() || self.projects[pi].chats || self.auto.tearing.contains_key(path) {
             return;
         }
         let slot = t.port_slot;
@@ -458,7 +462,7 @@ impl Workspace {
     /// is there to ask.
     pub(super) fn teardown_at_quit(&mut self) {
         let mut runs = Vec::new();
-        for p in &self.projects {
+        for p in self.projects.iter().filter(|p| !p.chats) {
             // A remote task whose host cannot be asked now is left: nobody waits on a dead link.
             for t in p.tasks.iter().filter(|t| t.view.is_some() && !t.main && t.side.is_none() && !self.auto.tearing.contains_key(&t.path) && crate::hostfs::reachable(&t.path)) {
                 let (root, trusted, slot) = (t.path.clone(), p.trusted.clone(), t.port_slot);

@@ -892,6 +892,7 @@ impl TaskView {
         }
         // Its tickets, for the first agent and shell as for those started later (terminal_env).
         task_env.extend(ticket_env(&links));
+        task_env.extend(crate::workspace::chats::ceiling_env(&root));
         let weak = cx.weak_entity();
         let changes = cx.new(|cx| ChangesView::new(root.clone(), weak.clone(), window, cx));
         let history = cx.new(|cx| HistoryView::new(root.clone(), weak, cx));
@@ -1751,6 +1752,7 @@ impl TaskView {
             env.extend(crate::browser::task_env(&self.root));
         }
         env.extend(ticket_env(&self.links));
+        env.extend(crate::workspace::chats::ceiling_env(&self.root));
         env
     }
 
@@ -2575,6 +2577,9 @@ impl TaskView {
 
     /// The panel comes up and the keyboard stays where it is.
     pub fn reveal_side_panel(&mut self, which: usize, cx: &mut Context<Self>) {
+        if !self.offers(strip::PANES[which.min(strip::PANES.len() - 1)]) {
+            return;
+        }
         self.side_over = true;
         self.keyed = strip::PANES[which.min(strip::PANES.len() - 1)];
         self.open_panel(self.keyed, cx);
@@ -2747,6 +2752,10 @@ impl TaskView {
     /// Shows the Changes or History tab, opening it in the pane you are in
     /// when it is not open yet.
     fn show_tab(&mut self, pick: impl Fn(&TabKind) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A chat's git is out of sight.
+        if self.chat {
+            return;
+        }
         let ix = match self.tabs.iter().position(|t| pick(&t.kind)) {
             Some(ix) => ix,
             None => {

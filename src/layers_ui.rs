@@ -37,6 +37,9 @@ pub struct ProjectDraft {
     pub space: Option<String>,
     pub settings: Overrides,
     pub team: Overrides,
+    /// The chats' (workspace/chats.rs): kept in its place, by which the
+    /// others are found, and not offered as a project's page.
+    pub chats: bool,
 }
 
 /// The layers under Global as the dialog edits them, applied on Save.
@@ -104,7 +107,7 @@ impl Layers {
     pub fn overridden(&self, id: &str) -> Option<String> {
         let mut who: Vec<String> = Vec::new();
         who.extend(self.spaces.iter().filter(|s| s.settings.is_set(id)).map(|s| format!("space {}", s.name)));
-        who.extend(self.projects.iter().filter(|p| p.settings.is_set(id) || p.team.is_set(id)).map(|p| format!("project {}", p.name)));
+        who.extend(self.projects.iter().filter(|p| !p.chats && (p.settings.is_set(id) || p.team.is_set(id))).map(|p| format!("project {}", p.name)));
         match who.len() {
             0 => None,
             1..=3 => Some(format!("Set otherwise by {}: edit it there, or reset it there.", who.join(", "))),
@@ -143,9 +146,9 @@ pub fn switch(layers: &LayersDraft, scope: &Rc<Cell<Scope>>) -> impl IntoElement
                 menu = go(menu, Scope::Space(si), format!("Space: {}", s.name));
             }
         }
-        if !all.projects.is_empty() {
+        if all.projects.iter().any(|p| !p.chats) {
             menu = menu.separator();
-            for (pi, p) in all.projects.iter().enumerate() {
+            for (pi, p) in all.projects.iter().enumerate().filter(|(_, p)| !p.chats) {
                 menu = go(menu, Scope::Project(pi), format!("Project: {}", p.name));
             }
         }

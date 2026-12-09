@@ -119,9 +119,10 @@ impl CodeHost for GitLab {
     /// Each comment a discussion on its line; the text a note of its own;
     /// Approve an approval. GitLab has no "request changes" of a review:
     /// that is said in the text.
-    fn post_review(&self, _root: &Path, pr: &Pr, refs: &super::ReviewRefs, event: super::ReviewEvent, body: &str, comments: &[super::ReviewComment]) -> Result<String, IntError> {
+    /// One call each: failed at one, those before it are told as posted.
+    fn post_review(&self, _root: &Path, pr: &Pr, refs: &super::ReviewRefs, event: super::ReviewEvent, body: &str, comments: &[super::ReviewComment]) -> Result<String, super::ReviewFailed> {
         let mr = format!("{}/merge_requests/{}", self.project(), pr.number);
-        for c in comments {
+        for (posted, c) in comments.iter().enumerate() {
             let old_path = if c.old_path.is_empty() { &c.path } else { &c.old_path };
             let mut position = serde_json::json!({
                 "position_type": "text",
@@ -137,18 +138,20 @@ impl CodeHost for GitLab {
                     position["old_line"] = old.into();
                 }
             }
-            self.api_json("POST", &format!("{mr}/discussions"), &serde_json::json!({ "body": c.body, "position": position }))?;
+            self.api_json("POST", &format!("{mr}/discussions"), &serde_json::json!({ "body": c.body, "position": position }))
+                .map_err(|error| super::ReviewFailed { error, comments_posted: posted })?;
         }
+        let all = |error| super::ReviewFailed { error, comments_posted: comments.len() };
         let body = match event {
             super::ReviewEvent::RequestChanges if body.trim().is_empty() => "Changes requested.".to_string(),
             super::ReviewEvent::RequestChanges => format!("Changes requested.\n\n{body}"),
             _ => body.to_string(),
         };
         if !body.trim().is_empty() {
-            self.api_json("POST", &format!("{mr}/notes"), &serde_json::json!({ "body": body }))?;
+            self.api_json("POST", &format!("{mr}/notes"), &serde_json::json!({ "body": body })).map_err(all)?;
         }
         if event == super::ReviewEvent::Approve {
-            self.api("POST", &format!("{mr}/approve"), &[])?;
+            self.api("POST", &format!("{mr}/approve"), &[]).map_err(all)?;
         }
         Ok(pr.url.clone())
     }
@@ -678,6 +681,47 @@ esac
         std::fs::remove_file(&log).unwrap();
         gl.post_review(root, &pr, &refs, super::super::ReviewEvent::Approve, "", &[]).unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), "POST projects/g%2Fa/merge_requests/9/approve", "no empty note, an approval");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A review whose second comment is refused: the first is told as
+    /// posted, so a retry sends the others alone; one refused after all its
+    /// comments went on tells them all.
+    #[cfg(unix)]
+    #[test]
+    fn a_review_failed_part_way_tells_what_was_posted() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("ideae-glab-part-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (script, log) = (dir.join("glab"), dir.join("calls"));
+        std::fs::write(
+            &script,
+            format!(
+                r#"#!/bin/sh
+body=""
+case " $* " in *" --input - "*) body=$(cat) ;; esac
+case "$body" in *refused*) echo "500 Internal Server Error" >&2; exit 1 ;; esac
+printf '%s %s %s\n' "$5" "$6" "$body" >> '{}'
+echo '{{}}'
+"#,
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let gl = GitLab { program: script.display().to_string(), host: "gitlab.example.com".into(), path: "g/a".into() };
+        let pr = Pr { number: 9, url: "https://gitlab.example.com/g/a/-/merge_requests/9".into(), state: crate::pr::PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: crate::pr::Review::Waiting, conflicts: false, target: "main".into() };
+        let refs = super::super::ReviewRefs { base: "b".into(), start: "s".into(), head: "h".into() };
+        let comment = |line: usize, body: &str| super::super::ReviewComment { path: "a.rs".into(), line, body: body.into(), note: line, ..Default::default() };
+        let comments = [comment(1, "first"), comment(2, "refused here"), comment(3, "third")];
+        let failed = gl.post_review(Path::new("/nowhere"), &pr, &refs, super::super::ReviewEvent::Comment, "", &comments).unwrap_err();
+        assert_eq!(failed.comments_posted, 1);
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1, "the third not tried after the second failed");
+        let failed = gl.post_review(Path::new("/nowhere"), &pr, &refs, super::super::ReviewEvent::Comment, "refused text", &comments[2..]).unwrap_err();
+        assert_eq!(failed.comments_posted, 1, "its comment on, its text refused");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.matches("\"first\"").count(), 1, "{calls}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

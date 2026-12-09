@@ -209,7 +209,7 @@ impl Workspace {
             projects: self
                 .projects
                 .iter()
-                .map(|p| ProjectDraft { path: p.path.clone(), name: p.name.clone(), space: p.space.clone(), settings: p.settings.clone(), team: p.team.clone() })
+                .map(|p| ProjectDraft { path: p.path.clone(), name: p.name.clone(), space: p.space.clone(), settings: p.settings.clone(), team: p.team.clone(), chats: p.chats })
                 .collect(),
         }
     }

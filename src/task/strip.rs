@@ -176,8 +176,33 @@ impl TaskView {
         }
     }
 
+    /// Whether the task has the panel: a chat's git is out of sight, its
+    /// changes with it.
+    pub(super) fn offers(&self, pane: RightPane) -> bool {
+        !(self.chat && pane == RightPane::Changes)
+    }
+
+    /// A chat's side without what it does not offer: Files in its place.
+    pub(crate) fn set_chat(&mut self, chat: bool, cx: &App) {
+        self.chat = chat;
+        if !chat {
+            return;
+        }
+        let had = self.side.iter().any(Option::is_some);
+        self.side = self.side.map(|pane| pane.filter(|pane| self.offers(*pane)));
+        if had && !self.side.contains(&Some(RightPane::Files)) {
+            self.side[usize::from(Self::below(RightPane::Files, cx))] = Some(RightPane::Files);
+        }
+        if !self.offers(self.keyed) {
+            self.keyed = RightPane::Files;
+        }
+    }
+
     /// The panel takes its half of the side, in place of the one there.
     pub(super) fn open_panel(&mut self, pane: RightPane, cx: &mut Context<Self>) {
+        if !self.offers(pane) {
+            return;
+        }
         let half = usize::from(Self::below(pane, cx));
         self.side[half] = Some(pane);
         self.side[1 - half] = self.side[1 - half].filter(|other| *other != pane);
@@ -291,7 +316,7 @@ impl TaskView {
         };
         let mut halves = [half(false, cx), half(true, cx)];
         let tabs_mark = crate::state::with_settings(|s| s.tabs_in_side);
-        for pane in PANES.into_iter().filter(|pane| *pane != RightPane::Tabs || tabs_mark) {
+        for pane in PANES.into_iter().filter(|pane| (*pane != RightPane::Tabs || tabs_mark) && self.offers(*pane)) {
             let shown = self.panel_shown(pane);
             let below = Self::below(pane, cx);
             // What can be told without the panel: how many files changed (green when some are staged), how many services run.

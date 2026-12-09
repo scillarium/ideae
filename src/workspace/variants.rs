@@ -634,6 +634,10 @@ impl Workspace {
     /// Asks what to tell one more agent about a task that is there
     /// already: a task on its own becomes variant A of a group.
     pub fn another_variant_dialog(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        // A chat is tried once: variants are of a project's work.
+        if self.find(path).is_some_and(|(pi, _)| self.projects[pi].chats) {
+            return;
+        }
         let Some(entry) = self.entry_mut(path) else { return };
         if entry.main || entry.busy.is_some() {
             return;

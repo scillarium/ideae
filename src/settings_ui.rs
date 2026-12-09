@@ -1878,7 +1878,7 @@ fn open_layered(
                 // The dialog is as tall as the window lets it; the pages scroll inside.
                 let height = (window.viewport_size().height - px(260.)).clamp(px(200.), px(620.));
                 let now = scope.get();
-                let layered = !layers.borrow().spaces.is_empty() || !layers.borrow().projects.is_empty();
+                let layered = !layers.borrow().spaces.is_empty() || layers.borrow().projects.iter().any(|p| !p.chats);
                 // Each layer its own pages, and its own place in them.
                 let (id, pages): (SharedString, Vec<SettingPage>) = match now {
                     Scope::Global => ("settings".into(), pages(&draft, &layers, &look, dark_now, &recording, &catcher, &sizes, fonts, code_size, &fill)),
@@ -2291,6 +2291,7 @@ mod tests {
                 space: Some("w".into()),
                 settings: Overrides { pull_requests: Some(false), ..Default::default() },
                 team: Overrides::default(),
+                chats: false,
             }],
         };
         cx.update_window(handle, |_, window, cx| {
