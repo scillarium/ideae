@@ -462,6 +462,8 @@ pub struct Workspace {
     /// Of those pairs, the files a merge of the two would leave in conflict.
     clashes: std::collections::HashMap<(PathBuf, PathBuf), std::sync::Arc<Vec<String>>>,
     clash_read: std::sync::Arc<std::sync::Mutex<git::ClashCache>>,
+    /// What Insights follows as it happens, and its new findings by project.
+    pub(crate) insight: insights::Watch,
     /// When each project's base branch was last fetched in the background.
     fetched: std::collections::HashMap<PathBuf, std::time::Instant>,
     /// Integrations whose reading went wrong this run: told once, and left
@@ -937,6 +939,10 @@ impl Workspace {
                     if n % 28_800 == 5 {
                         this.clean_up_archives(cx);
                     }
+                    // Hourly, the first two minutes after start: new insights of each project.
+                    if n % 1_200 == 40 {
+                        this.count_new_insights(cx);
+                    }
                     // Hourly, the first soon after start: deferred tasks whose day came.
                     if n % 1_200 == 7 {
                         this.wake_deferred(window, cx);
@@ -1069,6 +1075,7 @@ impl Workspace {
             pairs: Default::default(),
             clashes: Default::default(),
             clash_read: Default::default(),
+            insight: Default::default(),
             fetched: Default::default(),
             ticket_trouble: Default::default(),
             build: crate::build_watch::BuildWatch::new(),
@@ -1776,6 +1783,7 @@ impl Workspace {
                     }
                 }
                 for (path, pr) in found {
+                    this.note_ci(&path, pr.as_ref());
                     if let Some(old) = this.find(&path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].pr.clone()) {
                         this.request_changed(&path, &old, pr.as_ref(), window, cx);
                     }
@@ -3134,6 +3142,9 @@ impl Workspace {
         if let (true, None, Some(prompt)) = (event.event == "UserPromptSubmit", event.replayed, event.said.as_deref()) {
             self.prompt_sent(&event.task.clone(), prompt, cx);
         }
+        if event.replayed.is_none() {
+            self.watch_permission(&event);
+        }
         let Some(status) = event.status() else { return };
         let Some((pi, ti)) = self.find(&event.task) else { return };
         let entry = &self.projects[pi].tasks[ti];
@@ -4199,7 +4210,7 @@ mod base_hint_tests {
     /// default).
     #[test]
     fn a_task_s_base_is_its_request_s_then_its_project_s() {
-        let pr = |target: &str| Pr { number: 1, url: "u".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), conflicts: false, target: target.into() };
+        let pr = |target: &str| Pr { number: 1, url: "u".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), conflicts: false, target: target.into(), failed: Vec::new() };
         assert_eq!(super::base_hint(Some(&pr("production")), "develop").as_deref(), Some("production"));
         assert_eq!(super::base_hint(Some(&pr("")), " develop ").as_deref(), Some("develop"), "a request that does not say");
         assert_eq!(super::base_hint(None, "develop").as_deref(), Some("develop"));

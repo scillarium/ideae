@@ -220,6 +220,7 @@ impl Workspace {
             let Some(found) = found else { return };
             let _ = this.update(cx, |this, cx| {
                 if found != this.clashes {
+                    this.note_clashes(&found);
                     this.clashes = found;
                     this.find_shared();
                     cx.notify();

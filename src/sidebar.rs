@@ -1863,7 +1863,7 @@ impl Workspace {
             })
             .separator()
             .when(!chats, |menu| {
-                menu.item(PopupMenuItem::new("Insights…").icon(menu_icon("lightbulb")).on_click(move |_, window, cx| {
+                menu.item(PopupMenuItem::new("Insights").icon(menu_icon("lightbulb")).on_click(move |_, window, cx| {
                     let _ = insights.update(cx, |w, cx| w.insights(pi, window, cx));
                 }))
             })
@@ -2025,6 +2025,7 @@ impl Workspace {
         let name: SharedString = p.name.clone().into();
         let running = p.tasks.iter().filter(|t| t.view.as_ref().is_some_and(|v| v.read(cx).runs_own_agent())).count();
         let questions = p.tasks.iter().flat_map(|t| &t.questions).filter(|q| q.closed == 0).count();
+        let new_insights = if self.is_presenting() { 0 } else { self.new_insights(pi) };
         let group = SharedString::from(format!("project-group-{pi}"));
         let muted = cx.theme().muted_foreground;
         let this = cx.weak_entity();
@@ -2106,6 +2107,29 @@ impl Workspace {
                             }))
                         })
                         .child(text),
+                )
+            })
+            // Findings of Insights since its tab was last opened: a number, no color.
+            .when(new_insights > 0, |s| {
+                s.child(
+                    h_flex()
+                        .id(SharedString::from(format!("project-insights-{pi}")))
+                        .test_support()
+                        .flex_none()
+                        .gap_0p5()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(svg().path("side-icons/lightbulb.svg").size(spx(12.)).text_color(muted))
+                        .child(new_insights.to_string())
+                        .tooltip(move |window, cx| {
+                            let text = if new_insights == 1 { "1 new finding in Insights".to_string() } else { format!("{new_insights} new findings in Insights") };
+                            gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.insights(pi, window, cx);
+                        })),
                 )
             })
             // Folded, what is inside it at the right edge; that it opens, the pointer tells.

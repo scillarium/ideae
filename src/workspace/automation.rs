@@ -234,7 +234,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn view_of(&self, path: &Path) -> Option<Entity<TaskView>> {
+    pub(super) fn view_of(&self, path: &Path) -> Option<Entity<TaskView>> {
         let (pi, ti) = self.find(path)?;
         self.projects[pi].tasks[ti].view.clone()
     }
@@ -354,6 +354,10 @@ impl Workspace {
         if let TaskEvent::Kept = event {
             self.save_later(cx);
             return cx.notify();
+        }
+        if let TaskEvent::Checked { failed, command, line } = event {
+            let root = view.read(cx).root.clone();
+            return self.note_check(&root, *failed, command, line);
         }
         if let TaskEvent::ReviewBeforePush = event {
             let root = view.read(cx).root.clone();

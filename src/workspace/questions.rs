@@ -180,6 +180,17 @@ impl Workspace {
         .detach();
     }
 
+    /// A question of the project's main thread asked by ideae (Insights'
+    /// Ask the agent why), named `title`, in view once asked.
+    pub(super) fn ask_about(&mut self, pi: usize, prompt: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        let then: AskedThen = Box::new(move |this, main, n, _, cx| {
+            if let Some(n) = n {
+                this.rename_question(main, n, title.clone(), cx);
+            }
+        });
+        self.ask(pi, prompt, String::new(), None, Some(then), false, window, cx);
+    }
+
     /// A question of the project's main thread going on from another
     /// agent's conversation (a chat's): in view once asked.
     #[allow(clippy::too_many_arguments)]

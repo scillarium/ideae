@@ -1376,7 +1376,7 @@ impl TaskView {
             }
             // What it cost, counted for its profile's day.
             if let (Some(cost), Some(session), Some(profile)) = (usage.cost.as_deref().and_then(crate::acp::spend::usd), &thread.session, &profile) {
-                crate::acp::spend::record(profile, session, cost);
+                crate::acp::spend::record(profile, session, cost, &self.root);
             }
         }
         let session = thread.session.clone();
