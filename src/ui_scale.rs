@@ -93,7 +93,16 @@ pub fn step(settings: &mut crate::state::Settings, by: Option<f32>) {
 
 /// Before the first window opens: no window to tell.
 pub fn set_at_start(size: f32) {
-    FACTOR.store(factor_for(size).to_bits(), Ordering::Relaxed);
+    store(factor_for(size));
+}
+
+/// Here and in the platform's own windows, where the input method is told places the wrapper does not see.
+fn store(factor: f32) {
+    FACTOR.store(factor.to_bits(), Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    gpui_macos::INTERFACE_SCALE.store(factor.to_bits(), Ordering::Relaxed);
+    #[cfg(target_os = "linux")]
+    gpui_linux::INTERFACE_SCALE.store(factor.to_bits(), Ordering::Relaxed);
 }
 
 /// Draws every window with an interface text of `size` points, from the next frame.
@@ -102,7 +111,7 @@ pub fn set(size: f32, cx: &mut App) {
     if factor == self::factor() {
         return;
     }
-    FACTOR.store(factor.to_bits(), Ordering::Relaxed);
+    store(factor);
     for window in cx.windows() {
         // As a move to a screen of another density: gpui reads the size and the scale again and draws anew.
         let _ = window.update(cx, |_, window, cx| window.bounds_changed(cx));
