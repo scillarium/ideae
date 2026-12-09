@@ -384,6 +384,7 @@ impl Workspace {
                                     *chosen.borrow_mut() = Some(pick.clone());
                                     let text = review_prompt(&pick, &integrations, &base, review_method(thorough.get(), &team_method));
                                     refill(&prompt, &filled, text, window, cx);
+                                    window.refresh();
                                 }),
                         );
                     }

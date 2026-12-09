@@ -55,9 +55,11 @@ much each matters), to read, change or drop as your own. **Post review…** in
 Changes (a task whose request is open) posts them on the request in one go,
 with a text and a verdict you click: Comment, Request changes or Approve,
 never chosen for you. Those on lines of the request's diff go on their lines
-of its last commit (fetched when not here), those on removed lines on the
-old side; the others are told in the text. The worktree must be at that
-commit: with new ones pushed since, Review again comes first. GitHub takes it as one review; GitLab as a
+of its last commit (fetched when not here), one on removed lines on that
+line of the old side when the request's base has its text there; the
+others are told in the text. The worktree must be at that commit, the
+commented files without changes of their own: with new commits pushed
+since, Review again comes first. GitHub takes it as one review; GitLab as a
 discussion on each line, the text as a note (Request changes said in it:
 GitLab has none) and an approval. Posted, they leave Changes and come back
 as the request's threads.

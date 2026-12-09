@@ -106,14 +106,10 @@ impl AgentState {
             }
         }
         match (event.event.as_str(), status) {
-            ("SessionStart", _) if event.said.is_some() => {
-                self.cut_off = event.said.clone();
-                self.asks = None;
-                self.pending = None;
-                self.calls.clear();
-                self.looping = None;
-            }
             ("SessionStart" | "UserPromptSubmit", _) => {
+                if event.event == "SessionStart" && event.said.is_some() {
+                    self.cut_off = event.said.clone();
+                }
                 self.said = None;
                 self.asks = None;
                 self.pending = None;

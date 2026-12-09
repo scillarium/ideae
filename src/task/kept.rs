@@ -317,8 +317,9 @@ fn new_results(root: &std::path::Path, since: u64) -> Vec<String> {
     let out = root.join(ideae_core::out::OUT);
     let mut found: Vec<(u64, String)> = Vec::new();
     if crate::hosts::is_remote(root) {
-        let since = format!("@{}", since.saturating_sub(1));
-        let Ok(listed) = crate::hostfs::run(root, "find", &[ideae_core::out::OUT, "-maxdepth", "3", "-type", "f", "-newermt", &since], &[], None) else { return Vec::new() };
+        // By the host's own clock (it may differ from this machine's), and as BSD's find asks too.
+        let minutes = (ideae_core::cut::now().saturating_sub(since) / 60 + 1).to_string();
+        let Ok(listed) = crate::hostfs::run(root, "find", &[ideae_core::out::OUT, "-maxdepth", "3", "-type", "f", "-mmin", &format!("-{minutes}")], &[], None) else { return Vec::new() };
         found = String::from_utf8_lossy(&listed.stdout).lines().filter(|l| !l.trim().is_empty()).map(|l| (0, l.trim().trim_start_matches("./").to_string())).collect();
     } else {
         let mut dirs = vec![(out, 0)];

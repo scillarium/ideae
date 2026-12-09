@@ -208,8 +208,11 @@ pub struct ToPost {
     pub start: Option<usize>,
     pub line: usize,
     pub text: String,
-    /// On lines the request removes: told in the review's text.
+    /// On lines the request removes: on its old side when they are there
+    /// as the note has them, else told in the review's text.
     pub removed: bool,
+    /// The lines it is about, as Changes showed them.
+    pub code: String,
 }
 
 /// A file of a unified diff as a review sees it.
@@ -294,17 +297,24 @@ pub fn commentable(diff: &str) -> std::collections::HashMap<String, Vec<(usize, 
 
 /// The notes that lie on lines of the diff, to go on them, and the text of
 /// the review with the others told in it, where they are.
-pub fn place_notes(notes: &[ToPost], diff: &str, body: &str) -> (Vec<crate::integrations::ReviewComment>, String) {
+/// `old_line` reads a line of a file before the request (its old name,
+/// counted from 1): a note on removed lines goes on them only when that
+/// line is its own, as Changes may have numbered them from another base.
+pub fn place_notes(notes: &[ToPost], diff: &str, body: &str, old_line: impl Fn(&str, usize) -> Option<String>) -> (Vec<crate::integrations::ReviewComment>, String) {
     let (files, olds) = diff_files(diff);
     let mut on_lines = Vec::new();
     let mut elsewhere = Vec::new();
     for note in notes {
-        let start = note.start.filter(|s| *s < note.line);
+        // On removed lines, one line: where a selection began may be of the other side.
+        let start = note.start.filter(|s| *s < note.line && !note.removed);
         let within = |ranges: &[(usize, usize)]| ranges.iter().any(|(a, b)| (*a..=*b).contains(&note.line) && start.is_none_or(|s| (*a..=*b).contains(&s)));
         let file = files.get(&note.path).filter(|_| !note.removed);
         let fits = file.is_some_and(|f| within(&f.ranges));
         // On removed lines: of the old side, by the file's old name or its new one.
-        let old = note.removed.then(|| olds.get(&note.path).map(|o| (note.path.clone(), o)).or_else(|| olds.iter().find(|(_, o)| o.new_path.as_deref() == Some(note.path.as_str())).map(|(k, o)| (k.clone(), o)))).flatten().filter(|(_, o)| within(&o.ranges));
+        let old = note.removed.then(|| olds.get(&note.path).map(|o| (note.path.clone(), o)).or_else(|| olds.iter().find(|(_, o)| o.new_path.as_deref() == Some(note.path.as_str())).map(|(k, o)| (k.clone(), o)))).flatten().filter(|(_, o)| within(&o.ranges)).filter(|(old_path, _)| {
+            let own = note.code.lines().last().map(str::trim).filter(|l| !l.is_empty());
+            own.is_some_and(|own| old_line(old_path, note.line).is_some_and(|there| there.trim() == own))
+        });
         if let Some((old_path, side)) = old {
             on_lines.push(crate::integrations::ReviewComment {
                 path: side.new_path.clone().unwrap_or_else(|| old_path.clone()),
@@ -370,10 +380,21 @@ pub fn post_review(root: &Path, pr: &Pr, event: crate::integrations::ReviewEvent
             "this worktree is not at the request's last commit: its lines would be off there".into()
         });
     }
+    // Changes numbers its lines by the files as they are, uncommitted edits included.
+    if !notes.is_empty() {
+        let edited = crate::git::run(root, "git", &["-c", "core.quotePath=false", "diff", "--name-only", "HEAD"])?;
+        if let Some(path) = edited.lines().find(|f| notes.iter().any(|n| n.path == *f)) {
+            return Err(format!("{path} has uncommitted changes: the lines of its comments would be off on the request"));
+        }
+    }
     // GitHub's diff of a request is from where it left its base.
     let base = if refs.base.is_empty() { crate::git::run(root, "git", &["merge-base", &refs.start, &refs.head])? } else { refs.base.clone() };
     let diff = crate::git::run(root, "git", &["-c", "core.quotePath=false", "diff", "-U3", "--no-color", "--no-ext-diff", base.trim(), &refs.head])?;
-    let (comments, text) = place_notes(notes, &diff, body);
+    let old_line = |path: &str, line: usize| -> Option<String> {
+        let text = crate::git::run(root, "git", &["show", &format!("{}:{path}", base.trim())]).ok()?;
+        text.lines().nth(line.checked_sub(1)?).map(str::to_string)
+    };
+    let (comments, text) = place_notes(notes, &diff, body, old_line);
     let url = host.post_review(root, pr, &refs, event, &text, &comments).map_err(|e| e.to_string())?;
     Ok((url, comments.len()))
 }
@@ -388,10 +409,18 @@ mod review_tests {
     /// that stays, and of one deleted; one outside the hunks into the text.
     #[test]
     fn a_note_on_removed_lines_goes_on_the_old_side() {
-        let removed = |path: &str, line: usize| ToPost { path: path.into(), start: None, line, text: "t".into(), removed: true };
-        let (on_lines, text) = place_notes(&[removed("src/a.rs", 40), removed("gone.rs", 2), removed("src/a.rs", 90)], DIFF, "");
-        let got: Vec<_> = on_lines.iter().map(|c| (c.path.as_str(), c.old_path.as_str(), c.line, c.left)).collect();
-        assert_eq!(got, [("src/a.rs", "src/a.rs", 40, true), ("gone.rs", "gone.rs", 2, true)]);
+        let removed = |path: &str, line: usize, code: &str| ToPost { path: path.into(), start: Some(1), line, text: "t".into(), removed: true, code: code.into() };
+        let old = |path: &str, line: usize| match (path, line) {
+            ("src/a.rs", 40) => Some("old".to_string()),
+            ("src/a.rs", 41) => Some("other".to_string()),
+            ("gone.rs", 2) => Some("y".to_string()),
+            _ => None,
+        };
+        let notes = [removed("src/a.rs", 40, "old"), removed("gone.rs", 2, "x\ny"), removed("src/a.rs", 90, "z"), removed("src/a.rs", 41, "old")];
+        let (on_lines, text) = place_notes(&notes, DIFF, "", old);
+        let got: Vec<_> = on_lines.iter().map(|c| (c.path.as_str(), c.old_path.as_str(), c.start, c.line, c.left)).collect();
+        assert_eq!(got, [("src/a.rs", "src/a.rs", None, 40, true), ("gone.rs", "gone.rs", None, 2, true)], "one line each, on its own text");
+        assert!(text.contains("src/a.rs, removed line 41"), "another line there than the note's: in the text\n{text}");
         assert!(text.contains("src/a.rs, removed line 90"), "{text}");
     }
 
@@ -411,24 +440,24 @@ mod review_tests {
         let lines = commentable(diff);
         assert_eq!(lines.get("my file.rs"), Some(&vec![(1, 3), (21, 21)]), "{lines:?}");
         assert_eq!(lines.get("new.rs"), Some(&vec![(5, 6)]), "{lines:?}");
-        let note = |path: &str, line: usize| ToPost { path: path.into(), start: None, line, text: "t".into(), removed: false };
-        let (on_lines, _) = place_notes(&[note("my file.rs", 3), note("my file.rs", 2), note("new.rs", 5), note("new.rs", 6)], diff, "");
+        let note = |path: &str, line: usize| ToPost { path: path.into(), start: None, line, text: "t".into(), removed: false, code: String::new() };
+        let (on_lines, _) = place_notes(&[note("my file.rs", 3), note("my file.rs", 2), note("new.rs", 5), note("new.rs", 6)], diff, "", |_, _| None);
         let got: Vec<_> = on_lines.iter().map(|c| (c.old_path.as_str(), c.line, c.old_line)).collect();
         assert_eq!(got, [("my file.rs", 3, Some(2)), ("my file.rs", 2, None), ("old.rs", 5, Some(5)), ("old.rs", 6, None)]);
     }
 
     #[test]
     fn a_note_off_the_diff_goes_into_the_review_s_text() {
-        let note = |path: &str, start: Option<usize>, line: usize| ToPost { path: path.into(), start, line, text: format!("about {line}"), removed: false };
+        let note = |path: &str, start: Option<usize>, line: usize| ToPost { path: path.into(), start, line, text: format!("about {line}"), removed: false, code: String::new() };
         let notes = [note("src/a.rs", None, 12), note("src/a.rs", Some(15), 17), note("src/a.rs", Some(16), 41), note("src/a.rs", None, 30), note("src/b.rs", None, 1)];
-        let (on_lines, text) = place_notes(&notes, DIFF, "Looks close.");
+        let (on_lines, text) = place_notes(&notes, DIFF, "Looks close.", |_, _| None);
         assert_eq!(on_lines.iter().map(|c| (c.start, c.line)).collect::<Vec<_>>(), [(None, 12), (Some(15), 17)]);
         assert!(text.starts_with("Looks close.\n\nOn lines outside the diff:\n"), "{text}");
         assert!(text.contains("**src/a.rs:16-41**: about 41") && text.contains("**src/a.rs:30**") && text.contains("**src/b.rs:1**"), "{text}");
-        let (_, text) = place_notes(&notes[..1], DIFF, "  ");
+        let (_, text) = place_notes(&notes[..1], DIFF, "  ", |_, _| None);
         assert_eq!(text, "");
         let removed = ToPost { removed: true, ..note("src/a.rs", None, 30) };
-        let (on_lines, text) = place_notes(&[removed], DIFF, "");
+        let (on_lines, text) = place_notes(&[removed], DIFF, "", |_, _| None);
         assert!(on_lines.is_empty() && text.contains("**src/a.rs, removed line 30**"), "{text}");
     }
 

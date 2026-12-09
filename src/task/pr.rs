@@ -702,6 +702,7 @@ impl TaskView {
                 line: n.line,
                 text: if n.severity.is_empty() { n.text.clone() } else { format!("**{}**: {}", n.severity, n.text) },
                 removed: !n.modified_side,
+                code: n.code.clone(),
             })
             .collect();
         cx.spawn(async move |this, cx| {

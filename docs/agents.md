@@ -202,7 +202,8 @@ worktrees, no file of the repository changed), written when the agent
 starts. `present_files` shows such files under the task in the sidebar
 (as a tab kept there, marked the agent's) and opens the first when you are
 looking at the task; what the agent wrote there in a turn without calling it
-is shown so at the turn's end, not opened; one elsewhere (`/tmp`) is copied into `.ideae/out/` first, a file of
+is shown so at the turn's end, not opened (with the window closed, when
+its task opens); one elsewhere (`/tmp`) is copied into `.ideae/out/` first, a file of
 the repository is shown where it is. The folder goes into the task's
 archive and comes back with a restore.
 
