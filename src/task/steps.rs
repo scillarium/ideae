@@ -53,10 +53,33 @@ pub fn newly_done(before: &[(String, String)], now: &[(String, String)]) -> Vec<
         .collect()
 }
 
-/// The worktree now as a tree, kept from git's cleanup with the task's
-/// other snapshots. Not for the UI thread.
+/// The name the snapshots of a branch's steps are kept under: forgotten
+/// with its task, and once they are commits.
+pub fn thread(branch: &str) -> String {
+    format!("steps-{}", branch.replace('/', "-"))
+}
+
+/// One snapshot at a time in this process: two of one worktree would
+/// record each other's state.
+static TAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The worktree now as a tree, kept from git's cleanup until its task goes.
+/// Not for the UI thread.
 fn snapshot(root: &Path, branch: &str) -> Option<String> {
-    crate::acp::checkpoint::take(root, &format!("steps-{}", branch.replace('/', "-")))
+    let _one = TAKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    crate::acp::checkpoint::take(root, &thread(branch))
+}
+
+/// Files the steps' commits would add that HEAD has not: files the agent
+/// made, and what lay untracked in the worktree. Not for the UI thread.
+pub fn new_files(root: &Path, steps: &Steps) -> Vec<String> {
+    let Some(last) = steps.done.last() else { return Vec::new() };
+    git::git_status(root, &["diff", "--name-only", "--diff-filter=A", "HEAD", &last.tree]).map(|o| o.lines().map(str::to_string).collect()).unwrap_or_default()
+}
+
+/// Whether two plans are one going on: a step of the one is in the other.
+fn same_plan(before: &[(String, String)], now: &[(String, String)]) -> bool {
+    before.is_empty() || now.iter().any(|(t, _)| before.iter().any(|(b, _)| b == t))
 }
 
 /// Commits of the steps done, on the branch as it was when the plan began:
@@ -101,8 +124,13 @@ impl TaskView {
         if plan == self.steps.plan {
             return;
         }
+        // Another plan altogether: its steps start a list of their own.
+        if !same_plan(&self.steps.plan, &plan) && !self.steps.base.is_empty() {
+            self.steps = Steps { reviewed: std::mem::take(&mut self.steps.reviewed), ..Steps::default() };
+        }
         let done = newly_done(&self.steps.plan, &plan);
         let first = self.steps.base.is_empty();
+        let was_head = self.steps.head.clone();
         self.steps.plan = plan;
         cx.notify();
         if crate::hosts::is_remote(&self.root) || (done.is_empty() && !first) {
@@ -114,13 +142,18 @@ impl TaskView {
             let taken = cx
                 .background_spawn(async move {
                     let rev = |what: &str| git::git_status(&root, &["rev-parse", what]).ok().map(|h| h.trim().to_string()).unwrap_or_default();
-                    let head = if first { (rev("HEAD"), rev("HEAD^{tree}")) } else { Default::default() };
+                    let head = (rev("HEAD"), rev("HEAD^{tree}"));
                     (snapshot(&root, &branch), head, take_user_saved(&root))
                 })
                 .await;
             let _ = this.update(cx, |t, cx| {
                 let (Some(tree), (head, head_tree), mixed) = taken else { return };
-                if first {
+                // Committed or pulled meanwhile: the steps before stand on a branch that is no more; these start again from here.
+                let moved = !first && head != was_head;
+                if moved {
+                    t.steps = Steps { plan: std::mem::take(&mut t.steps.plan), reviewed: std::mem::take(&mut t.steps.reviewed), ..Steps::default() };
+                }
+                if first || moved {
                     t.steps.head = head;
                     // A step done in the very turn the plan came: what was before it is the last commit.
                     t.steps.base = if done.is_empty() { tree.clone() } else { head_tree };
@@ -140,6 +173,17 @@ impl TaskView {
         .detach();
     }
 
+    /// Its steps, those done left out when the branch has moved since the
+    /// plan began (committed, pulled): they stand on nothing that goes out.
+    pub fn steps_standing(&self) -> Steps {
+        let mut steps = self.steps.clone();
+        let head = &self.branch_info.last_hash;
+        if head.is_empty() || !steps.head.starts_with(head.as_str()) {
+            steps.done.clear();
+        }
+        steps
+    }
+
     /// The diff of a step done: from the one before it (or the plan's
     /// start) to it.
     pub fn show_step(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -156,14 +200,53 @@ impl TaskView {
         self.show_diff_tab(label, source, window, cx);
     }
 
-    /// The steps done made commits of their own, at your word.
+    /// The steps done made commits of their own, at your word: the files
+    /// they would add told first.
     pub fn commit_steps_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() || self.steps.done.is_empty() {
             return;
         }
         let (root, steps) = (self.root.clone(), self.steps.clone());
         cx.spawn_in(window, async move |this, cx| {
-            let made = cx.background_spawn(async move { commit_steps(&root, &steps) }).await;
+            let added = cx.background_spawn(async move { new_files(&root, &steps) }).await;
+            let _ = this.update_in(cx, |t, window, cx| {
+                let n = t.steps.done.len();
+                let view = cx.weak_entity();
+                window.open_dialog(cx, move |dialog, _, _| {
+                    let (added, view) = (added.clone(), view.clone());
+                    let listed: String = added.iter().take(30).map(|f| format!("  {f}\n")).collect::<String>() + &if added.len() > 30 { format!("  and {} more\n", added.len() - 30) } else { String::new() };
+                    let text = if added.is_empty() {
+                        format!("{n} step{} as commits of their own on the branch as it was when the plan began. What came after the last step stays uncommitted.", if n == 1 { "" } else { "s" })
+                    } else {
+                        format!("{n} step{} as commits of their own. They add these files, untracked ones that lay in the worktree too:\n{listed}What came after the last step stays uncommitted.", if n == 1 { "" } else { "s" })
+                    };
+                    dialog
+                        .title("Commit by step")
+                        .w(px(560.))
+                        .content(move |content, _, _| content.child(div().text_sm().whitespace_normal().child(text.clone())))
+                        .footer(h_flex().justify_end().child(Button::new("commit-steps").primary().label("Commit").on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let _ = view.update(cx, |t, cx| t.commit_steps_confirmed(window, cx));
+                        })))
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn commit_steps_confirmed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (root, steps) = (self.root.clone(), self.steps.clone());
+        let branch = if self.branch_info.head.is_empty() { "task".to_string() } else { self.branch_info.head.clone() };
+        cx.spawn_in(window, async move |this, cx| {
+            let made = cx
+                .background_spawn(async move {
+                    let made = commit_steps(&root, &steps);
+                    if made.is_ok() {
+                        crate::acp::forget_checkpoints(&root, &thread(&branch));
+                    }
+                    made
+                })
+                .await;
             let _ = this.update_in(cx, |t, window, cx| {
                 match made {
                     Ok(0) => window.push_notification(Notification::info("No step changed anything to commit."), cx),

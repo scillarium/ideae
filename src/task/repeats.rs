@@ -29,16 +29,18 @@ pub enum RuleOf {
 
 /// The file of rules an agent of `kind` reads: in a worktree, or in your
 /// home. None: that agent reads no such file of yours.
-pub fn rule_file(kind: crate::agents::Kind, of: RuleOf, root: &std::path::Path) -> Option<std::path::PathBuf> {
+pub fn rule_file(profile: &crate::agents::Profile, of: RuleOf, root: &std::path::Path) -> Option<std::path::PathBuf> {
     use crate::agents::Kind;
+    let kind = profile.kind;
     let claude = matches!(kind, Kind::Claude | Kind::Glm);
     match of {
         RuleOf::Project => Some(root.join(if claude { "CLAUDE.md" } else { "AGENTS.md" })),
         RuleOf::Mine => {
             let home = std::env::home_dir()?;
+            // Where this profile's agent reads them: its own config folder if it has one.
             match kind {
-                Kind::Claude | Kind::Glm => Some(home.join(".claude/CLAUDE.md")),
-                Kind::Codex => Some(home.join(".codex/AGENTS.md")),
+                Kind::Claude | Kind::Glm => Some(crate::agents::claude::config_dir(profile)?.join("CLAUDE.md")),
+                Kind::Codex => Some(crate::agents::codex::home(profile)?.join("AGENTS.md")),
                 Kind::OpenCode => Some(home.join(".config/opencode/AGENTS.md")),
                 _ => None,
             }
@@ -78,8 +80,8 @@ impl TaskView {
         cx.notify();
     }
 
-    fn agent_kind(&self) -> crate::agents::Kind {
-        self.agent.launch.as_ref().map(|l| l.profile.kind).unwrap_or_default()
+    fn agent_profile(&self) -> crate::agents::Profile {
+        self.agent.launch.as_ref().map(|l| l.profile.clone()).unwrap_or_else(crate::agents::Profile::claude_code)
     }
 
     /// Over the main agent's tab: what you wrote again, and where to keep it.
@@ -87,8 +89,8 @@ impl TaskView {
         (self.tabs.get(ix)?.agent? == Who::Main).then_some(())?;
         let offer = self.repeat.as_ref()?;
         let times = if offer.tasks == 1 { "1 other task".to_string() } else { format!("{} other tasks", offer.tasks) };
-        let kind = self.agent_kind();
-        let mine = !crate::hosts::is_remote(&self.root) && rule_file(kind, RuleOf::Mine, &self.root).is_some();
+        let kind = self.agent_profile().kind;
+        let mine = !crate::hosts::is_remote(&self.root) && rule_file(&self.agent_profile(), RuleOf::Mine, &self.root).is_some();
         let project_file = if matches!(kind, crate::agents::Kind::Claude | crate::agents::Kind::Glm) { "CLAUDE.md" } else { "AGENTS.md" };
         Some(
             h_flex()
@@ -149,7 +151,7 @@ impl TaskView {
     /// at Add, not before.
     fn rule_dialog(&mut self, of: RuleOf, window: &mut Window, cx: &mut Context<Self>) {
         let Some(offer) = self.repeat.clone() else { return };
-        let Some(path) = rule_file(self.agent_kind(), of, &self.root) else { return };
+        let Some(path) = rule_file(&self.agent_profile(), of, &self.root) else { return };
         let read_path = path.clone();
         cx.spawn_in(window, async move |this, cx| {
             let before = cx.background_spawn(async move { crate::hostfs::read_to_string(&read_path).unwrap_or_default() }).await;
@@ -267,9 +269,13 @@ mod tests {
     fn each_agent_reads_its_own_file() {
         use crate::agents::Kind;
         let root = std::path::Path::new("/w/t");
-        assert_eq!(rule_file(Kind::Claude, RuleOf::Project, root).unwrap(), root.join("CLAUDE.md"));
-        assert_eq!(rule_file(Kind::Codex, RuleOf::Project, root).unwrap(), root.join("AGENTS.md"));
-        assert!(rule_file(Kind::Codex, RuleOf::Mine, root).unwrap().ends_with(".codex/AGENTS.md"));
-        assert_eq!(rule_file(Kind::Kimi, RuleOf::Mine, root), None);
+        let of = |kind: Kind| crate::agents::Profile { kind, ..crate::agents::Profile::claude_code() };
+        assert_eq!(rule_file(&of(Kind::Claude), RuleOf::Project, root).unwrap(), root.join("CLAUDE.md"));
+        assert_eq!(rule_file(&of(Kind::Codex), RuleOf::Project, root).unwrap(), root.join("AGENTS.md"));
+        assert!(rule_file(&of(Kind::Codex), RuleOf::Mine, root).unwrap().ends_with(".codex/AGENTS.md"));
+        assert_eq!(rule_file(&of(Kind::Kimi), RuleOf::Mine, root), None);
+        let mut work = of(Kind::Claude);
+        work.env.insert("CLAUDE_CONFIG_DIR".into(), "/cfg/work".into());
+        assert_eq!(rule_file(&work, RuleOf::Mine, root).unwrap(), std::path::Path::new("/cfg/work/CLAUDE.md"), "the profile's own folder");
     }
 }

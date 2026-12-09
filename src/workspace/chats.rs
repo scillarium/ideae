@@ -27,7 +27,8 @@ pub fn is_root(path: &Path) -> bool {
 /// Not for the UI thread.
 fn prepare(root: &Path) -> Result<(), String> {
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    if !git::is_repository(root) {
+    // Its own repository, not one it lies in (a home folder kept in git).
+    if !root.join(".git").exists() {
         git::make_repository(root)?;
     }
     if git::git_status(root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).is_err() {

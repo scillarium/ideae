@@ -41,7 +41,7 @@ impl Workspace {
     pub(super) fn review_before_push(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(root) else { return };
         let Some(view) = self.projects[pi].tasks[ti].view.clone() else { return };
-        let steps = view.read(cx).steps.clone();
+        let steps = view.read(cx).steps_standing();
         let prompt = review_prompt(&steps, &self.projects[pi].values().base);
         self.ask_in_task(root, prompt, "Review before push".to_string(), window, cx);
     }
