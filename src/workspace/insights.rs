@@ -103,7 +103,8 @@ impl Workspace {
                     return content.child(div().py_4().text_sm().text_color(muted).child("Nothing stands out: no command that fails again and again, no result too large, no file every task changes."));
                 }
                 let cards = list.into_iter().enumerate().map(|(ix, f)| {
-                    let (make, hide) = ((this.clone(), root.clone(), f.clone()), (found.clone(), root.clone(), f.key.clone()));
+                    let Some(sessions::Action::Task { title: task, prompt }) = f.actions.iter().find(|a| matches!(a, sessions::Action::Task { .. })).cloned() else { return div().into_any_element() };
+                    let (make, hide) = ((this.clone(), root.clone(), (task, prompt)), (found.clone(), root.clone(), f.key.clone()));
                     v_flex()
                         .id(SharedString::from(format!("insight-{ix}")))
                         .gap_1()
@@ -122,7 +123,7 @@ impl Workspace {
                                     window.close_dialog(cx);
                                     let _ = this.update(cx, |w, cx| {
                                         if let Some(pi) = w.projects.iter().position(|p| &p.path == root) {
-                                            w.new_task_dialog_with(pi, Some((f.task.clone(), f.prompt.clone())), window, cx);
+                                            w.new_task_dialog_with(pi, Some(f.clone()), window, cx);
                                         }
                                     });
                                 }))
@@ -143,6 +144,7 @@ impl Workspace {
                                     window.refresh();
                                 })),
                         )
+                        .into_any_element()
                 });
                 content.child(v_flex().id("insights").gap_2().max_h(px(520.)).overflow_y_scroll().children(cards))
             })

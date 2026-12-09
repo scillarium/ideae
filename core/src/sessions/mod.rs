@@ -338,7 +338,23 @@ pub fn update(file: &Path, transcripts: &[PathBuf]) -> Index {
     index
 }
 
-/// Something agents' sessions show, with what to do about it: a task.
+/// What can be done about a finding, each a button of its card.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    /// A new task with this prompt, in the new-task dialog to change first.
+    Task { title: String, prompt: String },
+    /// A rule to keep (task/repeats.rs's dialog: the project's CLAUDE.md or
+    /// AGENTS.md, or your own file), the text worded there first.
+    Rule { text: String },
+    /// A question beside the project's main thread about a session: why
+    /// it went as it did. `transcript` is the session's file.
+    AskWhy { transcript: PathBuf, prompt: String },
+    /// A line allowing a tool in the project's `.claude/settings.json`,
+    /// shown as a diff before it is written.
+    Allow { rule: String },
+}
+
+/// Something agents' sessions show, with what to do about it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finding {
     /// What it is kept hidden by.
@@ -346,11 +362,12 @@ pub struct Finding {
     pub title: String,
     /// Its evidence: numbers, an example.
     pub lines: Vec<String>,
-    /// A task to do about it.
-    pub task: String,
-    pub prompt: String,
+    /// What to do about it; a finding with none is not shown.
+    pub actions: Vec<Action>,
     /// How much it weighs, for the order.
     pub weight: u32,
+    /// Guessed rather than seen (a skill listed but never loaded).
+    pub heuristic: bool,
 }
 
 /// What all the sessions show together, the weightiest first; `hidden` by
@@ -398,7 +415,7 @@ pub fn findings(index: &Index, hidden: &BTreeSet<String>) -> Vec<Finding> {
             prompt.push_str(&format!("\nA run that failed: `{}`; the next that worked: `{}`.", cmd.failed, cmd.fixed));
         }
         prompt.push_str("\nFind out why. Fix what makes it fail if it is the project's fault; else write in CLAUDE.md (AGENTS.md for other agents) how to run it here, so agents get it right the first time.");
-        out.push(Finding { key: format!("cmd:{head}"), title: format!("`{head}` fails for agents"), lines, task: format!("Agents' {head} fails"), prompt, weight: cmd.fails * sessions });
+        out.push(Finding { key: format!("cmd:{head}"), title: format!("`{head}` fails for agents"), lines, actions: vec![Action::Task { title: format!("Agents' {head} fails"), prompt }], weight: cmd.fails * sessions, heuristic: false });
     }
     // A result too large, asked for in more than one session.
     let mut big: BTreeMap<&str, (usize, u32)> = BTreeMap::new();
@@ -420,7 +437,7 @@ pub fn findings(index: &Index, hidden: &BTreeSet<String>) -> Vec<Finding> {
              Write in CLAUDE.md (AGENTS.md for other agents) how to get what they need of it instead (a part, a search, a quieter form), \
              or make it smaller if that is the better fix."
         );
-        out.push(Finding { key: format!("big:{label}"), title: format!("{label} comes back whole"), lines, task: "Agents read too much at once".into(), prompt, weight: sessions * 2 });
+        out.push(Finding { key: format!("big:{label}"), title: format!("{label} comes back whole"), lines, actions: vec![Action::Task { title: "Agents read too much at once".into(), prompt }], weight: sessions * 2, heuristic: false });
     }
     // A file changed in many sessions: worth describing for the next agent.
     let mut files: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
@@ -440,7 +457,7 @@ pub fn findings(index: &Index, hidden: &BTreeSet<String>) -> Vec<Finding> {
             "Agents change `{path}` in many tasks of this project ({edits} changes in {sessions} sessions). Read it and describe it in CLAUDE.md \
              (AGENTS.md for other agents), briefly: what it is for, its rules and conventions, what to watch when changing it, so the next agent does not work it out again."
         );
-        out.push(Finding { key: format!("hot:{path}"), title: format!("{path} is changed in many tasks"), lines, task: format!("Describe {path} for agents"), prompt, weight: sessions });
+        out.push(Finding { key: format!("hot:{path}"), title: format!("{path} is changed in many tasks"), lines, actions: vec![Action::Task { title: format!("Describe {path} for agents"), prompt }], weight: sessions, heuristic: false });
     }
     // The same call again and again, in more than one session.
     let mut loops: BTreeMap<&str, u32> = BTreeMap::new();
@@ -458,7 +475,7 @@ pub fn findings(index: &Index, hidden: &BTreeSet<String>) -> Vec<Finding> {
             "Agents of this project make the same call over and over, {ROUND} times or more in a row, in {sessions} sessions: `{label}`. \
              Find out what they wait for or fail to get from it, and fix that, or write in CLAUDE.md (AGENTS.md for other agents) what to do instead."
         );
-        out.push(Finding { key: format!("loop:{label}"), title: format!("Agents go round on {label}"), lines, task: "Agents repeat a call".into(), prompt, weight: sessions });
+        out.push(Finding { key: format!("loop:{label}"), title: format!("Agents go round on {label}"), lines, actions: vec![Action::Task { title: "Agents repeat a call".into(), prompt }], weight: sessions, heuristic: false });
     }
     out.retain(|f| !hidden.contains(&f.key));
     out.sort_by(|a, b| b.weight.cmp(&a.weight).then(a.key.cmp(&b.key)));
@@ -541,7 +558,7 @@ mod tests {
         assert!(keys.contains(&"big:Read data.json"), "{keys:?}");
         assert!(keys.contains(&"hot:src/store.rs"), "{keys:?}");
         let cmd = found.iter().find(|f| f.key == "cmd:cargo test").unwrap();
-        assert!(cmd.lines.iter().any(|l| l.contains("error[E0425]")) && cmd.prompt.contains("cargo test --lib -p core"), "{cmd:?}");
+        assert!(cmd.lines.iter().any(|l| l.contains("error[E0425]")) && matches!(&cmd.actions[0], Action::Task { prompt, .. } if prompt.contains("cargo test --lib -p core")), "{cmd:?}");
         let hidden: BTreeSet<String> = ["cmd:cargo test".to_string()].into();
         assert!(!findings(&again, &hidden).iter().any(|f| f.key == "cmd:cargo test"));
         // Rewritten from the start: read again from there.
