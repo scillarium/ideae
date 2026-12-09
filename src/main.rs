@@ -436,6 +436,9 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &GoToFile, window, cx| this.finder(finder::FinderKind::Files, window, cx)))
+            .on_action(cx.listener(|this, _: &InterfaceLarger, _, cx| this.step_interface_text(Some(1.), cx)))
+            .on_action(cx.listener(|this, _: &InterfaceSmaller, _, cx| this.step_interface_text(Some(-1.), cx)))
+            .on_action(cx.listener(|this, _: &InterfaceAsSystem, _, cx| this.step_interface_text(None, cx)))
             .on_action(cx.listener(|this, _: &GoToSymbol, window, cx| this.finder(finder::FinderKind::Symbols, window, cx)))
             .on_action(cx.listener(|this, _: &SwitchTheme, window, cx| this.theme_picker(window, cx)))
             // Reached when nothing inside the task holds focus (a placeholder, a list).
@@ -459,7 +462,7 @@ impl Render for Workspace {
     }
 }
 
-actions!(ideae, [GoToFile, GoToSymbol, FindInFiles, ReplaceInFiles, NewTask, AskQuestion, Quit, OpenSettings, LanguageServerSettings, SwitchTheme]);
+actions!(ideae, [InterfaceLarger, InterfaceSmaller, InterfaceAsSystem, GoToFile, GoToSymbol, FindInFiles, ReplaceInFiles, NewTask, AskQuestion, Quit, OpenSettings, LanguageServerSettings, SwitchTheme]);
 
 impl Workspace {
     pub fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -849,6 +852,7 @@ fn main() {
     app
         .run(move |cx| {
             gpui_kit::init(cx);
+            ui_scale::read_system_text(cx);
             gpui_cn::init(cx);
             theme::init(cx);
             grammars::register();

@@ -20,6 +20,9 @@ pub const LEAST_TEXT: f32 = 10.;
 pub const MOST_TEXT: f32 = 28.;
 
 static FACTOR: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
+/// The interface text as the system's text is scaled, once read (`read_system_text`): 14 until then and where the
+/// system says nothing.
+static SYSTEM_TEXT: AtomicU32 = AtomicU32::new(0x4160_0000); // 14.0
 
 /// How many times larger than at 100% the interface is drawn.
 pub fn factor() -> f32 {
@@ -33,7 +36,59 @@ pub fn factor_for(size: f32) -> f32 {
 
 /// The interface text Settings asks for, or the system's text scaled as the system scales it.
 pub fn interface_text(settings: &crate::state::Settings) -> f32 {
-    settings.interface_text.unwrap_or(BASE_TEXT)
+    settings.interface_text.unwrap_or_else(system_text)
+}
+
+/// The interface text the system's own text scale makes of 14 points.
+pub fn system_text() -> f32 {
+    f32::from_bits(SYSTEM_TEXT.load(Ordering::Relaxed))
+}
+
+/// Reads how the system scales its text, off the UI thread, and draws the windows to it where Settings leaves the
+/// interface text to the system. GNOME's text scaling factor, Windows' text size; macOS has none of its own.
+pub fn read_system_text(cx: &mut App) {
+    let read = cx.background_spawn(async { system_text_scale() });
+    cx.spawn(async move |cx| {
+        let Some(scale) = read.await.filter(|scale| scale.is_finite() && *scale > 0. && *scale != 1.) else { return };
+        let _ = cx.update(|cx| {
+            SYSTEM_TEXT.store((BASE_TEXT * scale).clamp(LEAST_TEXT, MOST_TEXT).to_bits(), Ordering::Relaxed);
+            if crate::state::settings().interface_text.is_none() {
+                set(system_text(), cx);
+            }
+        });
+    })
+    .detach();
+}
+
+#[cfg(target_os = "linux")]
+fn system_text_scale() -> Option<f32> {
+    let out = crate::procs::command("gsettings").args(["get", "org.gnome.desktop.interface", "text-scaling-factor"]).output().ok()?;
+    String::from_utf8(out.stdout).ok()?.trim().parse().ok()
+}
+
+#[cfg(windows)]
+fn system_text_scale() -> Option<f32> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (key, name) = (wide("Software\\Microsoft\\Accessibility"), wide("TextScaleFactor"));
+    let (mut percent, mut size) = (0u32, std::mem::size_of::<u32>() as u32);
+    // SAFETY: both names end in a nul; the value is a DWORD written into `percent`, `size` its room.
+    let status = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut percent).cast(), &mut size)
+    };
+    (status == 0).then(|| percent as f32 / 100.)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn system_text_scale() -> Option<f32> {
+    None
+}
+
+/// One step of the interface text: larger, smaller, or back to the system's.
+pub fn step(settings: &mut crate::state::Settings, by: Option<f32>) {
+    settings.interface_text = by
+        .map(|by| (interface_text(settings) + by).round().clamp(LEAST_TEXT, MOST_TEXT))
+        .filter(|size| *size != system_text());
 }
 
 /// Before the first window opens: no window to tell.
@@ -783,6 +838,17 @@ mod tests {
         assert!(matches!(drop, PlatformInput::FileDrop(FileDropEvent::Pending { position }) if position == point(px(40.), px(60.))));
         assert_eq!(larger(Bounds { origin: point(px(10.), px(20.)), size: size(px(4.), px(8.)) }), Bounds { origin: point(px(15.), px(30.)), size: size(px(6.), px(12.)) });
         assert_eq!(factor_for(100.), MOST_TEXT / BASE_TEXT, "as large as it goes");
+
+        let mut settings = crate::state::Settings::default();
+        step(&mut settings, Some(1.));
+        assert_eq!(settings.interface_text, Some(15.), "a point larger than the system's");
+        step(&mut settings, Some(-1.));
+        assert_eq!(settings.interface_text, None, "back at the system's, it follows the system again");
+        settings.interface_text = Some(MOST_TEXT);
+        step(&mut settings, Some(1.));
+        assert_eq!(settings.interface_text, Some(MOST_TEXT), "no larger than the most");
+        step(&mut settings, None);
+        assert_eq!(settings.interface_text, None);
 
         set_at_start(BASE_TEXT);
         let click = PlatformInput::MouseMove(MouseMoveEvent { position: point(px(300.), px(150.)), pressed_button: None, modifiers: Modifiers::default() });

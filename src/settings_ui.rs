@@ -191,8 +191,27 @@ fn text_group(draft: &Draft, sizes: &Sizes, fonts: Vec<SharedString>, code_size:
         )
         .own(draft, "terminal_padding")
     };
+    let interface_text = {
+        let (read, write) = (draft.clone(), draft.clone());
+        let system = crate::ui_scale::system_text();
+        SettingField::number_input(
+            NumberFieldOptions { min: f64::from(crate::ui_scale::LEAST_TEXT), max: f64::from(crate::ui_scale::MOST_TEXT), step: 1. },
+            move |_| f64::from(crate::ui_scale::interface_text(&read.borrow())),
+            move |value, _| write.borrow_mut().interface_text = Some(value as f32).filter(|size| *size != system),
+        )
+        .default_value(f64::from(system))
+        .own(draft, "interface_text")
+    };
+    let (larger, smaller, as_system) = (
+        crate::keymap::label("interface_larger"),
+        crate::keymap::label("interface_smaller"),
+        crate::keymap::label("interface_as_system"),
+    );
     SettingGroup::new()
         .title("Text")
+        .item(SettingItem::new("Interface text", interface_text).description(format!(
+            "In points; the whole window grows with it, as a page zoomed. At first as the system scales its text. {larger} and {smaller} change it, {as_system} gives it back to the system."
+        )))
         .item(SettingItem::new("Code font", font).description(
             "Files, diffs and the code in lists. Fira Code and JetBrains Mono come with ideae; the others are the fonts installed, monospaced ones meant. Terminals keep JetBrains Mono.",
         ))

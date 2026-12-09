@@ -3566,6 +3566,13 @@ impl Workspace {
         .detach();
     }
 
+    /// The interface text a point larger or smaller, or as the system's (Ctrl+Alt+=, -, 0).
+    pub fn step_interface_text(&mut self, by: Option<f32>, cx: &mut Context<Self>) {
+        let mut settings = state::settings();
+        crate::ui_scale::step(&mut settings, by);
+        self.apply_settings(settings, cx);
+    }
+
     pub fn toggle_power_saving(&mut self, cx: &mut Context<Self>) {
         let on = !crate::lsp::POWER_SAVING.load(std::sync::atomic::Ordering::Relaxed);
         crate::lsp::POWER_SAVING.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -3677,6 +3684,11 @@ impl Workspace {
         }
         if old.ligatures != new.ligatures {
             theme::set_ligatures(new.ligatures, cx);
+        }
+        if old.interface_text != new.interface_text {
+            let size = crate::ui_scale::interface_text(&new);
+            // Out of this window's update: every window is told, this one too.
+            cx.defer(move |cx| crate::ui_scale::set(size, cx));
         }
         if theme::terminal_appearance(&old) != theme::terminal_appearance(&new) {
             let appearance = theme::terminal_appearance(&new);
