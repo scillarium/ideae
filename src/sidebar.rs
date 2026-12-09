@@ -1519,7 +1519,7 @@ impl Workspace {
             };
             let color = if front.contains(&n) { cx.theme().foreground } else { muted };
             let in_hand = focused == Some(crate::task::FrontRow::Question(n));
-            let icon = if q.unread { cx.theme().primary } else { muted };
+            let icon = if q.unread { crate::theme::signals(cx).accent } else { muted };
             let path = t.path.clone();
             rail = rail.child(
                 h_flex()

@@ -102,7 +102,7 @@ impl TaskView {
                         .gap(px(5.))
                         .font_semibold()
                         .cursor_pointer()
-                        .hover(|s| s.text_color(cx.theme().primary))
+                        .hover(|s| s.text_color(crate::theme::signals(cx).accent))
                         .map(|name| {
                             let head = if b.head.is_empty() { "…" } else { b.head.as_str() };
                             match look.icons {

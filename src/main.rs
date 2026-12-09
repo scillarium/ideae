@@ -539,7 +539,7 @@ impl Workspace {
                 .ghost()
                 .disabled(self.updating)
                 .label(label)
-                .text_color(cx.theme().primary)
+                .text_color(crate::theme::signals(cx).accent)
                 .tooltip(format!(
                     "Release {} is out. Click to download it ({} MB) and restart; the agents go on.",
                     release.tag,
@@ -561,7 +561,7 @@ impl Workspace {
                 .ghost()
                 .disabled(self.rebuilding)
                 .label(label)
-                .text_color(cx.theme().primary)
+                .text_color(crate::theme::signals(cx).accent)
                 .tooltip(format!(
                     "{} new commit{} on {}. Click to pull them and build (cargo build --release, a few minutes); ↻ new build then restarts into it.",
                     behind.commits,
@@ -590,7 +590,7 @@ impl Workspace {
                 .ghost()
                 .label(if self.restarting { "↻ restarting…".to_string() } else { format!("↻ new build {}", build_watch::clock(new.built)) })
                 .disabled(self.restarting)
-                .text_color(cx.theme().primary)
+                .text_color(crate::theme::signals(cx).accent)
                 .tooltip(tip)
                 .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
         )

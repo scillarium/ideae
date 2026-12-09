@@ -438,7 +438,7 @@ fn draw_line(line: &Line, ix: usize, view: &WeakEntity<TaskView>, cx: &mut App) 
             })
             .into_any_element(),
         Line::Connection { id, name, detail, color, production, open } => {
-            let color = hue(*color).unwrap_or(if *production { crate::theme::signals(cx).bad } else { cx.theme().primary });
+            let color = hue(*color).unwrap_or(if *production { crate::theme::signals(cx).bad } else { crate::theme::signals(cx).accent });
             let (click, menu_id, menu_view) = (id.clone(), id.clone(), view.clone());
             row(format!("db-c-{id}").into(), 0, Some(*open), "side-icons/database.svg", color, name.clone(), Some(detail.clone()), cx)
                 .test_support()

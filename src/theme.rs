@@ -556,7 +556,7 @@ mod tests {
                     let row: Vec<String> = pairs.iter().map(|(name, fg, on)| format!("{name} {:.1}", super::contrast(on.blend(*fg), *on))).collect();
                     println!("{:<22} {}", t.theme_name(), row.join("  "));
                     let s = super::signals(cx);
-                    let signals = [("asks", s.asks), ("working", s.working), ("good", s.good), ("bad", s.bad), ("pending", s.pending), ("merged", s.merged)];
+                    let signals = [("asks", s.asks), ("working", s.working), ("good", s.good), ("bad", s.bad), ("pending", s.pending), ("merged", s.merged), ("accent", s.accent)];
                     let row: Vec<String> = signals.iter().map(|(name, c)| format!("{name} {:.1}", super::contrast(*c, bg))).collect();
                     println!("{:<22} signals: {}", "", row.join("  "));
                 }
@@ -588,6 +588,7 @@ mod tests {
                         ("bad", on(s.bad, bg), 4.5),
                         ("pending", on(s.pending, bg), 4.5),
                         ("merged", on(s.merged, bg), 4.5),
+                        ("accent", on(s.accent, bg), 4.5),
                         ("muted", on(t.muted_foreground, bg), 4.5),
                         ("muted on the sidebar", on(t.muted_foreground, t.sidebar), 4.5),
                         ("a tab", on(t.tab_foreground, t.tab_bar), 4.5),
@@ -687,24 +688,27 @@ pub struct Signals {
     pub merged: Hsla,
     /// Nothing to tell: idle, exited.
     pub idle: Hsla,
+    /// The theme's accent where it is text (a branch's name, a step at work, a key): its primary, a button's fill,
+    /// is often too dark or too pale to read as words.
+    pub accent: Hsla,
 }
 
 /// The least contrast of a signal's color with the background: WCAG AA's for text.
 const SIGNAL_CONTRAST: f32 = 4.5;
 
 thread_local! {
-    static SIGNALS: std::cell::Cell<Option<([Hsla; 7], Signals)>> = const { std::cell::Cell::new(None) };
+    static SIGNALS: std::cell::Cell<Option<([Hsla; 8], Signals)>> = const { std::cell::Cell::new(None) };
 }
 
 /// The theme's signals, made again only when one of the colors they come from changes.
 pub fn signals(cx: &App) -> Signals {
     let theme = Theme::global(cx);
-    let from = [theme.background, theme.warning, theme.danger, theme.success, theme.blue, theme.magenta, theme.muted_foreground];
+    let from = [theme.background, theme.warning, theme.danger, theme.success, theme.blue, theme.magenta, theme.muted_foreground, theme.primary];
     SIGNALS.with(|cache| {
         if let Some((_, signals)) = cache.get().filter(|(was, _)| *was == from) {
             return signals;
         }
-        let [bg, warning, danger, success, blue, magenta, muted] = from;
+        let [bg, warning, danger, success, blue, magenta, muted, primary] = from;
         let legible = |color: Hsla| legible(color, bg, SIGNAL_CONTRAST);
         let signals = Signals {
             asks: legible(warning.mix_oklab(danger, 0.6)),
@@ -714,6 +718,7 @@ pub fn signals(cx: &App) -> Signals {
             pending: legible(warning),
             merged: legible(magenta),
             idle: muted,
+            accent: legible(primary),
         };
         cache.set(Some((from, signals)));
         signals

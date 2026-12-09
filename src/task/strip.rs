@@ -328,7 +328,7 @@ impl TaskView {
                 RightPane::Changes if !self.files.is_empty() => Some((self.files.len().to_string(), if self.staged_paths().is_empty() { muted } else { crate::theme::signals(cx).good })),
                 RightPane::Run => Some(self.running_services(cx).len()).filter(|running| *running > 0).map(|running| (running.to_string(), crate::theme::signals(cx).good)),
                 // Steps done of the plan, or the reviewer at work.
-                RightPane::Plan if self.reviewing() => Some(("…".to_string(), cx.theme().primary)),
+                RightPane::Plan if self.reviewing() => Some(("…".to_string(), crate::theme::signals(cx).accent)),
                 RightPane::Plan => Some(self.steps.done.len()).filter(|done| *done > 0).map(|done| (done.to_string(), muted)),
                 _ => None,
             };

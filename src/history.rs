@@ -1150,7 +1150,12 @@ fn ref_badges(ix: usize, commit: &git::Commit, cx: &App) -> Option<AnyElement> {
                     .px_1()
                     .rounded_sm()
                     .bg(cx.theme().accent)
-                    .text_color(if tag { crate::theme::signals(cx).pending } else { cx.theme().primary })
+                    // On the chip's own ground, which is not the background.
+                    .text_color(crate::theme::legible(
+                        if tag { crate::theme::signals(cx).pending } else { crate::theme::signals(cx).accent },
+                        cx.theme().background.blend(cx.theme().accent),
+                        4.5,
+                    ))
                     .child(name.trim_start_matches("tag: ").to_string()),
             )
             .when(more > 0, |refs| refs.child(div().flex_none().text_color(cx.theme().muted_foreground).child(format!("+{more}"))))

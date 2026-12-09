@@ -811,7 +811,7 @@ impl FileView {
         let text = state.text();
         let before = (1..=4).find_map(|back| cursor.checked_sub(back).filter(|at| text.char_at(*at).is_some())).unwrap_or(cursor);
         let at = state.range_to_bounds(&(before..cursor)).or_else(|| state.range_to_bounds(&(cursor..cursor)))?;
-        let strong = HighlightStyle { font_weight: Some(FontWeight::BOLD), color: Some(cx.theme().primary), ..Default::default() };
+        let strong = HighlightStyle { font_weight: Some(FontWeight::BOLD), color: Some(crate::theme::signals(cx).accent), ..Default::default() };
         let highlights: Vec<_> = active.clone().map(|range| (range, strong)).into_iter().collect();
         Some(
             deferred(
