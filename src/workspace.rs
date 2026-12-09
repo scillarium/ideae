@@ -575,6 +575,7 @@ impl Workspace {
             .or_else(|| saved.appearance.as_deref().and_then(Appearance::parse))
             .unwrap_or(Appearance::Auto);
         theme::choose(&saved.settings.theme, saved.settings.dark_theme(), cx);
+        theme::set_color_blind(saved.settings.color_blind);
         theme::set_code_font(&saved.settings.code_font, cx);
         theme::set_ligatures(saved.settings.ligatures, cx);
         theme::apply(appearance, window, cx);
@@ -3667,8 +3668,9 @@ impl Workspace {
         if !cfg!(test) {
             gpui_kit::base::input::HUMP_WORDS.store(new.hump_words, std::sync::atomic::Ordering::Relaxed);
         }
-        if (old.theme.as_str(), old.dark_theme()) != (new.theme.as_str(), new.dark_theme()) {
+        if (old.theme.as_str(), old.dark_theme(), old.color_blind) != (new.theme.as_str(), new.dark_theme(), new.color_blind) {
             theme::choose(&new.theme, new.dark_theme(), cx);
+            theme::set_color_blind(new.color_blind);
             theme::apply_everywhere(self.appearance, cx);
         }
         if old.inlay_hints != new.inlay_hints || old.blame_at_line_end != new.blame_at_line_end || old.line_blame != new.line_blame {

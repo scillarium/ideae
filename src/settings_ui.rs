@@ -440,6 +440,14 @@ fn pages(
                 .item(SettingItem::new("Light or dark", appearance).description(format!(
                     "Auto follows the system's setting, which is {now} now. Light and Dark stay fixed.",
                 )))
+                .item(switch(
+                    draft,
+                    "color_blind",
+                    "Red and green apart",
+                    "For eyes that confuse red and green: the theme's greens drawn blue and its reds orange, in the window, the diffs and the terminal; and the letter of what git says of a file beside its name (M, A, U, C, I, D). High Contrast is a theme of its own, above.",
+                    |s| s.color_blind,
+                    |s, v| s.color_blind = v,
+                ))
                 .item(SettingItem::new("Style", style).description(
                     "Classic is dense. Air gives things more room: the sidebar's rows are cards, sorted into questions, tasks and reviews, each with a mark of its kind; the task's parts are plates on a darker ground.",
                 ))

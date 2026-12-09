@@ -42,6 +42,20 @@ impl Mark {
     }
 }
 
+impl Mark {
+    /// Its letter, as git's short status has it, where colors alone do not tell (Settings: Red and green apart).
+    fn letter(self) -> &'static str {
+        match self {
+            Mark::Modified => "M",
+            Mark::Added => "A",
+            Mark::Untracked => "U",
+            Mark::Conflict => "C",
+            Mark::Ignored => "I",
+            Mark::Deleted => "D",
+        }
+    }
+}
+
 /// A file's name in the color of its mark; unmarked, with its extension dimmed.
 /// `dim`: seen already, as a viewed change.
 pub(super) fn marked_label(name: SharedString, mark: Option<Mark>, dim: bool, cx: &App) -> StyledText {
@@ -50,7 +64,14 @@ pub(super) fn marked_label(name: SharedString, mark: Option<Mark>, dim: bool, cx
             let color = mark.color(cx);
             let color = if dim { color.opacity(0.6) } else { color };
             let all = 0..name.len();
-            StyledText::new(name).with_highlights([(all, HighlightStyle { color: Some(color), ..Default::default() })])
+            let style = HighlightStyle { color: Some(color), ..Default::default() };
+            if crate::theme::color_blind() {
+                let text = SharedString::from(format!("{name}  {}", mark.letter()));
+                let letter = name.len()..text.len();
+                let letter_style = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..style };
+                return StyledText::new(text).with_highlights([(all, style), (letter, letter_style)]);
+            }
+            StyledText::new(name).with_highlights([(all, style)])
         }
         None => file_label(name, cx),
     }

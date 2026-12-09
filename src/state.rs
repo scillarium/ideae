@@ -249,6 +249,9 @@ pub struct Settings {
     /// The interface text's size in points, the whole window drawn to it (ui_scale.rs); None: as the system's
     /// text is scaled.
     pub interface_text: Option<f32>,
+    /// Red and green told apart for eyes that do not (theme.rs `apart`): green drawn blue, red orange, and git's
+    /// marks of a file in letters beside its name.
+    pub color_blind: bool,
     /// A terminal's cell, in percent of the font's own width and height.
     pub terminal_letter_spacing: u32,
     pub terminal_line_height: u32,
@@ -486,6 +489,7 @@ impl Default for Settings {
             code_font: crate::theme::CODE_FONT.into(),
             ligatures: true,
             interface_text: None,
+            color_blind: false,
             terminal_letter_spacing: 100,
             terminal_line_height: 100,
             terminal_padding: 2,

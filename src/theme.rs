@@ -170,9 +170,9 @@ pub struct Family {
     file: &'static str,
 }
 
-/// The themes built in; the first is the one to start with. All but Ayu
+/// The themes built in; the first is the one to start with. All but Ayu, Darcula, Islands and High Contrast
 /// are the files of gpui-component (Apache-2.0), as they are there.
-pub const FAMILIES: [Family; 12] = [
+pub const FAMILIES: [Family; 13] = [
     Family { name: "Ayu", light: "Ayu Light", dark: "Ayu Dark", file: include_str!("../themes/ayu.json") },
     Family { name: "Catppuccin", light: "Catppuccin Latte", dark: "Catppuccin Mocha", file: include_str!("../themes/catppuccin.json") },
     Family { name: "Gruvbox", light: "Gruvbox Light", dark: "Gruvbox Dark", file: include_str!("../themes/gruvbox.json") },
@@ -187,7 +187,68 @@ pub const FAMILIES: [Family; 12] = [
     // The window in neutral grays, the code in Darcula's colors (orange keywords, yellow functions, purple fields,
     // green strings); no light side of its own: One Light's.
     Family { name: "Darcula", light: "One Light", dark: "Darcula", file: include_str!("../themes/darcula.json") },
+    // For weak sight: text and every color that tells something at 7:1 or more (WCAG AAA), black and white grounds,
+    // edges at 3:1 or more, a yellow (dark) or deep blue (light) focus ring.
+    Family { name: "High Contrast", light: "High Contrast Light", dark: "High Contrast Dark", file: include_str!("../themes/high-contrast.json") },
 ];
+
+/// The family is High Contrast: its signals are held to its own 7:1.
+fn high_contrast(cx: &App) -> bool {
+    family(cx) == "High Contrast"
+}
+
+static COLOR_BLIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Settings' Red and green apart, taken at the next theme's applying (`apply`, `apply_everywhere`).
+pub fn set_color_blind(on: bool) {
+    COLOR_BLIND.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn color_blind() -> bool {
+    COLOR_BLIND.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A color apart for eyes that confuse red and green (protan, deutan): green turned blue, red turned orange, the
+/// pair of Okabe and Ito's palette; same lightness and saturation, so the theme's look stays. Grays and the faintly
+/// tinted are left. None where it is neither.
+fn apart_color(color: Hsla) -> Option<Hsla> {
+    if color.s < 0.25 {
+        return None;
+    }
+    let degrees = color.h * 360.;
+    let to = if (75. ..=165.).contains(&degrees) {
+        212.
+    } else if !(15. ..340.).contains(&degrees) {
+        24.
+    } else {
+        return None;
+    };
+    Some(Hsla { h: to / 360., ..color })
+}
+
+/// Every color of `value` (a theme's colors, its editor's statuses) apart as `apart_color` makes it; None when none
+/// changed, so what is unchanged is not taken through hex and back.
+fn apart<T: serde::Serialize + serde::de::DeserializeOwned>(value: &T) -> Option<T> {
+    fn walk(value: &mut serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::String(text) if text.starts_with('#') => {
+                let Ok(color) = serde_json::from_value::<Hsla>(serde_json::Value::String(text.clone())) else { return false };
+                let Some(moved) = apart_color(color) else { return false };
+                let Ok(moved) = serde_json::to_value(moved) else { return false };
+                *value = moved;
+                true
+            }
+            serde_json::Value::Object(map) => map.values_mut().fold(false, |changed, v| walk(v) | changed),
+            serde_json::Value::Array(list) => list.iter_mut().fold(false, |changed, v| walk(v) | changed),
+            _ => false,
+        }
+    }
+    let mut json = serde_json::to_value(value).ok()?;
+    if !walk(&mut json) {
+        return None;
+    }
+    serde_json::from_value(json).ok()
+}
 
 /// The families of the light and the dark side.
 struct Chosen(&'static str, &'static str);
@@ -279,9 +340,31 @@ const EDGE_CONTRAST: f32 = 3.;
 pub fn make_legible(cx: &mut App) {
     let theme = Theme::global(cx);
     let mut colors = theme.colors;
+    let mut highlight = None;
+    if color_blind() {
+        colors = apart(&colors).unwrap_or(colors);
+        if let Some(status) = apart(&theme.highlight_theme.style.status) {
+            let mut moved = (*theme.highlight_theme).clone();
+            moved.style.status = status;
+            highlight = Some(std::sync::Arc::new(moved));
+        }
+    }
     legible_colors(&mut colors);
-    if colors != theme.colors {
-        Theme::update(cx, |theme| theme.colors = colors);
+    // A fill made legible can come out saturated enough to be set apart, a gray-green one: once more, and the
+    // last pass leaves both as they are.
+    if color_blind() {
+        if let Some(moved) = apart(&colors) {
+            colors = moved;
+            legible_colors(&mut colors);
+        }
+    }
+    if colors != theme.colors || highlight.is_some() {
+        Theme::update(cx, |theme| {
+            theme.colors = colors;
+            if let Some(highlight) = highlight {
+                theme.highlight_theme = highlight;
+            }
+        });
     }
 }
 
@@ -354,7 +437,11 @@ fn words_on(own: Hsla, fills: [Hsla; 3], text: [Hsla; 2]) -> Option<(Hsla, [Hsla
 /// (Ghostty's "Ayu" / "Ayu Light") or Darcula's.
 pub fn terminal_colors(cx: &App) -> TerminalColors {
     let theme = Theme::global(cx);
-    let palette = match (family(cx), theme.mode.is_dark()) {
+    // Red and green apart: the theme's own colors, which are moved apart, in place of a palette of its own.
+    let family = if color_blind() { "" } else { family(cx) };
+    let palette = match (family, theme.mode.is_dark()) {
+        ("High Contrast", true) => HIGH_CONTRAST_DARK.to_string(),
+        ("High Contrast", false) => HIGH_CONTRAST_LIGHT.to_string(),
         ("Ayu", true) => AYU_DARK.to_string(),
         ("Ayu", false) => AYU_LIGHT.to_string(),
         ("Darcula", true) => DARCULA.to_string(),
@@ -426,6 +513,50 @@ palette = 15=#d4d4d4
 cursor-color = #c2c1c1
 selection-background = #00b7e3
 selection-foreground = #bbbbbb
+";
+
+/// High Contrast's terminal: its colors, and the bright ones brighter (darker on white), all at 7:1 or more but
+/// black on black and white on white; dim (8) at 7:1 too, as shells draw suggestions in it.
+const HIGH_CONTRAST_DARK: &str = "\
+palette = 0=#000000
+palette = 1=#ff8080
+palette = 2=#7ee787
+palette = 3=#ffd60a
+palette = 4=#80c8ff
+palette = 5=#e0a6ff
+palette = 6=#5ff2ec
+palette = 7=#d0d0d0
+palette = 8=#a6a6a6
+palette = 9=#ffa8a8
+palette = 10=#a6f0ad
+palette = 11=#ffe566
+palette = 12=#a8daff
+palette = 13=#ebc4ff
+palette = 14=#9cf7f2
+palette = 15=#ffffff
+cursor-color = #ffd60a
+selection-background = #1f4f8f
+";
+
+const HIGH_CONTRAST_LIGHT: &str = "\
+palette = 0=#000000
+palette = 1=#9a0000
+palette = 2=#005200
+palette = 3=#5a4100
+palette = 4=#003aa8
+palette = 5=#7a007a
+palette = 6=#004a52
+palette = 7=#3d3d3d
+palette = 8=#4a4a4a
+palette = 9=#7a0000
+palette = 10=#004000
+palette = 11=#4a3500
+palette = 12=#002f88
+palette = 13=#600060
+palette = 14=#003a40
+palette = 15=#000000
+cursor-color = #003aa8
+selection-background = #a8c8ff
 ";
 
 const AYU_LIGHT: &str = "\
@@ -571,24 +702,26 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             init(cx);
-            for family in &FAMILIES {
+            for (family, blind) in FAMILIES.iter().flat_map(|family| [(family, false), (family, true)]) {
                 choose(family.name, family.name, cx);
+                super::set_color_blind(blind);
                 for appearance in [Appearance::Light, Appearance::Dark] {
                     apply_everywhere(appearance, cx);
                     let (s, t) = (super::signals(cx), Theme::global(cx));
-                    let (name, bg) = (t.theme_name().clone(), t.background);
+                    let (name, bg) = (format!("{}{}", t.theme_name(), if blind { " (red and green apart)" } else { "" }), t.background);
+                    let signal = if family.name == "High Contrast" { 7. } else { 4.5 };
                     let on = |fg: Hsla, ground: Hsla| {
                         let ground = bg.blend(ground);
                         super::contrast(ground.blend(fg), ground)
                     };
                     let mut read = vec![
-                        ("asks", on(s.asks, bg), 4.5),
-                        ("working", on(s.working, bg), 4.5),
-                        ("good", on(s.good, bg), 4.5),
-                        ("bad", on(s.bad, bg), 4.5),
-                        ("pending", on(s.pending, bg), 4.5),
-                        ("merged", on(s.merged, bg), 4.5),
-                        ("accent", on(s.accent, bg), 4.5),
+                        ("asks", on(s.asks, bg), signal),
+                        ("working", on(s.working, bg), signal),
+                        ("good", on(s.good, bg), signal),
+                        ("bad", on(s.bad, bg), signal),
+                        ("pending", on(s.pending, bg), signal),
+                        ("merged", on(s.merged, bg), signal),
+                        ("accent", on(s.accent, bg), signal),
                         ("muted", on(t.muted_foreground, bg), 4.5),
                         ("muted on the sidebar", on(t.muted_foreground, t.sidebar), 4.5),
                         ("a tab", on(t.tab_foreground, t.tab_bar), 4.5),
@@ -612,8 +745,15 @@ mod tests {
                     let mut again = t.colors;
                     super::legible_colors(&mut again);
                     assert!(again == t.colors, "{name}: a second pass changes nothing, or the theme's observer would never rest");
+                    if blind {
+                        assert!(super::apart(&t.colors).is_none(), "{name}: red and green set apart once are apart");
+                        assert!(super::apart(&t.highlight_theme.style.status).is_none(), "{name}: the editor's statuses too");
+                        let (bad, good) = (s.bad.h * 360., s.good.h * 360.);
+                        assert!(!(75. ..=165.).contains(&good) && (15. ..340.).contains(&bad), "{name}: no green, no red ({good:.0}, {bad:.0})");
+                    }
                 }
             }
+            super::set_color_blind(false);
         });
         let (white, red) = (gpui_kit::white(), gpui_kit::hsla(0., 0.8, 0.3, 1.));
         assert_eq!(super::legible(red, white, 4.5), red, "one dark enough on white is kept");
@@ -695,6 +835,8 @@ pub struct Signals {
 
 /// The least contrast of a signal's color with the background: WCAG AA's for text.
 const SIGNAL_CONTRAST: f32 = 4.5;
+/// High Contrast's, for text and signals alike: WCAG AAA's.
+const HIGH_CONTRAST: f32 = 7.;
 
 thread_local! {
     static SIGNALS: std::cell::Cell<Option<([Hsla; 8], Signals)>> = const { std::cell::Cell::new(None) };
@@ -703,13 +845,14 @@ thread_local! {
 /// The theme's signals, made again only when one of the colors they come from changes.
 pub fn signals(cx: &App) -> Signals {
     let theme = Theme::global(cx);
+    let least = if high_contrast(cx) { HIGH_CONTRAST } else { SIGNAL_CONTRAST };
     let from = [theme.background, theme.warning, theme.danger, theme.success, theme.blue, theme.magenta, theme.muted_foreground, theme.primary];
     SIGNALS.with(|cache| {
         if let Some((_, signals)) = cache.get().filter(|(was, _)| *was == from) {
             return signals;
         }
         let [bg, warning, danger, success, blue, magenta, muted, primary] = from;
-        let legible = |color: Hsla| legible(color, bg, SIGNAL_CONTRAST);
+        let legible = |color: Hsla| legible(color, bg, least);
         let signals = Signals {
             asks: legible(warning.mix_oklab(danger, 0.6)),
             working: legible(blue),
