@@ -87,7 +87,7 @@ fn user(v: &Value, at: u64, reading: &mut Reading, out: &mut dyn FnMut(Event)) {
         let start = output.trim_start();
         let by_you = ["The user doesn't want to proceed", "The user doesn't want to take this action"].iter().any(|p| start.starts_with(p));
         // Refused by a rule, a check or a mistake in the call: it never ran.
-        let refused = by_you || ["Permission for this", "Permission to use", "[Request interrupted", "<tool_use_error>"].iter().any(|p| start.starts_with(p));
+        let refused = by_you || ["Permission for this", "Permission to use", "[Request interrupted", "<tool_use_error>", "This agent is isolated in the worktree"].iter().any(|p| start.starts_with(p));
         let waited = INSTANT.contains(&open.call.tool.as_str()) && open.at > 0 && at >= open.at + ASKED_WAIT;
         let failed = item["is_error"].as_bool().unwrap_or(false);
         let mut call = ToolCall::of(open.call, !failed, None, &output);

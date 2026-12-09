@@ -241,8 +241,10 @@ fn commands(entries: &[(&Path, &Entry)], out: &mut Vec<Finding>) -> BTreeSet<Str
         }
     }
     let mut told = BTreeSet::new();
+    // One command alone: in a chain the program that failed is not known.
+    let single = |c: &str| !["&&", "||", ";", "|", "$(", "`"].iter().any(|s| c.contains(s));
     for (head, a) in all {
-        if a.fixes < 2 || a.sessions < FEWEST_SESSIONS || a.fixed.is_empty() || a.fails < 3 {
+        if a.fixes < 2 || a.sessions < FEWEST_SESSIONS || a.fixed.is_empty() || a.fails < 3 || !single(&a.failed) || !single(&a.fixed) {
             continue;
         }
         let error = a.errors.iter().max_by_key(|(_, n)| **n).map(|(l, _)| l.clone()).unwrap_or_default();
@@ -323,7 +325,14 @@ fn tools(entries: &[(&Path, &Entry)], out: &mut Vec<Finding>) {
             continue;
         }
         let error = a.lines.iter().max_by_key(|(_, n)| **n).map(|(l, _)| l.clone()).unwrap_or_default();
-        let fix = a.fixes.iter().filter(|(_, f)| f.times >= 2 && f.failed != f.worked).max_by_key(|(_, f)| f.times);
+        // An argument that changed now and then besides the cause is no fix: one that did in a good share of the failures is.
+        let fix = a.fixes.iter().filter(|(_, f)| f.times >= 2 && f.times * 4 >= a.errors && f.failed != f.worked).max_by_key(|(_, f)| f.times);
+        // The tool's own words of what it takes ("exceeds the maximum of 7 days", "must be"): the rule is them.
+        let mut limits: BTreeMap<String, u32> = BTreeMap::new();
+        for (l, n) in a.lines.iter().filter(|(l, _)| says_a_limit(l)) {
+            *limits.entry(elide_values(l)).or_default() += n;
+        }
+        let limit = limits.into_iter().max_by_key(|(_, n)| *n);
         let mut lines = Vec::new();
         let mut actions = Vec::new();
         let task = |what: &str| Action::Task {
@@ -338,14 +347,22 @@ fn tools(entries: &[(&Path, &Entry)], out: &mut Vec<Finding>) {
                 tokens(a.cost)
             ),
         };
-        match fix {
-            Some((key, f)) => {
+        // An argument changed before half the failures came right is the cause; else what the tool says it takes.
+        let fix = fix.filter(|(_, f)| limit.is_none() || f.times * 2 >= a.errors);
+        match (fix, &limit) {
+            (None, Some((said, n))) => {
+                let what = format!("The tool says what it takes, {n} times: {said}");
+                lines.push(what.clone());
+                actions.push(Action::Rule { text: format!("When calling `{tool}`, keep to what it takes; it refuses calls so: \"{said}\"") });
+                actions.push(task(&what));
+            }
+            (Some((key, f)), _) => {
                 let what = format!("Calls that failed had `{key}` as {}; the next call that worked had it as {} ({} times).", f.failed, f.worked, f.times);
                 lines.push(what.clone());
                 actions.push(Action::Rule { text: format!("When calling `{tool}`, pass `{key}` as {}, not as {}: such calls fail.", f.worked, f.failed) });
                 actions.push(task(&what));
             }
-            None => {
+            (None, None) => {
                 lines.push(format!("The error seen most: {error}"));
                 actions.push(task(""));
             }
@@ -363,6 +380,34 @@ fn tools(entries: &[(&Path, &Entry)], out: &mut Vec<Finding>) {
             heuristic: false,
         });
     }
+}
+
+/// A line that says something went wrong, not a path or a value of the output.
+fn says_an_error(line: &str) -> bool {
+    let l = line.to_lowercase();
+    ["error", "fail", "denied", "not found", "unknown", "refused", "cannot", "can't", "unable", "no such", "invalid", "fatal", "missing", "timed out", "unreachable"].iter().any(|w| l.contains(w))
+}
+
+/// A line with the values of one call (dates, times, ids) left out and its
+/// limits (`7 days`) kept: the same refusal of many calls is one line.
+fn elide_values(line: &str) -> String {
+    let words: Vec<String> = line
+        .split_whitespace()
+        .map(|w| {
+            let digits = w.chars().any(|c| c.is_ascii_digit());
+            let plain = w.trim_matches(|c: char| !c.is_alphanumeric()).chars().all(|c| c.is_ascii_digit());
+            if digits && !plain { "…".to_string() } else { w.to_string() }
+        })
+        .collect();
+    words.join(" ")
+}
+
+/// An error that says what the call may take: a limit, a form, a value.
+fn says_a_limit(line: &str) -> bool {
+    let l = line.to_lowercase();
+    ["exceed", "maximum", "minimum", "at most", "at least", "must be", "must not", "expected", "required", "not allowed", "too long", "too large", "too many", "narrow", "out of range"]
+        .iter()
+        .any(|w| l.contains(w))
 }
 
 /// What would fix an error of the environment that is known well.
@@ -403,10 +448,10 @@ fn environment(entries: &[(&Path, &Entry)], told: &BTreeSet<String>, out: &mut V
     for (n, (_, e)) in entries.iter().enumerate() {
         let per_call = e.digest.per_call();
         let commands = e.digest.commands.iter().filter(|(h, c)| c.fixed_by_edit == 0 && !super::exploratory(h) && !super::Call { head: h.to_string(), ..super::Call::default() }.is_test()).map(|(h, c)| (h.as_str(), c.fails, &c.errors));
-        let tools = e.digest.tools.iter().map(|(t, s)| (t.as_str(), s.errors, &s.lines));
-        for (head, fails, errors) in commands.chain(tools) {
+        // A tool's own refusals are its calls' (tools()), not the environment's.
+        for (head, fails, errors) in commands {
             *fails_of.entry(head).or_default() += fails;
-            for (line, times) in errors {
+            for (line, times) in errors.iter().filter(|(l, _)| says_an_error(l)) {
                 let a = all.entry(super::normal_error(line)).or_default();
                 a.times += times;
                 a.sessions.insert(n);
@@ -434,7 +479,7 @@ fn environment(entries: &[(&Path, &Entry)], told: &BTreeSet<String>, out: &mut V
             a.example,
             fix.map(|f| format!("Likely fix: {f} ")).unwrap_or_default()
         );
-        let mut lines = vec![format!("The same error from {} in {} sessions: the environment's, not a command written wrong.", heads.join(", "), a.sessions.len())];
+        let mut lines = vec![format!("The same error in commands that begin with {}, in {} sessions: the environment's, not a command written wrong.", heads.join(", "), a.sessions.len())];
         if let Some(f) = fix {
             lines.push(format!("Likely fix: {f}"));
         }
@@ -544,40 +589,47 @@ fn median(mut values: Vec<u64>) -> u64 {
     values.get(values.len() / 2).copied().unwrap_or(0)
 }
 
-/// A session calling one tool many times its median per session: a narrow
-/// query in a loop.
+/// A session calling one tool many times as often, for each of your
+/// prompts, as the project's sessions do: a narrow query in a loop. A long
+/// session is not one by its length, and looking around (grep, cat, a
+/// script) is how agents work.
 fn outliers(entries: &[(&Path, &Entry)], out: &mut Vec<Finding>) {
-    let mut by_tool: BTreeMap<&str, Vec<(u32, &Path, &Entry)>> = BTreeMap::new();
+    let mut by_tool: BTreeMap<&str, Vec<(u32, u64, &Path, &Entry)>> = BTreeMap::new();
     for (path, e) in entries {
+        let turns = u64::from(e.digest.turns.max(1));
         for (tool, n) in &e.digest.per_tool {
-            by_tool.entry(tool).or_default().push((*n, path, e));
+            // Calls per prompt, in hundredths.
+            by_tool.entry(tool).or_default().push((*n, u64::from(*n) * 100 / turns, path, e));
         }
     }
     let mut found = Vec::new();
     for (tool, uses) in by_tool {
         // What changes files is the work itself, however often.
-        if ["Edit", "Write", "MultiEdit", "NotebookEdit", "TodoWrite"].contains(&tool) || uses.len() < 3 {
+        let shell = tool.strip_prefix("Bash(").and_then(|t| t.strip_suffix(')'));
+        if ["Edit", "Write", "MultiEdit", "NotebookEdit", "TodoWrite", "Read", "Bash"].contains(&tool) || shell.is_some_and(super::exploratory) || uses.len() < 3 {
             continue;
         }
-        let middle = median(uses.iter().map(|u| u64::from(u.0)).collect()).max(1) as u32;
-        if let Some((n, path, e)) = uses.iter().filter(|u| u.0 >= FEWEST_CALLS && u.0 >= middle * OUTLIER).max_by_key(|u| u.0) {
-            let cost = u64::from(n - middle) * e.digest.per_call();
-            found.push((cost, tool, *n, middle, *path));
+        let middle = median(uses.iter().map(|u| u.1).collect()).max(1);
+        if let Some((n, rate, path, e)) = uses.iter().filter(|u| u.0 >= FEWEST_CALLS && u.1 >= middle * u64::from(OUTLIER)).max_by_key(|u| u.1) {
+            let turns = u64::from(e.digest.turns.max(1));
+            let usual = (middle * turns / 100) as u32;
+            let cost = u64::from(n.saturating_sub(usual)) * e.digest.per_call();
+            found.push((cost, tool, *n, usual, rate / middle, *path));
         }
     }
     found.sort_by(|a, b| b.0.cmp(&a.0));
-    for (cost, tool, n, middle, path) in found.into_iter().take(3) {
+    for (cost, tool, n, usual, times, path) in found.into_iter().take(3) {
         let prompt = format!(
-            "In this session the agent called `{tool}` {n} times, where a session of this project calls it {middle} times as a rule. Its transcript is {}. \
+            "In this session the agent called `{tool}` {n} times, where a session of this project with as many prompts calls it about {usual} times. Its transcript is {}. \
              Read it and say what it was looking for call by call, and the one line for CLAUDE.md (AGENTS.md for other agents) that would have got it in a few calls \
              (a wider query, an aggregate, a narrower filter).",
             path.display()
         );
         out.push(Finding {
             key: format!("calls:{tool}:{}", name_of(path)),
-            title: format!("One session called `{tool}` {n} times: {}× the usual, {}", n / middle.max(1), tokens(cost)),
+            title: format!("One session called `{tool}` {n} times: {times}× the usual for its prompts, {}", tokens(cost)),
             lines: vec![
-                format!("A narrow query asked again and again: {n} calls where the project's sessions make {middle}."),
+                format!("A narrow query asked again and again: {n} calls where the project's sessions make about {usual} for as many prompts."),
                 format!("Session {}.", name_of(path)),
             ],
             actions: vec![
@@ -697,22 +749,31 @@ fn breaking(entries: &[(&Path, &Entry)], sessions: &[Session], out: &mut Vec<Fin
     }
 }
 
-/// A session that cost more than three medians of the project's, when
-/// something in it explains why: compactions, large outputs, re-reads.
+/// A session whose prompts cost more than three times what a prompt costs
+/// in the project's sessions, when something in it explains why:
+/// compactions coming fast, large outputs, re-reads. A long session costs
+/// much by its length alone, and is no finding.
 fn costly(sessions: &[Session], out: &mut Vec<Finding>) {
-    let costs: Vec<(&Session, u64)> = sessions.iter().map(|s| (s, s.tokens.weight())).filter(|(_, w)| *w > 0).collect();
+    let costs: Vec<(&Session, u64, u64)> = sessions
+        .iter()
+        .map(|s| (s, s.tokens.weight(), u64::from(s.entry.digest.turns.max(1))))
+        .filter(|(_, w, _)| *w > 0)
+        .map(|(s, w, turns)| (s, w, w / turns))
+        .collect();
     if costs.len() < COST_SESSIONS {
         return;
     }
-    let middle = median(costs.iter().map(|(_, w)| *w).collect()).max(1);
-    let mut over: Vec<&(&Session, u64)> = costs.iter().filter(|(_, w)| *w > middle * MEDIANS).collect();
-    over.sort_by(|a, b| b.1.cmp(&a.1));
+    let middle = median(costs.iter().map(|(_, _, per)| *per).collect()).max(1);
+    let mut over: Vec<&(&Session, u64, u64)> = costs.iter().filter(|(_, _, per)| *per > middle * MEDIANS).collect();
+    over.sort_by(|a, b| (b.1 - b.1.min(middle * u64::from(b.0.entry.digest.turns.max(1)))).cmp(&(a.1 - a.1.min(middle * u64::from(a.0.entry.digest.turns.max(1))))));
     let mut told = 0;
-    for (s, w) in over {
+    for (s, w, per) in over {
         let d = &s.entry.digest;
+        let turns = d.turns.max(1);
         let mut causes = Vec::new();
-        if d.compacts >= 2 {
-            causes.push(format!("its context filled and was compacted {} times", d.compacts));
+        // Compacted every few prompts: its context filled fast, not with time.
+        if d.compacts >= 2 && d.compacts * 4 > turns {
+            causes.push(format!("its context filled fast and was compacted {} times in {turns} prompts", d.compacts));
         }
         if d.largest.1 >= super::BIG as u64 {
             causes.push(format!("{} gave {} at once", d.largest.0, kchars(d.largest.1)));
@@ -724,14 +785,14 @@ fn costly(sessions: &[Session], out: &mut Vec<Finding>) {
         if dumped >= 2 * super::BIG as u64 {
             causes.push(format!("{} of command output", kchars(dumped)));
         }
-        // Long work is not a problem by itself: only one with a cause.
+        // Costly work is not a problem by itself: only one with a cause.
         if causes.is_empty() {
             continue;
         }
-        let times = w / middle;
-        let excess = w - middle;
+        let times = per / middle;
+        let excess = w.saturating_sub(middle * u64::from(turns));
         let prompt = format!(
-            "This session of the project cost {times} times its median session ({} over it): {}. Its transcript is {}. \
+            "Each prompt of this session cost {times} times what a prompt costs in this project's sessions ({} over that in all): {}. Its transcript is {}. \
              Read it and say what took the most, and give the exact line for CLAUDE.md (AGENTS.md for other agents), or the change to a script, that would have saved it.",
             tokens(excess),
             causes.join("; "),
@@ -739,8 +800,11 @@ fn costly(sessions: &[Session], out: &mut Vec<Finding>) {
         );
         out.push(Finding {
             key: format!("cost:{}", name_of(s.path)),
-            title: format!("A session cost {times}× the usual: {} over the median", tokens(excess)),
-            lines: vec![format!("Most likely: {}.", causes.join("; ")), format!("{} tool calls, {} prompts; the median session of {} costs {}.", d.calls, d.prompts.len(), costs.len(), tokens(middle))],
+            title: format!("A session's prompts cost {times}× the usual: {} over it", tokens(excess)),
+            lines: vec![
+                format!("Most likely: {}.", causes.join("; ")),
+                format!("{} tool calls for {turns} prompts; a prompt costs {} in the median of {} sessions.", d.calls, tokens(middle), costs.len()),
+            ],
             actions: vec![Action::AskWhy { transcript: s.path.to_path_buf(), prompt }],
             weight: excess,
             heuristic: false,
@@ -862,7 +926,13 @@ fn repeated(sessions: &[Session], ctx: &Context, out: &mut Vec<Finding>) {
     }
     let mut found: Vec<(usize, Vec<usize>)> = groups
         .into_values()
-        .map(|members| (members.iter().map(|&i| said[i].0).collect::<BTreeSet<_>>().len(), members))
+        // A session continued in another file carries its prompts along: one
+        // said at the same moment is one, whichever files have it.
+        .map(|members| {
+            let mut seen = BTreeSet::new();
+            let members: Vec<usize> = members.into_iter().filter(|&i| said[i].1.at == 0 || seen.insert(said[i].1.at)).collect();
+            (members.iter().map(|&i| said[i].0).collect::<BTreeSet<_>>().len(), members)
+        })
         .filter(|(n, _)| *n >= RECUR_SESSIONS)
         .collect();
     found.sort_by(|a, b| b.0.cmp(&a.0));
@@ -904,11 +974,20 @@ fn asked(entries: &[(&Path, &Entry)], out: &mut Vec<Finding>) {
             continue;
         }
         let waited = if secs >= 60 { format!(", {} min waiting", secs / 60) } else { String::new() };
-        let mut lines = vec![format!("You allowed it {} of {times} times: a rule lets it run without asking.", times - refused)];
+        let outside = rule.contains("(//");
+        let mut lines = vec![if outside {
+            format!("You allowed it {} of {times} times: files outside the project are asked for each time; a rule for that folder lets them be read without asking.", times - refused)
+        } else {
+            format!("You allowed it {} of {times} times: a rule lets it run without asking.", times - refused)
+        }];
         lines.push(format!("Asked {times} times in {sessions} sessions{waited}."));
         out.push(Finding {
             key: format!("allow:{rule}"),
-            title: format!("Agents wait for your permission to use {rule}: {times} times{waited}"),
+            title: if outside {
+                format!("Agents wait for your permission for files outside the project ({rule}): {times} times{waited}")
+            } else {
+                format!("Agents wait for your permission to use {rule}: {times} times{waited}")
+            },
             lines,
             actions: vec![Action::Allow { rule: rule.to_string() }],
             weight: cost,

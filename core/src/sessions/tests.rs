@@ -79,7 +79,7 @@ fn what_looks_like_a_secret_is_masked() {
 #[test]
 fn a_prompt_is_masked_before_it_is_cut() {
     let secret = "Zq8a71bQwXk93LmP02rTvY5sNe4Zq8a71bQwXk93LmP";
-    let text = format!("{} and deploy with the token {secret} please, then tell me how it went", "word ".repeat(78));
+    let text = format!("{} and deploy with the token {secret} please, then tell me how it went", "considerably ".repeat(40));
     let mut digest = Digest::default();
     digest.take(Event::Prompt { text, at: 1 });
     let kept = &digest.prompts[0].text;
@@ -87,6 +87,11 @@ fn a_prompt_is_masked_before_it_is_cut() {
     digest.take(Event::Prompt { text: "[Sent by ideae, not typed: the check failed after your turn.] Fix it and run it again please".into(), at: 2 });
     digest.take(Event::Prompt { text: "go on".into(), at: 3 });
     assert_eq!(digest.prompts.len(), 1, "what ideae sent and a command are not counted");
+    // A list of what to do this time, or a long brief, is no rule to keep.
+    digest.take(Event::Prompt { text: "Two things in this one please:\n1. the tab's icon is cut\n2. the title is lost when a page opens".into(), at: 4 });
+    digest.take(Event::Prompt { text: "word ".repeat(70), at: 5 });
+    assert_eq!(digest.prompts.len(), 1);
+    assert_eq!(digest.turns, 4, "each is a turn all the same, ideae's not");
 }
 
 #[test]
@@ -231,6 +236,45 @@ fn a_tool_s_argument_fixed_again_and_again_is_a_rule() {
     assert!(f.title.contains("6 of 12 calls"), "{}", f.title);
 }
 
+/// A tool that refuses calls by a limit it states, whatever else changed
+/// in the next call: the rule is its own words, the values of one call
+/// left out. Its refusals are not the environment's.
+#[test]
+fn a_tool_s_stated_limit_is_the_rule() {
+    let refused = |from: &str, tenant: &str| {
+        Event::ToolCall(ToolCall::of(
+            Call::of("mcp__logs__search", &json!({ "from": from, "tenant": tenant }), ""),
+            false,
+            None,
+            &format!("window {from}..2026-02-20T00:00:00Z exceeds the maximum of 7 days; narrow the range"),
+        ))
+    };
+    let session = |k: u32| {
+        let mut events = vec![refused(&format!("2026-01-0{k}T00:00:00Z"), "a"), refused("2026-01-05T00:00:00Z", "abc"), refused("2026-01-06T00:00:00Z", "a")];
+        events.push(tool("mcp__logs__search", json!({ "from": "2026-02-18T00:00:00Z", "tenant": "abcdef" }), true));
+        events.extend((0..10).map(|n| tool("mcp__docs__get", json!({ "id": n }), true)));
+        events
+    };
+    let found = find(&indexed(vec![session(1), session(2), session(3)]), &Context::default());
+    assert_eq!(keys(&found), ["tool:mcp__logs__search"], "not the environment's");
+    let f = &found[0];
+    assert!(matches!(&f.actions[0], Action::Rule { text } if text.contains("exceeds the maximum of 7 days; narrow the range") && !text.contains("2026")), "{f:?}");
+}
+
+/// A chain of commands failing is no command written wrong: which of them
+/// failed is not known.
+#[test]
+fn a_chain_is_not_a_command_written_wrong() {
+    let session = || vec![failed("make build && git commit -m x", "Author identity unknown"), run("make build -j4 && git commit -m x", true)];
+    assert!(!find(&indexed(vec![session(), session(), session()]), &Context::default()).iter().any(|f| f.key.starts_with("cmd:")));
+    assert!(!Call::run("grep -rn pytest src").is_test(), "looking for tests runs none");
+    let read = |path: &str| Call::of("Read", &json!({ "file_path": path }), "/w/p").allow_rule();
+    assert_eq!(read("/w/p/src/a.rs"), "Read");
+    assert_eq!(read("/home/me/.cache/tool/x/y.txt"), "Read(//home/me/.cache/**)", "a file outside the project: its folder");
+    assert_eq!(super::command_head("for f in *.rs; do wc -l $f; done"), "wc", "the loop's command");
+    assert_eq!(super::command_head("-rln foo"), "");
+}
+
 /// One error from different commands in three sessions: the environment,
 /// with its known fix. A test suite failing the same way is the work.
 #[test]
@@ -281,6 +325,16 @@ fn a_tool_called_far_more_than_usual_is_told() {
     let f = the(&found, "calls:mcp__logs__search:s3");
     assert!(matches!(&f.actions[0], Action::Rule { .. }) && matches!(&f.actions[1], Action::AskWhy { transcript, .. } if transcript == Path::new("/p/s3.jsonl")), "{f:?}");
     assert!(find(&indexed(vec![calls(60), calls(55), calls(70)]), &Context::default()).is_empty());
+    // A long session asks as often for each of your prompts: no loop.
+    let long: Vec<Event> = (0..20).flat_map(|k| std::iter::once(said(&format!("Look into the next case of the report, number {k} of them, and tell me"))).chain(calls(3))).collect();
+    assert!(find(&indexed(vec![calls(3), calls(4), calls(2), long]), &Context::default()).is_empty(), "per prompt, it is the usual");
+    // Looking around in a shell, however often, is how agents work.
+    let grep = |n: usize| (0..n).map(|k| run(&format!("grep -rn item{k} src"), true)).collect::<Vec<_>>();
+    assert!(!find(&indexed(vec![grep(3), grep(4), grep(2), grep(80)]), &Context::default()).iter().any(|f| f.key.starts_with("calls:")));
+}
+
+fn said(text: &str) -> Event {
+    Event::Prompt { text: text.into(), at: 0 }
 }
 
 /// Changes to one file followed by failing tests far more than the
@@ -311,7 +365,10 @@ fn a_session_costing_three_medians_is_asked_about_with_its_cause() {
     let f = the(&found, "cost:s5");
     assert!(f.lines[0].contains("compacted 2 times") && matches!(&f.actions[0], Action::AskWhy { transcript, .. } if transcript == Path::new("/p/s5.jsonl")), "{f:?}");
     sessions[5] = vec![used(9000)];
-    assert!(find(&indexed(sessions), &Context::default()).is_empty());
+    assert!(find(&indexed(sessions.clone()), &Context::default()).is_empty());
+    // As costly, compacted as often, over nine prompts: long work, at the usual cost of a prompt.
+    sessions[5] = (0..9).map(|k| said(&format!("Go on with the next part of the plan, part {k}, and report"))).chain([used(9000), Event::Compact, Event::Compact]).collect();
+    assert!(find(&indexed(sessions), &Context::default()).is_empty(), "a long session is not a costly one");
 }
 
 #[test]
@@ -362,6 +419,9 @@ fn a_repeated_instruction_is_a_rule() {
     assert!(find(&idx, &rules).is_empty(), "said in the rules");
     let two = index(idx.files.iter().take(2).map(|(p, e)| (p.to_str().unwrap(), e.clone())).collect());
     assert!(find(&two, &Context::default()).is_empty());
+    // One prompt in three files, its session continued twice: said once.
+    let copied = index(["/p/a.jsonl", "/p/a2.jsonl", "/p/a3.jsonl"].iter().map(|p| (*p, entry(Of::Main, 1, vec![said("Run scripts/check.sh before you commit, and never push to main yourself.", 7)]))).collect());
+    assert!(find(&copied, &Context::default()).is_empty());
 }
 
 #[test]

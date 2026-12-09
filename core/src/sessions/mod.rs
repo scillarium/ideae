@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// Bumped when what is read changes: an index of before is read again.
-const VERSION: u32 = 3;
+const VERSION: u32 = 6;
 /// A result this long is one an agent should not have asked for whole.
 const BIG: usize = 50_000;
 /// The same call this many times in a row: going round.
@@ -40,6 +40,9 @@ const MOST_FILES: usize = 600;
 const MOST_COMMANDS: usize = 64;
 const MOST_EDITS: usize = 256;
 const MOST_PROMPTS: usize = 24;
+/// How deep the folder of a rule for files outside the project goes: one
+/// folder of the home or the system's, not each file's own.
+const OUTSIDE_DEPTH: usize = 3;
 const MOST_FEW: usize = 32;
 /// What a call is counted at when a session says nothing of its tokens.
 const DEFAULT_CALL: u64 = 2_000;
@@ -225,12 +228,29 @@ impl Call {
     }
 
     /// What allows it in Claude Code's settings: `Bash(cargo test:*)`, `WebFetch`.
+    /// A file outside the project is asked for by its folder, not the
+    /// project's own files: `Read(//home/me/.cache/**)`.
     pub fn allow_rule(&self) -> String {
-        if self.tool == "Bash" && !self.head.is_empty() { format!("Bash({}:*)", self.head) } else { self.tool.clone() }
+        if self.tool == "Bash" && !self.head.is_empty() {
+            return format!("Bash({}:*)", self.head);
+        }
+        if matches!(self.tool.as_str(), "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "Glob" | "Grep") && self.target.starts_with('/') {
+            let folders: Vec<&str> = Path::new(&self.target).parent().into_iter().flat_map(|p| p.iter()).filter_map(|c| c.to_str()).filter(|c| *c != "/").take(OUTSIDE_DEPTH).collect();
+            if !folders.is_empty() {
+                let tool = if self.tool == "MultiEdit" { "Edit" } else { self.tool.as_str() };
+                return format!("{tool}(//{}/**)", folders.join("/"));
+            }
+        }
+        self.tool.clone()
     }
 
     /// It runs the project's tests.
     pub fn is_test(&self) -> bool {
+        // Looking for "test" with grep, or printing a file, runs none.
+        let program = self.head.split(' ').next().unwrap_or_default();
+        if matches!(program, "grep" | "rg" | "ag" | "find" | "fd" | "cat" | "sed" | "awk" | "head" | "tail" | "ls" | "echo" | "printf" | "less" | "wc" | "git") {
+            return false;
+        }
         const HEADS: [&str; 26] = [
             "cargo test", "cargo nextest", "go test", "pytest", "npm test", "npm run test", "yarn test", "yarn run test", "pnpm test", "pnpm run test", "bun test", "jest", "vitest", "phpunit",
             "make test", "make check", "check.sh", "test.sh", "rspec", "mix test", "dotnet test", "mvn test", "gradle test", "gradlew test", "deno test", "ctest",
@@ -330,6 +350,10 @@ pub struct ArgFix {
 
 impl ToolStat {
     fn heard(&mut self, call: &Call, ok: bool, error: Option<&str>) {
+        // A service down or busy says nothing of how the tool was called.
+        if !ok && error.is_some_and(transient) {
+            return;
+        }
         self.calls += 1;
         if !ok {
             self.errors += 1;
@@ -355,6 +379,26 @@ impl ToolStat {
             }
         }
     }
+}
+
+/// An error of a service that was down, slow or busy, not of the call.
+pub fn transient(error: &str) -> bool {
+    let e = error.to_lowercase();
+    ["unavailable", "timed out", "timeout", "rate limit", "too many requests", "overloaded", "status 502", "status 503", "status 504", "bad gateway", "try again later", "connection reset"]
+        .iter()
+        .any(|w| e.contains(w))
+}
+
+/// Words that read as an instruction to keep: short, one thing, no list of
+/// what to do this time. What ideae itself puts in agents' input, in a
+/// form it once had without its mark, is none of yours.
+fn standing(text: &str) -> bool {
+    const IDEAE_SAID: [&str; 2] = ["[Sent by ideae", "You were answering a question in "];
+    let lines = text.lines().filter(|l| {
+        let l = l.trim_start();
+        l.starts_with("- ") || l.starts_with("* ") || l.split_once(['.', ')']).is_some_and(|(n, _)| !n.is_empty() && n.len() <= 2 && n.chars().all(|c| c.is_ascii_digit()))
+    });
+    !IDEAE_SAID.iter().any(|p| text.starts_with(p)) && text.split_whitespace().count() <= 60 && lines.count() <= 1 && !text.contains("[Image #")
 }
 
 /// A tool's arguments: each value hashed, with its shape.
@@ -482,6 +526,9 @@ pub struct Digest {
     pub skills: BTreeSet<String>,
     /// Your prompts, the first of them.
     pub prompts: Vec<Said>,
+    /// How many prompts you sent in all: its turns, what a long session's
+    /// cost and calls are measured by.
+    pub turns: u32,
     /// Calls that waited for your permission, by what would allow them.
     pub asked: BTreeMap<String, Asked>,
     pub tokens: Tokens,
@@ -560,7 +607,10 @@ impl Digest {
 
     fn said(&mut self, text: &str, at: u64) {
         let text = text.trim();
-        if self.prompts.len() >= MOST_PROMPTS || text.starts_with("[Sent by ideae") {
+        if !text.starts_with("[Sent by ideae") {
+            self.turns += 1;
+        }
+        if self.prompts.len() >= MOST_PROMPTS || !standing(text) {
             return;
         }
         let Some(sig) = signature(text) else { return };
@@ -844,7 +894,8 @@ pub fn command_head(command: &str) -> String {
         let mut words = part.split_whitespace().peekable();
         while let Some(w) = words.peek() {
             let env = w.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-            if env || matches!(*w, "sudo" | "time" | "nice" | "env" | "command" | "exec") {
+            // A shell's own words before the command of a loop or a branch.
+            if env || matches!(*w, "sudo" | "time" | "nice" | "env" | "command" | "exec" | "do" | "then" | "else" | "{" | "(") {
                 words.next();
             } else if *w == "timeout" {
                 words.next();
@@ -856,6 +907,13 @@ pub fn command_head(command: &str) -> String {
         let Some(program) = words.next() else { continue };
         let program = program.rsplit('/').next().unwrap_or(program).trim_matches(|c| c == '"' || c == '\'');
         if matches!(program, "cd" | "export" | "source" | "." | "set" | "pushd" | "echo" | "sleep" | "true" | "") {
+            continue;
+        }
+        // A loop's or a branch's head, a flag or a word cut out of a path: no program to tell.
+        if matches!(program, "for" | "while" | "until" | "if" | "case" | "done" | "fi" | "esac" | "}" | ")")
+            || !program.starts_with(|c: char| c.is_ascii_alphabetic() || c == '.' || c == '_')
+            || !program.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
+        {
             continue;
         }
         let word = |w: Option<&str>| w.filter(|w| !w.starts_with('-') && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_:".contains(c)) && w.chars().any(|c| c.is_ascii_alphabetic())).map(str::to_string);

@@ -836,7 +836,7 @@ fn context_picker(sources: Rc<Vec<QuestionSource>>, chosen: Rc<RefCell<Option<Qu
 /// now, and to move what it wrote in the folder it was asked in.
 fn moved_here(q: &state::QuestionState, from: &Path, from_branch: &str, to: &Path, branch: &str) -> String {
     let mut told = format!(
-        "You were answering a question in {} (branch {from_branch}), beside another agent working there. It is now a task of its own: you are in a worktree made for it, {}, on branch {branch}, and may change files here.",
+        "[Sent by ideae, not typed: a question became a task.] You were answering a question in {} (branch {from_branch}), beside another agent working there. It is now a task of its own: you are in a worktree made for it, {}, on branch {branch}, and may change files here.",
         from.display(),
         to.display(),
     );
