@@ -419,6 +419,9 @@ pub struct Workspace {
     send_next_prompt: bool,
     /// Tasks named by a ticket's key alone, named once from their agent.
     naming_tasks: std::collections::HashSet<PathBuf>,
+    /// A chat is being dragged: the spaces it can be dropped into show
+    /// (sidebar). Set when its drag begins, read while one is on.
+    pub chat_dragged: Rc<std::cell::Cell<bool>>,
     /// Conversations copied for a question to start from, until it has.
     fork_copies: std::collections::HashMap<(PathBuf, u32), Vec<PathBuf>>,
     /// What questions' sessions were last read at, for how full they are.
@@ -1048,6 +1051,7 @@ impl Workspace {
             more_elsewhere: Default::default(),
             send_next_prompt: false,
             naming_tasks: Default::default(),
+            chat_dragged: Default::default(),
             fork_copies: Default::default(),
             question_usage: Default::default(),
             answer_hover: Task::ready(()),
@@ -1350,8 +1354,9 @@ impl Workspace {
         self.projects[pi].tasks[ti].view.clone()
     }
 
+    /// The project of the task in view; a chat's is none (chats.rs).
     pub fn active_project(&self) -> Option<usize> {
-        self.active.as_ref().and_then(|a| self.find(a)).map(|(pi, _)| pi)
+        self.active.as_ref().and_then(|a| self.find(a)).map(|(pi, _)| pi).filter(|&pi| !self.projects[pi].chats)
     }
 
     // ------------------------------------------------------------ state
@@ -1554,7 +1559,7 @@ impl Workspace {
             t.pr = pr;
             t.review = review;
             t.main_thread = main;
-            t.chat = chat;
+            t.set_chat(chat, cx);
             t.kept_branches = kept;
             t.lsp_off = lsp_off;
             t.review_before_push = review_before_push;
@@ -1703,7 +1708,7 @@ impl Workspace {
         let mut reviewed = Vec::new();
         // A remote project's too, once its host is connected: gh is asked here,
         // of the repository its origin there names.
-        for p in self.projects.iter_mut().filter(|p| p.values().pull_requests && crate::hostfs::reachable(&p.path)) {
+        for p in self.projects.iter_mut().filter(|p| !p.chats && p.values().pull_requests && crate::hostfs::reachable(&p.path)) {
             // One task of the repository due, and those still open are asked with it, in
             // the one question for its branches: else each falls due on a tick of its own.
             let mut stale = Vec::with_capacity(p.tasks.len());
@@ -2846,8 +2851,9 @@ impl Workspace {
     // ------------------------------------------------------------ projects
 
     /// Adds a repository (by any path inside it) and returns its index.
+    /// Not the chats' folder: it is no project (chats.rs).
     pub fn add_project(&mut self, path: &Path) -> Option<usize> {
-        Some(self.add_project_root(project_root(path)?))
+        Some(self.add_project_root(project_root(path).filter(|root| !chats::holds(root))?))
     }
 
     fn add_project_root(&mut self, root: PathBuf) -> usize {
@@ -2882,9 +2888,17 @@ impl Workspace {
                 }
             };
             let picked_any = !paths.is_empty();
-            let roots = cx.background_spawn(async move { paths.iter().filter_map(|path| project_root(path)).inspect(|root| { git::adopt(root); }).collect::<Vec<_>>() }).await;
+            // The chats' folder is not one to add: a chat goes into a project from its line over the tabs.
+            let (roots, of_chats) = cx
+                .background_spawn(async move {
+                    let (of_chats, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|path| chats::holds(path));
+                    (rest.iter().filter_map(|path| project_root(path)).filter(|root| !chats::holds(root)).inspect(|root| { git::adopt(root); }).collect::<Vec<_>>(), !of_chats.is_empty())
+                })
+                .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if picked_any && roots.is_empty() {
+                if of_chats {
+                    window.push_notification(Notification::info("That is ideae's own folder of chats, not a project: a chat goes on in a project from To a project… over its tabs.").title("Add project"), cx);
+                } else if picked_any && roots.is_empty() {
                     window.push_notification(Notification::error("Not in a git repository: a project is a git repository's folder.").title("Add project"), cx);
                 }
                 for root in roots {
