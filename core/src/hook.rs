@@ -485,17 +485,7 @@ fn a_codex_subagent_s_turn_is_its_own() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let day = (now / 86_400) as i64;
     // As codex.rs names days.
-    let (y, m, d) = {
-        let z = day + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z - era * 146_097;
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 };
-        (yoe + era * 400 + i64::from(m <= 2), m, d)
-    };
+    let (y, m, d) = crate::time::civil(day);
     let dir = home.join(format!("sessions/{y:04}/{m:02}/{d:02}"));
     std::fs::create_dir_all(&dir).unwrap();
     let meta = |id: &str, parent: &str| json!({ "type": "session_meta", "payload": { "id": id, "source": { "subagent": { "thread_spawn": { "parent_thread_id": parent, "depth": 1, "agent_role": "worker" } } } } }).to_string() + "\n";

@@ -973,18 +973,6 @@ pub fn skill_of_path(path: &str) -> Option<String> {
     (parent.ends_with("skills") && !name.is_empty()).then(|| name.to_string())
 }
 
-/// Seconds since 1970 of a time as transcripts write it (`2026-11-17T10:00:00.123Z`).
-pub fn epoch(time: &str) -> Option<u64> {
-    let number = |range: std::ops::Range<usize>| time.get(range)?.parse::<u64>().ok();
-    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
-    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
-    let year = if month <= 2 { year - 1 } else { year };
-    let (era, of_era) = (year / 400, year % 400);
-    let of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
-    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year;
-    Some((days.checked_sub(719_468)?) * 86_400 + hour * 3600 + minute * 60 + second)
-}
-
 /// The words of a prompt with what changes from one task to the next left
 /// out (code, addresses, paths, numbers, `#12`): none for a command, a
 /// prompt too short or too long to be an instruction said again.

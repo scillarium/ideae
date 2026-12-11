@@ -54,7 +54,7 @@ pub fn spawned(path: &Path) -> Option<Spawned> {
         };
         Some(text.trim().to_string()).filter(|t| !t.is_empty() && !harness(t))
     });
-    let started = first["timestamp"].as_str().or(meta["timestamp"].as_str()).and_then(crate::sessions::epoch).unwrap_or(0);
+    let started = first["timestamp"].as_str().or(meta["timestamp"].as_str()).and_then(crate::time::epoch).unwrap_or(0);
     Some(Spawned { id: text(&meta["id"])?, parent, role: text(&spawn["agent_role"]), name, asked: asked.map(|a| crate::said::cap(&a, 200)), started })
 }
 
@@ -99,23 +99,10 @@ fn day_dirs(home: &Path, since: u64) -> Vec<PathBuf> {
     let first = first.max(last.saturating_sub(7));
     (first..=last)
         .map(|day| {
-            let (y, m, d) = civil(day as i64);
+            let (y, m, d) = crate::time::civil(day as i64);
             home.join("sessions").join(format!("{y:04}")).join(format!("{m:02}")).join(format!("{d:02}"))
         })
         .collect()
-}
-
-/// A day since 1970 as year, month, day (Howard Hinnant's days_from_civil, backwards).
-fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
 /// Rollouts read before, by path: what their first line said. A file's
@@ -415,7 +402,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!("children-codex-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-        let (y, m, d) = civil((now / 86_400) as i64);
+        let (y, m, d) = crate::time::civil((now / 86_400) as i64);
         let day = home.join(format!("sessions/{y:04}/{m:02}/{d:02}"));
         std::fs::create_dir_all(&day).unwrap();
         let child = day.join("rollout-2026-12-11T10-00-00-t-child.jsonl");
@@ -446,12 +433,5 @@ mod tests {
         assert_eq!((reader.model.as_deref(), reader.hidden_thinking, reader.over, reader.files.as_slice()), (Some("gpt-5.5-codex"), true, Some(true), ["src/a.rs".to_string()].as_slice()));
         assert_eq!(reader.spent["gpt-5.5-codex"], Spent { input: 1000, cache_read: 200, output: 300, ..Spent::default() });
         let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn days_named_as_codex_names_them() {
-        assert_eq!(civil(0), (1970, 1, 1));
-        assert_eq!(civil(20_798), (2026, 12, 11));
-        assert_eq!(civil(11_016), (2000, 2, 29));
     }
 }

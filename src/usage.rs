@@ -112,34 +112,6 @@ pub fn guessed_window(model: &str, context: u64) -> u64 {
     }
 }
 
-/// Seconds since 1970 of a time as transcripts write it: `2026-11-15T19:45:55.123Z`.
-pub fn epoch(time: &str) -> Option<u64> {
-    let number = |range: std::ops::Range<usize>| time.get(range)?.parse::<u64>().ok();
-    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
-    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
-    // Days from the civil date, the year starting in March.
-    let year = if month <= 2 { year - 1 } else { year };
-    let (era, of_era) = (year / 400, year % 400);
-    let of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
-    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year;
-    Some((days.checked_sub(719_468)?) * 86_400 + hour * 3600 + minute * 60 + second)
-}
-
-/// A time as transcripts write it, of seconds since 1970.
-pub fn stamp(secs: u64) -> String {
-    let (days, rest) = (secs / 86_400, secs % 86_400);
-    // Civil from days (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let (era, doe) = (z / 146_097, z % 146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + u64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z", rest / 3600, rest % 3600 / 60, rest % 60)
-}
-
 /// What was read of a transcript so far: a session only grows, so the next
 /// read takes up where this one ended.
 #[derive(Default)]
@@ -177,7 +149,7 @@ impl Tail {
         let n = |key: &str| u[key].as_u64().unwrap_or(0);
         let (input, created, read, output) = (n("input_tokens"), n("cache_creation_input_tokens"), n("cache_read_input_tokens"), n("output_tokens"));
         let id = message["id"].as_str().unwrap_or_default().to_string();
-        let at = v["timestamp"].as_str().and_then(epoch).unwrap_or(0);
+        let at = v["timestamp"].as_str().and_then(ideae_core::time::epoch).unwrap_or(0);
         self.answers.insert(id, (input + created, read, output, at));
         self.context = input + created + read;
         if let Some(model) = message["model"].as_str().filter(|m| !m.starts_with('<')) {
@@ -337,27 +309,11 @@ mod tests {
 
     #[test]
     fn the_last_day_and_how_full_the_context_is() {
-        use super::{Usage, epoch};
-        assert_eq!(epoch("1970-01-01T00:00:00.000Z"), Some(0));
-        assert_eq!(epoch("2026-11-15T19:45:55.123Z"), Some(1_794_771_955));
-        assert_eq!(epoch("2024-02-29T12:00:00Z"), Some(1_709_208_000), "a leap day");
-        assert_eq!(epoch("yesterday"), None);
+        use super::Usage;
 
         let path = std::env::temp_dir().join(format!("ideae-recent-{}.jsonl", std::process::id()));
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-        // Back to a date: the inverse of what is read.
-        let written = |ago: u64| {
-            let at = now - ago;
-            let (days, of_day) = (at / 86_400, at % 86_400);
-            let shifted = days + 719_468;
-            let (era, of_era) = (shifted / 146_097, shifted % 146_097);
-            let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
-            let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-            let month_part = (5 * of_year + 2) / 153;
-            let (day, month) = (of_year - (153 * month_part + 2) / 5 + 1, if month_part < 10 { month_part + 3 } else { month_part - 9 });
-            let year = year_of_era + era * 400 + u64::from(month <= 2);
-            format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z", of_day / 3600, of_day % 3600 / 60, of_day % 60)
-        };
+        let written = |ago: u64| format!("{}.000Z", ideae_core::time::iso((now - ago) as i64));
         let answer = |id: &str, ago: u64, input: u64, read: u64, output: u64| {
             format!(
                 r#"{{"type":"assistant","timestamp":"{}","message":{{"id":"{id}","model":"claude-sonnet-4-5","usage":{{"input_tokens":{input},"cache_creation_input_tokens":0,"cache_read_input_tokens":{read},"output_tokens":{output}}}}}}}"#,

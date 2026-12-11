@@ -186,7 +186,7 @@ pub fn key_of(file: &Path) -> String {
 
 /// A day as `2026-11-17`, UTC.
 pub fn date(secs: u64) -> String {
-    crate::usage::stamp(secs)[..10].to_string()
+    ideae_core::time::day(secs as i64)
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String, String> {

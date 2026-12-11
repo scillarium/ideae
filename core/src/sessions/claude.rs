@@ -23,7 +23,7 @@ pub fn line(text: &str, reading: &mut Reading, out: &mut dyn FnMut(Event)) {
     if let Some(id) = v["sessionId"].as_str().filter(|_| reading.session.is_empty()) {
         reading.session = id.to_string();
     }
-    let at = v["timestamp"].as_str().and_then(super::epoch).unwrap_or(0);
+    let at = v["timestamp"].as_str().and_then(crate::time::epoch).unwrap_or(0);
     match v["type"].as_str() {
         Some("system") if v["subtype"] == "compact_boundary" => out(Event::Compact),
         Some("assistant") => assistant(&v, at, reading, out),

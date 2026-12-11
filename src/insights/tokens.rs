@@ -75,7 +75,7 @@ impl Entry {
         // Fast mode is priced apart: its answers counted as a model of their own.
         let model = if u["speed"] == "fast" { format!("{model} {FAST}") } else { model.to_string() };
         let model = model.as_str();
-        let Some(at) = v["timestamp"].as_str().and_then(crate::usage::epoch) else { return };
+        let Some(at) = v["timestamp"].as_str().and_then(ideae_core::time::epoch) else { return };
         let day = (at / 86_400) as u32;
         let id = message["id"].as_str().unwrap_or_default();
         if !id.is_empty() && id == self.last_id {
@@ -258,7 +258,7 @@ pub struct Charts {
 
 /// The date of a day since 1970: `2026-12-09`.
 pub fn date(day: u32) -> String {
-    crate::usage::stamp(u64::from(day) * 86_400).chars().take(10).collect()
+    ideae_core::time::day(i64::from(day) * 86_400)
 }
 
 pub fn tokens_label(n: f64) -> String {
@@ -377,7 +377,7 @@ mod tests {
         std::fs::write(&file, lines.join("\n") + "\n").unwrap();
         let index = update(&index_file, std::slice::from_ref(&file));
         let days = &index.files[&file].days;
-        let day = (crate::usage::epoch("2026-12-08T00:00:00Z").unwrap() / 86_400) as u32;
+        let day = (ideae_core::time::epoch("2026-12-08T00:00:00Z").unwrap() / 86_400) as u32;
         assert_eq!(days[&day]["claude-sonnet-4-6"], Tokens { input: 100, cache_read: 1000, output: 50, ..Tokens::default() });
         assert_eq!(days[&day].len(), 1, "no synthetic model");
         // Grown: read on.

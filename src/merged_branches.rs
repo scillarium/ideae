@@ -111,7 +111,7 @@ pub fn select(merged: &[ListedPr], open: &[ListedPr], branches: &[RemoteBranch],
             let pr = *latest.get(b.name.as_str())?;
             let as_merged = !pr.head_oid.is_empty() && pr.head_oid == b.tip;
             // Seconds of the two, as text: "2026-11-17T10:00:00".
-            let tip_time = crate::usage::stamp(b.time);
+            let tip_time = format!("{}.000Z", ideae_core::time::iso(b.time as i64));
             let not_newer = tip_time.get(..19) <= pr.merged_at.get(..19);
             (as_merged || (b.in_default && not_newer)).then(|| MergedBranch {
                 branch: b.name.clone(),

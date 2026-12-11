@@ -467,7 +467,7 @@ mod tests {
         std::fs::write(&file, [line("Fix the login form and keep the email after an error"), line("[Sent by ideae, not typed: a review.] Review it"), line("Make the new task")].join("\n") + "\n").unwrap();
         let w = Wanted { put: vec!["Make the new task".into()], ..Wanted::default() };
         let said = said_before(&w, &[Transcript::new(file, Kind::Claude, Of::Main)]);
-        let day = (sessions::epoch("2026-12-01T10:00:00Z").unwrap() / 86_400) as u32;
+        let day = (ideae_core::time::epoch("2026-12-01T10:00:00Z").unwrap() / 86_400) as u32;
         assert_eq!(said, [("/w/app.worktrees/a".to_string(), "Fix the login form and keep the email after an error".to_string(), day)]);
         let _ = std::fs::remove_dir_all(&dir);
     }

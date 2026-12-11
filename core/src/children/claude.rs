@@ -60,7 +60,7 @@ fn first_time(transcript: &Path) -> Option<u64> {
     let mut file = std::fs::File::open(transcript).ok()?;
     let n = file.read(&mut head).ok()?;
     let head = String::from_utf8_lossy(&head[..n]);
-    head.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find_map(|v| v["timestamp"].as_str().and_then(crate::sessions::epoch))
+    head.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find_map(|v| v["timestamp"].as_str().and_then(crate::time::epoch))
 }
 
 /// The most of a file's text a diff of its writing keeps.
@@ -199,7 +199,7 @@ mod tests {
         assert_eq!((c.kind.as_deref(), c.about.as_deref(), c.call.as_deref(), c.model.as_deref()), (Some("Explore"), Some("Find the login form"), Some("toolu_1"), Some("claude-haiku-5-5")));
         assert!(c.background && c.finished);
         assert_eq!((c.parent.as_deref(), c.worktree.as_deref()), (Some("a0"), Some(Path::new("/w/repo/.claude/worktrees/agent-a2"))));
-        assert_eq!(c.started, crate::sessions::epoch("2026-12-09T15:03:54Z").unwrap());
+        assert_eq!(c.started, crate::time::epoch("2026-12-09T15:03:54Z").unwrap());
         assert!(!children[0].finished && !children[0].background);
         assert!(list(&dir.join("none")).is_empty());
     }

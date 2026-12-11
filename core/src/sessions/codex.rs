@@ -14,7 +14,7 @@ use super::{Call, Event, Open, Reading, ToolCall, Tokens};
 /// One line of the rollout, its events to `out`.
 pub fn line(text: &str, reading: &mut Reading, out: &mut dyn FnMut(Event)) {
     let Ok(v) = serde_json::from_str::<Value>(text) else { return };
-    let at = v["timestamp"].as_str().and_then(super::epoch).unwrap_or(0);
+    let at = v["timestamp"].as_str().and_then(crate::time::epoch).unwrap_or(0);
     let payload = &v["payload"];
     match v["type"].as_str() {
         Some("session_meta") => {
