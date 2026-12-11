@@ -573,8 +573,8 @@ impl Workspace {
 
     /// A newer release: one click downloads it and restarts.
     fn render_update(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let release = self.update.as_ref()?;
-        let label = if self.updating {
+        let release = self.updates.update.as_ref()?;
+        let label = if self.updates.updating {
             "↑ updating…".to_string()
         } else {
             format!("↑ update {}", update::when(&release.tag))
@@ -583,7 +583,7 @@ impl Workspace {
             Button::new("update")
                 .xsmall()
                 .ghost()
-                .disabled(self.updating)
+                .disabled(self.updates.updating)
                 .label(label)
                 .text_color(crate::theme::signals(cx).accent)
                 .tooltip(format!(
@@ -598,14 +598,14 @@ impl Workspace {
     /// The checkout this was built from lacks commits of its main branch:
     /// one click pulls and builds them.
     fn render_behind(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let behind = self.behind.as_ref()?;
+        let behind = self.updates.behind.as_ref()?;
         let branch = behind.base.split_once('/').map_or(behind.base.as_str(), |(_, b)| b);
-        let label = if self.rebuilding { "↓ building…".to_string() } else { format!("↓ {branch} +{}", behind.commits) };
+        let label = if self.updates.rebuilding { "↓ building…".to_string() } else { format!("↓ {branch} +{}", behind.commits) };
         Some(
             Button::new("rebuild")
                 .xsmall()
                 .ghost()
-                .disabled(self.rebuilding)
+                .disabled(self.updates.rebuilding)
                 .label(label)
                 .text_color(crate::theme::signals(cx).accent)
                 .tooltip(format!(
@@ -634,8 +634,8 @@ impl Workspace {
             Button::new("new-build")
                 .xsmall()
                 .ghost()
-                .label(if self.restarting { "↻ restarting…".to_string() } else { format!("↻ new build {}", build_watch::clock(new.built)) })
-                .disabled(self.restarting)
+                .label(if self.updates.restarting { "↻ restarting…".to_string() } else { format!("↻ new build {}", build_watch::clock(new.built)) })
+                .disabled(self.updates.restarting)
                 .text_color(crate::theme::signals(cx).accent)
                 .tooltip(tip)
                 .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),

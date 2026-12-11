@@ -439,18 +439,9 @@ pub struct Workspace {
     /// otherwise add up with every restart.
     requested_origin: Option<(Point<Pixels>, std::time::Instant)>,
     origin_offset: Point<Pixels>,
-    /// A newer release, when this is a release build; and whether it is
-    /// being installed.
-    pub update: Option<crate::update::Release>,
-    pub updating: bool,
-    /// A build of a checkout: the commits of its main branch it lacks, and
-    /// whether they are being pulled and built.
-    pub behind: Option<crate::update::Behind>,
-    pub rebuilding: bool,
+    pub(crate) updates: crate::update::Updates,
     /// Quitting while the agents go on: a restart, or the window's ×.
     keep_terminals: bool,
-    /// A restart under way: a second click starts no second instance.
-    pub restarting: bool,
     pub(crate) overlap: overlaps::Tracked,
     /// What Insights follows as it happens, and its new findings by project.
     pub(crate) insight: insights::Watch,
@@ -980,11 +971,7 @@ impl Workspace {
             origin_offset: Point::default(),
             open_task_tx,
             window_place: saved.window.clone(),
-            update: None,
-            restarting: false,
-            updating: false,
-            behind: None,
-            rebuilding: false,
+            updates: Default::default(),
             keep_terminals: false,
             overlap: Default::default(),
             insight: Default::default(),
@@ -4022,7 +4009,7 @@ impl Workspace {
                     if found.is_none() {
                         tell(window, cx, format!("{} is the latest release.", crate::build_watch::version()), false);
                     }
-                    this.update = found;
+                    this.updates.update = found;
                     cx.notify();
                 });
             })
@@ -4037,7 +4024,7 @@ impl Workspace {
                         Err(e) => tell(window, cx, e.clone(), true),
                     }
                     if let Ok(behind) = found {
-                        this.behind = behind;
+                        this.updates.behind = behind;
                     }
                     cx.notify();
                 });
@@ -4057,18 +4044,18 @@ impl Workspace {
     /// binary: the new-build notice then offers the restart.
     pub fn rebuild_from_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dir) = crate::update::source() else { return };
-        if self.rebuilding {
+        if self.updates.rebuilding {
             return;
         }
-        self.rebuilding = true;
+        self.updates.rebuilding = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(crate::procs::on_thread(move || crate::update::rebuild(&dir))).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.rebuilding = false;
+                this.updates.rebuilding = false;
                 match result {
                     Ok(()) => {
-                        this.behind = None;
+                        this.updates.behind = None;
                         window.push_notification(Notification::info("Built. ↻ new build in the title bar restarts into it.").title("Update"), cx);
                     }
                     Err(e) => window.push_notification(Notification::error(e).title("Update"), cx),
@@ -4081,16 +4068,16 @@ impl Workspace {
 
     /// Downloads the newer release over this binary and restarts into it.
     pub fn install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(release) = self.update.clone() else { return };
-        if self.updating {
+        let Some(release) = self.updates.update.clone() else { return };
+        if self.updates.updating {
             return;
         }
-        self.updating = true;
+        self.updates.updating = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(crate::procs::on_thread(move || { crate::update::install(&release) })).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.updating = false;
+                this.updates.updating = false;
                 match result {
                     Ok(_) => this.restart(window, cx),
                     Err(e) => window.push_notification(Notification::error(e).title("Update"), cx),
@@ -4102,10 +4089,10 @@ impl Workspace {
     }
 
     pub fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.restarting {
+        if self.updates.restarting {
             return;
         }
-        self.restarting = true;
+        self.updates.restarting = true;
         cx.notify();
         self.save(cx);
         self.keep_terminals = true;
@@ -4126,7 +4113,7 @@ impl Workspace {
                         view.update(cx, |t, cx| t.put_pages_to_sleep(cx));
                     }
                     this.keep_terminals = false;
-                    this.restarting = false;
+                    this.updates.restarting = false;
                     cx.notify();
                     window.push_notification(Notification::error(e.to_string()).title("Restart"), cx)
                 }
