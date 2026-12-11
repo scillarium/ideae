@@ -6,6 +6,8 @@ use gpui_kit::TestAppContext;
 /// moved to another pane, closed there they go back (Air), and close as other tabs in Classic.
 #[gpui_kit::test]
 fn the_task_s_views_close_one_by_one(cx: &mut TestAppContext) {
+    // Its settings written back whole would undo another test's meanwhile.
+    let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     let (changes, history) = (TabItem::new("Changes", TabKind::Changes), TabItem::new("History", TabKind::History));
     assert!(closable(&changes) && closable(&history));
     // The style and the rule at once: other tests change the settings meanwhile.

@@ -46,7 +46,11 @@ pub(super) fn shown_nodes(files: &[Shown], flat: bool, apart: bool) -> Vec<Chang
 
 /// The folder of a path, to follow a file's name where no tree shows it.
 pub(super) fn folder_shown(path: &str) -> Option<String> {
-    crate::state::with_settings(|s| s.changes_flat).then(|| path.rsplit_once('/').map(|(folder, _)| folder.to_string())).flatten()
+    folder_in_list(path, crate::state::with_settings(|s| s.changes_flat))
+}
+
+fn folder_in_list(path: &str, flat: bool) -> Option<String> {
+    flat.then(|| path.rsplit_once('/').map(|(folder, _)| folder.to_string())).flatten()
 }
 
 /// Sorted paths as rows of a folder tree, folders first.
@@ -95,14 +99,10 @@ mod change_tree_tests {
 
     #[test]
     fn a_list_has_each_file_once_and_its_folder_told() {
-        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         let paths = [(0, "README.md", false), (1, "src/task/mod.rs", false)];
-        let before = crate::state::settings();
-        crate::state::set_settings(crate::state::Settings { changes_flat: true, ..before.clone() });
-        assert_eq!(super::changes_shown(&paths), vec![ChangeNode::File { ix: 1, depth: 0 }, ChangeNode::File { ix: 0, depth: 0 }], "by name: mod.rs, README.md");
-        assert_eq!((super::folder_shown("src/task/mod.rs").as_deref(), super::folder_shown("README.md")), (Some("src/task"), None));
-        crate::state::set_settings(crate::state::Settings { changes_flat: false, ..before });
-        assert!(matches!(super::changes_shown(&paths)[0], ChangeNode::Dir { .. }) && super::folder_shown("src/task/mod.rs").is_none());
+        assert_eq!(super::shown_nodes(&paths, true, false), vec![ChangeNode::File { ix: 1, depth: 0 }, ChangeNode::File { ix: 0, depth: 0 }], "by name: mod.rs, README.md");
+        assert_eq!((super::folder_in_list("src/task/mod.rs", true).as_deref(), super::folder_in_list("README.md", true)), (Some("src/task"), None));
+        assert!(matches!(super::shown_nodes(&paths, false, false)[0], ChangeNode::Dir { .. }) && super::folder_in_list("src/task/mod.rs", false).is_none());
     }
 
     /// A diff's files are in the order of the list beside them: as a tree a
