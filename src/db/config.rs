@@ -388,7 +388,7 @@ fn load_from(path: &Path) -> Store {
         Err(e) => {
             // Kept for a look: the next save would write over it.
             eprintln!("connections {}: {e}", path.display());
-            let _ = std::fs::rename(path, path.with_extension("json.bad"));
+            ideae_core::fsx::set_aside(path, "bad");
             Store::default()
         }
     }
@@ -401,17 +401,7 @@ fn save_to(path: &Path, store: &Store) -> std::io::Result<()> {
 
 /// Whole or not at all, and for its owner only.
 pub fn write_private(path: &Path, json: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    std::io::Write::write_all(&mut options.open(&tmp)?, json)?;
-    std::fs::rename(&tmp, path)
+    ideae_core::fsx::write_atomic_as(path, json, ideae_core::fsx::Mode::Private)
 }
 
 /// An id for a new connection: what its password is kept under.

@@ -173,16 +173,8 @@ fn apply_shell_env(out: &[u8]) {
 /// ([`crate::secrets`]): a profile may export tokens.
 #[cfg(unix)]
 fn keep_shell_env(path: &Path, key: &str, out: &[u8]) {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
     let Some(sealed) = crate::secrets::seal_bytes(SHELL_SEALED, &[key.as_bytes(), b"\n", out].concat()) else { return };
-    let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
-    let fresh = path.with_extension(format!("new{}", std::process::id()));
-    let _ = std::fs::remove_file(&fresh);
-    let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&fresh).and_then(|mut file| file.write_all(&sealed));
-    if written.is_err() || std::fs::rename(&fresh, path).is_err() {
-        let _ = std::fs::remove_file(&fresh);
-    }
+    let _ = ideae_core::fsx::write_atomic_as(path, &sealed, ideae_core::fsx::Mode::Private);
 }
 
 /// The shell and the times of the files a login shell reads: when one

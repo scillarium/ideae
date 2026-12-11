@@ -215,7 +215,7 @@ fn icon_file() -> Option<PathBuf> {
 fn write_entry() -> Result<(), String> {
     let exe = exe().map_err(|e| e.to_string())?;
     let file = desktop_file().ok_or("no home directory")?;
-    crate::state::write_atomic(&file, entry(&exe).as_bytes()).map_err(|e| e.to_string())?;
+    ideae_core::fsx::write_atomic(&file, entry(&exe).as_bytes()).map_err(|e| e.to_string())?;
     // Links of the app's scheme (`ideae://ticket/DEV-1`) open in it.
     let scheme = format!("x-scheme-handler/{}", crate::deep_link::SCHEME);
     let _ = crate::procs::command("xdg-mime").args(["default", &desktop_id(), &scheme]).stdin(std::process::Stdio::null()).status();
@@ -223,7 +223,7 @@ fn write_entry() -> Result<(), String> {
         let _ = crate::procs::command("update-desktop-database").arg(dir).stdin(std::process::Stdio::null()).status();
     }
     if let Some(icon) = icon_file() {
-        if crate::state::write_atomic(&icon, ICON.as_bytes()).is_ok() {
+        if ideae_core::fsx::write_atomic(&icon, ICON.as_bytes()).is_ok() {
             refresh_icon_cache();
         }
     }

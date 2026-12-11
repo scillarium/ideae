@@ -5,7 +5,6 @@
 //! dropped past a size; written off the UI thread.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -82,27 +81,13 @@ pub fn error_line(output: &str) -> String {
 pub fn append(file: &Path, event: Event) {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Ok(line) = serde_json::to_string(&Logged { at: crate::state::now(), event }) else { return };
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
-        let _ = writeln!(f, "{line}");
-    }
-    if std::fs::metadata(file).map_or(0, |m| m.len()) > MOST_BYTES {
-        let text = std::fs::read_to_string(file).unwrap_or_default();
-        let lines: Vec<&str> = text.lines().collect();
-        let kept = lines[lines.len() / 2..].join("\n") + "\n";
-        let tmp = file.with_extension("tmp");
-        if std::fs::write(&tmp, kept).is_ok() {
-            let _ = std::fs::rename(&tmp, file);
-        }
-    }
+    let _ = ideae_core::jsonl::append(file, &Logged { at: crate::state::now(), event });
+    ideae_core::jsonl::cap(file, MOST_BYTES);
 }
 
 /// The log as written, lines that do not read left out. Not for the UI thread.
 pub fn read(file: &Path) -> Vec<Logged> {
-    std::fs::read_to_string(file).map(|t| t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()).unwrap_or_default()
+    ideae_core::jsonl::read(file)
 }
 
 /// What a problem cost agents, as measured: what the tab sums up.
@@ -437,6 +422,7 @@ pub fn findings(events: &[Logged], now: u64) -> Vec<Own> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
     use super::*;
 
     fn at(at: u64, event: Event) -> Logged {

@@ -8,7 +8,6 @@
 
 use std::{
     collections::HashSet,
-    io::Write as _,
     path::{Path, PathBuf},
 };
 
@@ -131,7 +130,7 @@ fn file(dir: &Path, project: &str, what: &str) -> PathBuf {
 }
 
 fn read<T: for<'a> Deserialize<'a>>(path: &Path) -> Vec<T> {
-    std::fs::read_to_string(path).map(|text| text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()).unwrap_or_default()
+    ideae_core::jsonl::read(path)
 }
 
 /// The store of prompts heard: `dir` is `prompts/` beside the state.
@@ -180,10 +179,9 @@ impl Store {
             heard.push(Heard { t: me, d: today, s: runs.clone() });
             if heard.len() > KEPT + KEPT / 5 {
                 let keep = heard.split_off(heard.len() - KEPT);
-                let text: String = keep.iter().filter_map(|h| serde_json::to_string(h).ok()).map(|l| l + "\n").collect();
-                let _ = crate::state::write_atomic(&path, text.as_bytes());
-            } else if let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-                let _ = writeln!(out, "{}", serde_json::to_string(heard.last()?).ok()?);
+                let _ = ideae_core::jsonl::rewrite(&path, &keep);
+            } else {
+                let _ = ideae_core::jsonl::append(&path, heard.last()?);
             }
         }
         days.insert(today);
@@ -237,8 +235,7 @@ impl Store {
             heard.drain(..heard.len() - KEPT);
         }
         let _ = std::fs::create_dir_all(&self.dir);
-        let text: String = heard.iter().filter_map(|h| serde_json::to_string(h).ok()).map(|l| l + "\n").collect();
-        if crate::state::write_atomic(&path, text.as_bytes()).is_ok() {
+        if ideae_core::jsonl::rewrite(&path, &heard).is_ok() {
             let _ = std::fs::write(&marker, "");
         }
         added
@@ -252,12 +249,7 @@ impl Store {
     /// Not offered again: this prompt, and those like it.
     pub fn mute(&self, project: &str, text: &str) {
         let Some(words) = words(text) else { return };
-        let _ = std::fs::create_dir_all(&self.dir);
-        if let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(file(&self.dir, project, "muted"))
-            && let Ok(line) = serde_json::to_string(&runs(&words))
-        {
-            let _ = writeln!(out, "{line}");
-        }
+        let _ = ideae_core::jsonl::append(&file(&self.dir, project, "muted"), &runs(&words));
     }
 }
 

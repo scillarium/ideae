@@ -11,7 +11,6 @@
 //! An ACP agent: its host marks the calls cut off and puts the notice beside
 //! the next prompt (acp/host.rs).
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -178,19 +177,11 @@ pub fn log_file(worktree: &Path, agent: Option<&str>) -> Option<PathBuf> {
 }
 
 fn append(file: &Path, line: &Line) {
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let Ok(mut text) = serde_json::to_string(line) else { return };
-    text.push('\n');
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
-        let _ = f.write_all(text.as_bytes());
-    }
+    let _ = crate::jsonl::append(file, line);
 }
 
 fn read(file: &Path) -> Vec<Line> {
-    let Ok(text) = std::fs::read_to_string(file) else { return Vec::new() };
-    text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    crate::jsonl::read(file)
 }
 
 /// What the log says was under way: the turn begun last and not ended,
@@ -222,11 +213,7 @@ fn turn_ended(file: &Path) {
         let _ = std::fs::remove_file(file);
         return;
     }
-    let text: String = kept.iter().filter_map(|l| serde_json::to_string(l).ok()).map(|l| l + "\n").collect();
-    let fresh = file.with_extension("jsonl.new");
-    if std::fs::write(&fresh, text).is_ok() {
-        let _ = std::fs::rename(&fresh, file);
-    }
+    let _ = crate::jsonl::rewrite(file, kept.iter().copied());
 }
 
 /// Where a hook of the task `task` (its `IDEAE_TASK`) runs: the task's

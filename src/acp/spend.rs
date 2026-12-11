@@ -117,11 +117,7 @@ fn write(book: &Book) {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Ok(json) = serde_json::to_vec(book) else { return };
-    let path = path();
-    let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, json).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    let _ = ideae_core::fsx::write_atomic(&path(), &json);
 }
 
 #[cfg(test)]

@@ -13,7 +13,9 @@ pub mod cut;
 #[cfg(unix)]
 pub mod daemon;
 pub mod env;
+pub mod fsx;
 pub mod hook;
+pub mod jsonl;
 pub mod mcp;
 pub mod out;
 pub mod paths;

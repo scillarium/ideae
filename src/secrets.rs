@@ -219,23 +219,7 @@ fn write() -> std::io::Result<()> {
     }
     let file = File { v: 1, salt: b64().encode(&salt), items };
     let json = serde_json::to_vec_pretty(&file).map_err(std::io::Error::other)?;
-    let path = path();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        use std::io::Write as _;
-        options.open(&tmp)?.write_all(&json)?;
-    }
-    std::fs::rename(&tmp, &path)
+    ideae_core::fsx::write_atomic_as(&path(), &json, ideae_core::fsx::Mode::Private)
 }
 
 /// Bytes sealed for this machine and user, as the values above are: a file

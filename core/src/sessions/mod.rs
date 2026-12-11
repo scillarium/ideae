@@ -1194,13 +1194,7 @@ pub fn update(file: &Path, transcripts: &[Transcript]) -> Index {
             break;
         }
     }
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = file.with_extension("tmp");
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, file);
-    }
+    let _ = crate::fsx::write_atomic(file, &bytes);
     index
 }
 

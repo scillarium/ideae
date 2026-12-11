@@ -147,14 +147,8 @@ pub fn update(file: &Path, transcripts: &[PathBuf]) -> Index {
             index.files.remove(path);
         }
     }
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     if let Ok(bytes) = serde_json::to_vec(&index) {
-        let tmp = file.with_extension("tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, file);
-        }
+        let _ = ideae_core::fsx::write_atomic(file, &bytes);
     }
     index
 }

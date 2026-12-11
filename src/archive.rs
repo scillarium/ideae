@@ -639,11 +639,9 @@ wc -c < "$d""#;
     let stub = Stub { meta: meta.clone(), there: crate::hosts::join(&host, &file), size: size.trim().parse().unwrap_or(0) };
     let dir_here = dest.parent().ok_or("no folder for the archive")?;
     std::fs::create_dir_all(dir_here).map_err(|e| format!("{}: {e}", dir_here.display()))?;
-    let tmp = dest.with_file_name(format!(".{key}.stub{}", std::process::id()));
-    let kept = std::fs::write(&tmp, serde_json::to_vec_pretty(&stub).map_err(|e| e.to_string())?).and_then(|()| std::fs::rename(&tmp, &dest));
+    let kept = ideae_core::fsx::write_atomic(&dest, &serde_json::to_vec_pretty(&stub).map_err(|e| e.to_string())?);
     if let Err(e) = kept {
         // Nothing here would find it: not left there either.
-        let _ = std::fs::remove_file(&tmp);
         let _ = sh(&root, r#"rm -f "$1""#, &[&file_s], None);
         return Err(format!("{}: {e}", dest.display()));
     }
@@ -815,9 +813,7 @@ pub fn set_deferred(root: &Path, file: &Path, deferred: Option<Deferred>) -> Res
 
 fn write_deferred(root: &Path, all: &std::collections::BTreeMap<String, Deferred>) -> Result<(), String> {
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    let tmp = root.join(format!(".{DEFERRED}.tmp"));
-    std::fs::write(&tmp, serde_json::to_string_pretty(all).unwrap_or_default()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, root.join(DEFERRED)).map_err(|e| e.to_string())
+    ideae_core::fsx::write_atomic(&root.join(DEFERRED), serde_json::to_string_pretty(all).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())
 }
 
 /// A project's deferred tasks become archives like the others: it is

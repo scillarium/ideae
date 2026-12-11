@@ -1,7 +1,7 @@
 //! What survives a restart: projects, their tasks and each task's tabs, kept
 //! in `~/.local/share/ideae/state.json` (`%LOCALAPPDATA%\ideae` on Windows).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -1305,7 +1305,7 @@ pub fn load() -> State {
         }).unwrap_or_else(|e| {
             // Keep the unreadable file for a look rather than overwrite it.
             eprintln!("state {}: {e}; starting empty", path.display());
-            let _ = std::fs::rename(&path, path.with_extension("json.bad"));
+            ideae_core::fsx::set_aside(&path, "bad");
             State::default()
         }),
         Err(_) => State::default(),
@@ -1314,16 +1314,7 @@ pub fn load() -> State {
 
 /// Writes the serialized state; a crash mid-write leaves the old file whole.
 pub fn save(json: &str) -> std::io::Result<()> {
-    write_atomic(&state_path(), json.as_bytes())
-}
-
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    ideae_core::fsx::write_atomic(&state_path(), json.as_bytes())
 }
 
 fn is_zero<T: Default + PartialEq>(n: &T) -> bool {

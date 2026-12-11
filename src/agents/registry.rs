@@ -78,7 +78,7 @@ pub fn fetch() -> Result<Vec<Entry>, String> {
     let fetched = crate::procs::command("curl").args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "20", "--max-filesize", "20000000", URL]).output();
     let bytes = match fetched {
         Ok(out) if out.status.success() && !out.stdout.is_empty() => {
-            let _ = crate::state::write_atomic(&kept, &out.stdout);
+            let _ = ideae_core::fsx::write_atomic(&kept, &out.stdout);
             out.stdout
         }
         _ => std::fs::read(&kept).map_err(|_| "the ACP registry could not be fetched (is curl installed, and the network up?)".to_string())?,
