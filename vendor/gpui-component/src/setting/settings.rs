@@ -173,6 +173,7 @@ impl Settings {
                                         page_ix,
                                         ..Default::default()
                                     };
+                                    // ideae patch (settings): a page starts at its top
                                     state.deferred_scroll_group_ix = top;
                                     cx.notify();
                                 })

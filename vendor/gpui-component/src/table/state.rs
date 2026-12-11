@@ -323,6 +323,7 @@ where
             right_clicked_cell: None,
             selected_col: None,
             selected_cell: None,
+            // ideae patch (table-cells)
             cell_anchor: None,
             cell_press: None,
             cell_dragged: false,
@@ -632,6 +633,7 @@ where
     pub fn set_selected_cell(&mut self, row_ix: usize, col_ix: usize, cx: &mut Context<Self>) {
         self.selection_mode = SelectionMode::Cell;
         self.selected_cell = Some((row_ix, col_ix));
+        // ideae patch (table-cells)
         self.cell_anchor = None;
         self.right_clicked_cell = None;
 
@@ -969,6 +971,7 @@ where
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // ideae patch (table-cells)
         if std::mem::take(&mut self.cell_right_click) {
             return;
         }
@@ -2434,6 +2437,7 @@ where
                                 let mut items = Vec::with_capacity(left_columns_count);
 
                                 (0..left_columns_count).for_each(|col_ix| {
+                                    // ideae patch (table-cells)
                                     let is_cell_selected = self.cell_in_selection(row_ix, col_ix);
                                     let is_cell_right_clicked =
                                         self.right_clicked_cell == Some((row_ix, col_ix));
@@ -2497,6 +2501,7 @@ where
                                                         MouseButton::Left,
                                                         cx.listener(move |table, _, _, _| table.on_cell_press(row_ix, col_ix)),
                                                     )
+                                                    // ideae patch (table-cells): drag-select
                                                     .on_mouse_move(cx.listener(move |table, e, _, cx| table.on_cell_drag(e, row_ix, col_ix, cx)))
                                                     .on_mouse_down(
                                                         MouseButton::Right,
@@ -2544,6 +2549,7 @@ where
 
                                         visible_range.for_each(|col_ix| {
                                             let col_ix = col_ix + left_columns_count;
+                                            // ideae patch (table-cells)
                                             let is_cell_selected = table.cell_in_selection(row_ix, col_ix);
                                             let is_cell_right_clicked =
                                                 table.right_clicked_cell == Some((row_ix, col_ix));
@@ -2613,6 +2619,7 @@ where
                                                                 MouseButton::Left,
                                                                 cx.listener(move |table, _, _, _| table.on_cell_press(row_ix, col_ix)),
                                                             )
+                                                            // ideae patch (table-cells): drag-select
                                                             .on_mouse_move(cx.listener(move |table, e, _, cx| table.on_cell_drag(e, row_ix, col_ix, cx)))
                                                             .on_mouse_down(
                                                                 MouseButton::Right,

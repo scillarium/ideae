@@ -151,50 +151,129 @@ debug = "line-tables-only"
 [profile.dev.package.ideae-core]
 opt-level = 1
 
-# window_border.rs patched: no 20px client-side shadow inset (see the file).
-# diff/mod.rs patched: Diff::code_font_size, a per-view code size for zoom.
-# diff/mod.rs + state.rs patched: room past the last file; scroll_to_file puts a header a third down.
-# diff/mod.rs patched: the header of the file under the top edge sticks there.
-# highlighter/languages.rs + registry.rs patched: Swift, C#, CMake, Proto, GraphQL get highlights;
-# capture names of older queries (@conditional, @field…) take the colors themes define.
-# highlighter/text_folds.rs + input_adapter.rs: folds of region markers and runs of comments in any
-# language, of the indentation where no grammar reads the file; the markers named for the structure.
-# root.rs + lib.rs patched: dialogs_watch, whether a dialog is up, told while the window
-# dispatches an action and cannot be entered (the menu bar's keys go on to its fields).
-# root.rs + lib.rs patched: WindowFontFeatures, font features for the whole window, dialogs too.
-# menu/app_menu_bar.rs patched: menus asked of a source as each opens, behind a ☰ while
-# collapsed, the title bar's size. title_bar.rs patched: its row shrinks in a narrow window.
-# Cargo.toml patched: Windows resvg 0.46, as everything else here (not a second 0.45 tree).
+# Vendored crates, each patched against the release of the same version. Every hunk that
+# differs from it says `ideae patch` (most with the patch's name in parentheses); the
+# patches are listed here by name above their crate.
 [patch.crates-io]
+# gpui-component 0.8.1
+#   diff-review: the diff view for review: file frames, marks on the scrollbar, viewed files,
+#     more context above and below, the tail past the last change, declarations, a binary
+#     renderer, change tints, code_font_size, header status, test files, the current change,
+#     the file at the top, files updated by key, collapse all, scroll_to_line_in_view (a third
+#     down), scroll_by, the sticky header, room past the end (diff/*).
+#   highlight-cache: one compiled query per language for every editor, a bounded style cache
+#     per range (highlighter/highlighter.rs).
+#   more-languages: C#, CMake, GraphQL and Proto highlights (languages.rs, languages/*/).
+#   legacy-captures: older capture names (@conditional, @field…) take the themes' colors
+#     (registry.rs).
+#   text-folds: folds of region markers, comment runs, and indentation where no grammar reads
+#     the file; text_regions (highlighter/text_folds.rs, input_adapter.rs).
+#   palette: titles over a palette's groups, PageUp/PageDown, select_query (command/*).
+#   selectable-dialogs: a dialog's description is selectable text (dialog/*).
+#   notification-copy: a notification's text selectable, a Copy button; a click that ends a
+#     selection does not dismiss it (notification.rs).
+#   viewport-size: popovers, menus and the window border measure viewport_size(), which the
+#     interface scale makes smaller than bounds() (src/ui_scale.rs).
+#   hover-ctrl-click: Ctrl/Cmd+click goes to the definition while a hover shows.
+#   completion-menu, code-action-menu: names keep their room, label_details shown; a menu as
+#     wide as its longest title.
+#   inspector-utf8: the inspector's lookup at a char boundary (panicked on non-ASCII).
+#   label-case-fold: a label's highlighted matches where case folding changes byte lengths.
+#   input-color: a field's text is not muted with its row (input/input.rs).
+#   re-exports: gpui-base's patched APIs, re-exported (input/mod.rs, lib.rs).
+#   root: dialogs_watch (a dialog up, told while an action dispatches), WindowFontFeatures for
+#     the whole window, focus not taken back from what took it (root.rs, lib.rs).
+#   app-menu-bar: menus asked of a source as each opens, behind a ☰ while collapsed, not
+#     refocusing away from a dialog (menu/app_menu_bar.rs, menu/mod.rs).
+#   context-menu-open: any_open, whether a context menu is up (menu/context_menu.rs).
+#   popup-menu: on_action_chosen, 16px icons (menu/popup_menu.rs).
+#   native-menu-off: context menus drawn by us, not as NSMenu or Win32 popups (native_menu/).
+#   resizable-grip: a grip for resize handles (resizable.rs).
+#   settings: ↺ beside a field, after_set, Page::titles, group titles, a page starts at its top
+#     (setting/*).
+#   tabs: tab heights, chip insets, TabBar::line(color), gaps (tab/*).
+#   table-cells: cell ranges selected and copied, row headers, a cell's context menu (table/*).
+#   title-bar: 24px high, traffic lights at y=5, 34px buttons, a row that shrinks.
+#   tree-menu: a tree's context menu built in Context<PopupMenu>, for submenus (tree.rs).
+#   window-border: no 20px client-side shadow inset, no 1px border (window_border.rs).
+#   locales: editor menu labels in sentence case (locales/ui.yml).
+#   resvg: Windows' resvg 0.46, as everything else here, not a second 0.45 tree (Cargo.toml).
 gpui-component = { path = "vendor/gpui-component" }
-# terminal/core.rs + engine.rs patched: report light/dark (CSI ? 996 n, mode 2031).
-# terminal/appearance.rs patched: with_cell_width_adjust, a cell's width as a fraction of the font's.
+# gpui-cn 0.9.0
+#   trim: only the terminal, its theme and gpui-cn's layer of each window's root; the other
+#     components, their tests and the webview left out (lib.rs, Cargo.toml).
+#   cn-pty: the pty, process table and shell setup moved to vendor/cn-pty, which builds
+#     without a window, for the daemon.
+#   color-scheme: light/dark reported (CSI ? 996 n, mode 2031) (terminal/core.rs, engine.rs).
+#   cell-width: with_cell_width_adjust, a cell's width as a fraction of the font's.
+#   search: scrollback search, Find/FindNext and their highlights.
+#   links: path:line, folders and symbols as links, Ctrl as the link modifier, OpenPath/OpenUrl.
+#   activity: output_seen (also while hidden) and typed_at, for an agent's status.
+#   panic-guard: a panic on the engine thread closes the terminal and says so.
+#   bell-hidden: a bell told at once, also by a terminal not shown.
+#   trackpad: mouse reports per whole line scrolled; a wheel's notch is one.
+#   stream: back-pressure and the foreground program of a daemon's stream (terminal/stream.rs).
 gpui-cn = { path = "vendor/gpui-cn" }
-# input/base/state.rs patched: hover/Ctrl+click hit-test ignored the scroll offset.
-# input/base/state.rs + element.rs + editor/lsp/definitions.rs patched: jump_to_position,
-# a jump lands a third down the viewport unless already in view.
-# input/base/gutter.rs (new) + state.rs + element.rs + layout.rs patched: notes left of the
-# line numbers (blame) with hover and click, and bookmarked lines that follow edits.
-# input/base/state.rs patched: Search and Replace handlers only on a searchable input, so the
-# menu bar's Find items are grey in a plain field.
+# gpui-base 0.8.1
+#   gutter-notes: notes left of the numbers (blame) with hover and click, bookmarked lines
+#     that follow edits (input/base/gutter.rs, state.rs, element.rs, layout.rs).
+#   line-marks: change bars at the gutter's edge and on the scrollbar, their tooltip and click.
+#   jump-to-position: a jump lands a third down unless already in view (reveal_at).
+#   hover-hit-test: the hover and Ctrl+click hit-test with the scroll offset.
+#   searchable-actions: Search/Replace handled only by a searchable input, so the menu bar's
+#     Find items are grey in a plain field.
+#   sticky-scopes: the declarations the top line is in, drawn over the text, clickable.
+#   numbers-hidden: line numbers hidden, the gutter kept.
+#   inlays: text between characters: keyed sets, style, background, click, wrapping, tab stops
+#     (input/base/inlays.rs, display_map/inlay_map.rs and the wrapping code).
+#   lsp-inlay-hints: a language server's inlay hints shown as inlays (editor/lsp/inlay_hints.rs).
+#   edit-prediction: a prediction that edits elsewhere than the cursor, in place of
+#     inline_completion (editor/lsp/edit_prediction.rs, completions.rs).
+#   completion-fixes: Tab takes the item, a snippet as text, the typed word replaced, a stale
+#     answer dropped, none while pending, completion_inserted.
+#   code-words: word moves and deletes stop at camelCase humps and punctuation.
+#   highlighter-sleep: a background tab's syntax tree dropped, parsed again when drawn.
+#   fold-api: folds from the keyboard and restored when their candidates arrive.
+#   replace-from-outside: a part of the text replaced from outside as one undo step.
+#   undo-bytes: the undo history bounded by bytes (undo_manager.rs).
+#   blink-unfocused: the cursor steady, with no timer, in a window not in front.
+#   masked-caret: a masked field's cursor at the mask's column (movement.rs).
+#   semantic-legend: the semantic tokens' legend read with the answer; refresh_semantic_tokens.
+#   resizable-on-drag: on_drag at every move of a drag (resizable/panel.rs).
+#   refresh-in-draw: a refresh asked during a draw deferred to the next frame.
+#   streamed-text: a streamed text's selection and marks cut with str::get (text/node.rs).
+#   data-urls: a data: image decoded also when a resolver is set (text/node.rs).
+#   scroll-sync: scroll_to_source / source_at_top for a preview beside its editor (text/state.rs).
+#   link-buttons: a link follows only the left or middle button (text/*).
 gpui-base = { path = "vendor/gpui-base" }
-# wayland/window.rs patched: the first commit waits for maximize/fullscreen, so a
-# window opened maximized is placed by the compositor and restores to that place.
+# gpui-fast-linux 0.1.12
+#   first-commit: the first Wayland commit waits for maximize/fullscreen, so a window opened
+#     maximized is placed by the compositor and restores to that place (wayland/window.rs).
+#   global-menu: gtk_shell1 and the _GTK_* properties tell GNOME Shell where the app's D-Bus
+#     menus are (src/global_menu.rs).
+#   ime-scale: the IME's candidate bounds by the interface scale (src/ui_scale.rs).
+#   keep-connection: a Wayland window holds the connection, so the renderer goes before the
+#     display at exit (an NVIDIA driver hung there).
 gpui-fast-linux = { path = "vendor/gpui-fast-linux" }
-# x11/ffi.rs patched: libxkbcommon-x11 loaded when an X11 keyboard is set up, not
-# linked, so that a system with no X11 starts the app without it.
+# xkbcommon 0.8.0
+#   x11-dlopen: libxkbcommon-x11 loaded when an X11 keyboard is set up, not linked, so a
+#     system with no X11 starts the app without it (x11/ffi.rs, Cargo.toml).
+#   quiet: #![allow(warnings)]. trim: examples, CI files and evdev left out.
 xkbcommon = { path = "vendor/xkbcommon" }
-# platform.rs patched: set_menus listed every item's action again on each call and never
-# dropped the old ones; an action already listed now keeps its tag. set_menu_hooks: the app
-# tells each item's state, title and check mark when its menu opens (menuNeedsUpdate,
-# validateMenuItem), so the menus are made once, not again whenever what they show changes.
-# handle_menu_item/validate_menu_item hold the platform lock one field access at a time (0.1.22's
-# fix of gpui-kit#3938: an item not in the action table hung the main thread), and an item's tag
-# is its action's index plus one, so AppKit's own items (tag 0) are no action's.
+# gpui-fast-macos 0.1.12
+#   menu-tags: set_menus keeps an action's tag when it is listed already (the list grew at every
+#     call); a tag is its action's index plus one, so AppKit's own items (tag 0) are no action's.
+#   menu-hooks: set_menu_hooks, each item's state, title and check mark told when its menu
+#     opens (menuNeedsUpdate, validateMenuItem), so menus are made once.
+#   menu-chosen: on_menu_item_chosen, an item chosen with the pointer, not by its keys.
+#   menu-lock: handle_menu_item and validate_menu_item hold the platform lock one field access
+#     at a time (0.1.22's fix of gpui-kit#3938: an item not in the action table hung the app).
+#   no-untitled: no Open panel at a reopen (applicationShouldOpenUntitledFile).
+#   ime-scale: the IME's rects by the interface scale (src/ui_scale.rs).
 gpui-fast-macos = { path = "vendor/gpui-fast-macos" }
-# layout/flowchart/manual_layout.rs patched: a rank's nodes start side by side in its order, not
-# sorted by their width, which tore subgraphs of unconnected nodes apart (overlapping groups,
-# and a panic of its debug_assert! in a debug build).
+# mermaid-rs-renderer 0.3.1
+#   rank-order: a rank's nodes start side by side in its order, not sorted by width, which tore
+#     subgraphs of unconnected nodes apart and failed a debug_assert! (layout/flowchart/).
 mermaid-rs-renderer = { path = "vendor/mermaid-rs-renderer" }
 
 [dev-dependencies]

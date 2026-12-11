@@ -22,6 +22,7 @@
 //!     .show(position, window, cx);
 //! ```
 
+// ideae patch (native-menu-off): its Windows theme import gone with the native popup
 use crate::Icon;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 use crate::icon::IconSource;
@@ -35,6 +36,7 @@ use gpui::{Image, ImageFormat};
 use std::{path::Path, sync::Arc};
 
 #[cfg(target_os = "macos")]
+// ideae patch (native-menu-off): the native popups kept but unused
 #[allow(dead_code)]
 mod macos;
 #[cfg(target_os = "windows")]

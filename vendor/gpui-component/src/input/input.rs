@@ -776,6 +776,7 @@ impl RenderOnce for Input {
             })
             .when(self.appearance, |this| {
                 this.bg(bg)
+                    // ideae patch (input-color)
                     .text_color(fg)
                     .rounded(cx.theme().radius)
                     .when(self.bordered, |this| {

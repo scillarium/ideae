@@ -285,6 +285,7 @@ impl<T> SettingField<T> {
             set_value: Rc::new(set_value),
             default_value: None,
             reset_handler: None,
+            // ideae patch (settings): ↺ beside a field
             reset_beside: false,
         }
     }
@@ -410,6 +411,7 @@ impl<T: Clone + PartialEq + Send + Sync + 'static> AnySettingField for SettingFi
         (self.set_value)(default_value.clone(), cx)
     }
 
+    // ideae patch (settings): ↺ beside a field
     fn resets_beside(&self) -> bool {
         self.reset_beside
     }

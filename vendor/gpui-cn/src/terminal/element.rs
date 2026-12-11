@@ -162,6 +162,7 @@ impl RenderOnce for Terminal {
             }))
             .when(hovered, Styled::cursor_pointer)
             .on_modifiers_changed(update(&state, |s, event: &ModifiersChangedEvent, w, cx| {
+                // ideae patch (links) Ctrl as the link modifier
                 s.hover_link(w.mouse_position(), event.modifiers.platform || event.modifiers.control, cx);
             }))
             .on_key_down(update(&state, TerminalState::on_key_down))
@@ -496,6 +497,7 @@ fn prepare(
         origin: point(px(0.0), px(0.0)),
         ..geometry
     };
+    // ideae patch (search)
     if let Some(find) = &frame.find {
         for h in find.highlights.iter().filter(|h| h.row < geometry.rows && h.start < h.end) {
             let end = h.end.min(geometry.columns);
@@ -839,6 +841,7 @@ fn paint(painting: Painting, window: &mut Window, cx: &mut App) {
     for (bounds, color) in painting.backgrounds {
         window.paint_quad(fill(bounds, color));
     }
+    // ideae patch (search)
     for (bounds, selected) in painting.found {
         let color = if selected { gpui_kit::hsla(0.08, 0.95, 0.55, 0.65) } else { gpui_kit::hsla(0.14, 0.95, 0.55, 0.35) };
         window.paint_quad(fill(bounds, color));

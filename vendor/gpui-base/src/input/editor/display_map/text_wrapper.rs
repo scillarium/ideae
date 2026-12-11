@@ -1,3 +1,4 @@
+// ideae patch (inlays)
 use super::inlay_map::{Inlay, InlayMap, on_row};
 use super::inline_line::InputLine;
 use gpui::Half;
@@ -57,6 +58,7 @@ fn measured_wrap_boundaries_by_range(
     } else {
         0
     };
+    // ideae patch (inlays: widths measured by byte range)
     let indent_width = measure(0..indent);
     let ends: Vec<usize> = text
         .grapheme_indices(true)
@@ -80,6 +82,7 @@ fn measured_wrap_boundaries_by_range(
         let remaining = ends.len() - first;
         let mut low = 0;
         let mut high = 1;
+        // ideae patch (inlays: widths measured by byte range)
         while measure(start..ends[first + high - 1]) <= available {
             low = high;
             if high == remaining {
@@ -89,6 +92,7 @@ fn measured_wrap_boundaries_by_range(
         }
         while low + 1 < high {
             let mid = (low + high) / 2;
+            // ideae patch (inlays: widths measured by byte range)
             if measure(start..ends[first + mid - 1]) <= available {
                 low = mid;
             } else {
@@ -262,6 +266,7 @@ impl TextWrapper {
             tab_size: TabSize::default().tab_size,
             lines: SumTree::new(&()),
             inline_metrics: Rc::from([]),
+            // ideae patch (inlays)
             inlays: InlayMap::default(),
             _initialized: false,
         }
@@ -448,6 +453,7 @@ impl TextWrapper {
                     offset = range.end;
                 }
                 if fragments.is_empty() {
+                    // ideae patch (inlays: a line wraps with its inlays' widths)
                     let line_end = line_start + line_str.len();
                     let widths: Vec<_> = inlays
                         .in_range(line_start..line_end)
@@ -515,6 +521,7 @@ impl TextWrapper {
                                 }],
                                 None,
                             );
+                            // ideae patch (inlays)
                             expanded_width(&layout, text, tab_stop) + inlays_width
                         },
                     );
@@ -942,6 +949,7 @@ impl LineLayout {
         self.len = lines.iter().map(|line| line.len).sum();
         self.longest_width = lines
             .iter()
+            // ideae patch (inlays: a trailing inlay is not the content's width)
             .map(|line| line.content_width)
             .max()
             .unwrap_or_default();
@@ -1156,6 +1164,7 @@ impl LineLayout {
             .wrapped_lines
             .iter()
             .enumerate()
+            // ideae patch (inlays: a trailing inlay is not the content's width)
             .map(|(ix, line)| line.content_width + self.line_indent(ix))
             .max()
             .unwrap_or(self.longest_width);
@@ -1755,6 +1764,7 @@ mod tests {
             wrap_width: None,
             wrapping_indent: WrappingIndent::default(),
             line_number_width: px(0.),
+            // ideae patch (gutter-notes)
             notes_width: px(0.),
             mark_width: px(0.),
             space_width: px(0.),
@@ -2058,6 +2068,7 @@ mod tests {
             wrap_width: Some(px(10.)),
             wrapping_indent: WrappingIndent::Same,
             line_number_width: px(0.),
+            // ideae patch (gutter-notes)
             notes_width: px(0.),
             mark_width: px(0.),
             space_width: px(0.),

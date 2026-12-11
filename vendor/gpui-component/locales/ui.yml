@@ -377,6 +377,7 @@ Input:
     zh-HK: 貼上
     zh-TW: 貼上
   Select All:
+    # ideae patch (locales)
     en: Select all
     pt-BR: "Selecionar tudo"
     zh-CN: 全选

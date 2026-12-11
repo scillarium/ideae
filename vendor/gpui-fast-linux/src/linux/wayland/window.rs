@@ -329,6 +329,7 @@ pub struct WaylandXdgSurfaceState {
     toplevel: xdg_toplevel::XdgToplevel,
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
     dialog: Option<XdgDialogV1>,
+    // ideae patch (global-menu)
     gtk_surface: Option<super::gtk_shell::gtk_surface1::GtkSurface1>,
 }
 
@@ -539,6 +540,7 @@ impl WaylandSurfaceState {
                 toplevel,
                 decoration: _decoration,
                 dialog,
+                // ideae patch (global-menu)
                 // gtk_surface1 has no destructor at version 1: it goes with the surface.
                 gtk_surface: _gtk_surface,
             }) => {
@@ -591,6 +593,7 @@ impl WaylandWindowState {
         options: WindowParams,
         parent: Option<WaylandWindowStatePtr>,
     ) -> anyhow::Result<Self> {
+        // ideae patch (keep-connection)
         let connection = wayland_client::Connection::from_backend(
             anyhow::Context::context(surface.backend().upgrade(), "the Wayland connection is gone")?,
         );
@@ -675,6 +678,7 @@ impl WaylandWindowState {
             window_controls: WindowControls::default(),
             client_inset: None,
             accesskit_adapter: None,
+            // ideae patch (keep-connection)
             _connection: connection,
         })
     }

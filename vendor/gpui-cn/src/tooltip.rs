@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use crate::{ActiveTheme as _, Theme, TooltipHost};
+// ideae patch (trim)
 
 thread_local! {
     /// One ramp, `0.` to `1.`, built once per thread (keyframes hold an

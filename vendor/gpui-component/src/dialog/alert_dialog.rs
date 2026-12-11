@@ -174,6 +174,7 @@ impl AlertDialog {
 
     /// Sets the description of the alert dialog.
     #[track_caller]
+    // ideae patch (selectable-dialogs)
     pub fn description(mut self, description: impl super::DialogText) -> Self {
         self.debug_assert_no_trigger();
         self.description = Some(description.into_description());

@@ -265,6 +265,7 @@ mod tests {
         assert!(cursor.read_with(cx, |cursor, _| cursor.visible()));
     }
 
+    // ideae patch (blink-unfocused)
     #[gpui::test]
     fn a_held_cursor_shows_and_does_not_blink(cx: &mut TestAppContext) {
         let cursor = cx.new(|_| BlinkCursor::new());

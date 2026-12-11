@@ -11,6 +11,7 @@ pub(crate) use diagnostic_styles::*;
 #[cfg(feature = "tree-sitter")]
 mod input_adapter;
 #[cfg(feature = "tree-sitter")]
+// ideae patch (text-folds)
 mod text_folds;
 #[cfg(feature = "tree-sitter")]
 pub use text_folds::{TextRegion, text_regions};

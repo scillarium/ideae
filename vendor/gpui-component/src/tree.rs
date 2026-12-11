@@ -24,6 +24,7 @@ where
 
 type RenderItem = dyn Fn(usize, &TreeEntry, bool, &mut Window, &mut App) -> ListItem;
 type ContextMenuBuilder =
+    // ideae patch (tree-menu)
     dyn Fn(usize, &TreeEntry, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu;
 
 /// A styled tree view that preserves the legacy `gpui-component` API while
@@ -107,6 +108,7 @@ impl RenderOnce for Tree {
                                 let Some(build) = context_menu_builder.as_ref() else {
                                     return menu;
                                 };
+                                // ideae patch (tree-menu)
                                 let Some(entry) = context_menu_state
                                     .read(cx)
                                     .entry(ix)

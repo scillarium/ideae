@@ -336,6 +336,7 @@ impl<T> Default for DecorationCollections<T> {
 }
 
 impl<T: TrackedDecoration> DecorationCollections<T> {
+    // ideae patch (edit-prediction: create and set used for a prediction's marks)
     pub(super) fn create(&mut self, decorations: Vec<T>) -> DecorationCollectionId {
         let id = DecorationCollectionId(self.next_id);
         self.next_id += 1;

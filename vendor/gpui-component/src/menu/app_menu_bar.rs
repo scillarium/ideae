@@ -240,6 +240,7 @@ impl Render for AppMenuBar {
                     .on_action(cx.listener(Self::on_move_left))
                     .on_action(cx.listener(Self::on_move_right))
                     .on_action(cx.listener(Self::on_cancel))
+                    // ideae patch (app-menu-bar): shrinks for the collapsed ☰
                     .h_full()
                     .min_w_0()
                     .gap_x_1()
@@ -281,6 +282,7 @@ impl AppMenu {
             name,
             menu: menu.clone(),
             popup_menu: None,
+            // ideae patch (app-menu-bar)
             generation: 0,
             _subscription: None,
         })
@@ -463,6 +465,7 @@ mod tests {
             first_focus.focus(window, cx);
 
             TestRoot {
+                // ideae patch (app-menu-bar)
                 menu_bar: cx.new(|_| AppMenuBar::empty(None)),
                 first_focus,
                 second_focus,

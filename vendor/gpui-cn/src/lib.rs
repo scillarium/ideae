@@ -36,6 +36,7 @@ pub mod prelude {
     pub use crate::terminal::{
         Terminal, TerminalAppearance, TerminalColors, TerminalConfig, TerminalEvent, TerminalState,
     };
+    // ideae patch (trim)
     pub use crate::{ActiveTheme, Theme, ThemeMode, ThemeScope, TooltipExt};
     pub use gpui_kit::base::{Disableable, Placement, Selectable, StyledExt};
     pub use gpui_kit::prelude::FluentBuilder;
@@ -73,6 +74,7 @@ pub fn init(cx: &mut App) {
     theme::fonts::register(cx);
     Theme::init(cx);
     root::init(cx);
+    // ideae patch (trim)
     cx.set_global(Initialized);
 }
 

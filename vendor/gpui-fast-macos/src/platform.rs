@@ -1397,6 +1397,7 @@ extern "C-unwind" fn should_handle_reopen(
     Bool::YES
 }
 
+// ideae patch (no-untitled)
 extern "C-unwind" fn should_open_untitled_file(_: &AnyObject, _: Sel, _: *mut AnyObject) -> Bool {
     Bool::NO
 }

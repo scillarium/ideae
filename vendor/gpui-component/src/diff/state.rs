@@ -435,6 +435,7 @@ impl DiffState {
         let mut state = Self {
             expanded: vec![Vec::new(); files.len()],
             presentations: vec![None; files.len()],
+            // ideae patch (diff-review)
             keys: Vec::new(),
             file_ixs: file_ixs(&files),
             files,
@@ -459,6 +460,7 @@ impl DiffState {
             selection,
             geometry,
             selected_lines: None,
+            // ideae patch (diff-review)
             current_lines: None,
             hand: None,
             selection_anchor: None,
@@ -470,6 +472,7 @@ impl DiffState {
                 syntax_max_line_length: 1000,
             },
             syntax_highlighter: None,
+            // ideae patch (diff-review)
             structure_source: None,
             viewport: Size::default(),
             layout: None,
@@ -919,6 +922,7 @@ impl DiffState {
             TextSelection::clear_for_window(window, cx);
         }
         self.files = files.into_iter().collect();
+        // ideae patch (diff-review)
         self.keys.clear();
         self.file_ixs = file_ixs(&self.files);
         self.collapsed
@@ -1158,6 +1162,7 @@ impl DiffState {
         }
         self.selection_anchor = range.as_ref().map(DiffLineRange::start_position);
         self.selection_cursor = range.as_ref().map(DiffLineRange::end_position);
+        // ideae patch (diff-review)
         if let Some(range) = &range {
             self.hand = Some(range.path().clone());
         }
@@ -1309,6 +1314,7 @@ impl DiffState {
         expansion: FoldExpansion,
         cx: &mut Context<Self>,
     ) {
+        // ideae patch (diff-review)
         let lines = self.expansion_lines_in(cx);
         let revealed = match expansion {
             FoldExpansion::All => pairs,
@@ -1475,6 +1481,7 @@ impl DiffState {
 
     /// The selected lines, resolved for membership tests.
     pub(crate) fn selected_span(&self) -> Option<SelectedLines> {
+        // ideae patch (diff-review)
         self.span_of(self.selected_lines.as_ref()?)
     }
 
@@ -1664,6 +1671,7 @@ impl DiffState {
         cx: &mut Context<Self>,
     ) -> DiffLineRange {
         let range = range_between(&anchor, &cursor);
+        // ideae patch (diff-review)
         self.hand = Some(cursor.path().clone());
         let changed = self.selected_lines.as_ref() != Some(&range);
         self.selected_lines = Some(range.clone());
@@ -1733,6 +1741,7 @@ impl DiffState {
             DisplayRow::File(_)
             | DisplayRow::Notice(_)
             | DisplayRow::Hunk { .. }
+            // ideae patch (diff-review): tail
             | DisplayRow::Tail { .. }
             | DisplayRow::Conflict { .. } => self
                 .rows
@@ -1780,6 +1789,7 @@ impl DiffState {
             .enumerate()
             .filter_map(|(ix, row)| matches!(row, DisplayRow::File(_)).then_some(ix))
             .collect();
+        // ideae patch (diff-review): a header re-measured when the room above it changed
         let frames = self.frames_of(rows.len());
         // A header whose room above it changed (the file before folded or
         // opened) is laid out again, though its row is the same.
@@ -1804,6 +1814,7 @@ impl DiffState {
                 .splice(prefix..old.len() - suffix, rows.len() - prefix - suffix);
         }
         self.rows = Rc::new(rows);
+        // ideae patch (diff-review): a header re-measured when the room above it changed
         for row in moved {
             self.list.remeasure_items(row..row + 1);
         }
@@ -1914,6 +1925,7 @@ impl DiffState {
         }
         let options = self.presentation_options;
         let custom = self.syntax_highlighter.clone();
+        // ideae patch (diff-review): declarations
         let source = self.structure_source.clone();
         self.preparing = Some(generation);
         self._presentation = cx.spawn(async move |this, cx| {
@@ -1930,6 +1942,7 @@ impl DiffState {
                             moved.get_or_insert_default(),
                             custom.as_ref(),
                         );
+                        // ideae patch (diff-review): declarations
                         let presentation = match &source {
                             Some(source) => presentation.with_structure(source(&file)),
                             None => presentation,
@@ -2019,6 +2032,7 @@ fn source_rows(files: &[DiffFile], rows: &[DisplayRow]) -> Vec<FileRows> {
             DisplayRow::File(_)
             | DisplayRow::Notice(_)
             | DisplayRow::Hunk { .. }
+            // ideae patch (diff-review): tail
             | DisplayRow::Tail { .. }
             | DisplayRow::Conflict { .. } => {}
         }

@@ -97,6 +97,7 @@ impl UndoManager {
             pending: None,
             pending_intent: None,
             coalescing_boundary: false,
+            // ideae patch (undo-bytes)
             bytes: 0,
         }
     }
@@ -200,6 +201,7 @@ impl UndoManager {
             return;
         }
 
+        // ideae patch (undo-bytes)
         self.bytes -= self.redo_transactions.iter().map(|t| t.bytes).sum::<usize>();
         self.redo_transactions.clear();
         let can_coalesce = !self.coalescing_boundary
@@ -225,6 +227,7 @@ impl UndoManager {
                 && let [change] = changes.as_slice()
                 && let Some(last) = previous.changes.last_mut()
             {
+                // ideae patch (undo-bytes)
                 let before = weight(last);
                 last.new_text
                     .truncate(change.old_range.start - last.new_range.start);
@@ -369,6 +372,7 @@ impl UndoManager {
     pub(super) fn clear(&mut self) {
         self.undo_transactions.clear();
         self.redo_transactions.clear();
+        // ideae patch (undo-bytes)
         self.bytes = 0;
         self.transaction_depth = 0;
         self.pending = None;

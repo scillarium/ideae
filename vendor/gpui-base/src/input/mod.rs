@@ -101,6 +101,7 @@ pub use diagnostics::{
     Diagnostic, DiagnosticEntry, DiagnosticRelatedInformation, DiagnosticSet, DiagnosticSeverity,
     DiagnosticSummary, DiagnosticTag, RelatedInformation,
 };
+// ideae patch (inlays)
 pub use display_map::{
     BufferPoint, DisplayMap, DisplayPoint, FoldRange, Inlay, InlayBias, InlayStyle, WrappingIndent,
 };

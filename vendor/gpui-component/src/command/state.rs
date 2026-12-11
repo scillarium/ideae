@@ -13,6 +13,7 @@ use rust_i18n::t;
 use crate::{
     ActiveTheme as _, ElementExt as _, Icon, IconName, IndexPath, StyledExt as _,
     VirtualListScrollHandle,
+    // ideae patch (palette)
     actions::{Cancel, Confirm, SelectDown, SelectPageDown, SelectPageUp, SelectUp},
     command::{
         command::CommandOptions,
@@ -354,6 +355,7 @@ impl CommandState {
         match self.model.entries.get(matched.entry_ix)? {
             CommandEntry::Item(item) => Some(item),
             CommandEntry::Group(group) => group.items.get(matched.item_ix),
+            // ideae patch (palette)
             CommandEntry::Separator | CommandEntry::Title(_) => None,
         }
     }
@@ -397,6 +399,7 @@ impl CommandState {
                         rows.push(CommandRow::Separator);
                         pending_separator = false;
                     }
+                    // ideae patch (palette)
                     if let Some(title) = pending_title.take() {
                         rows.push(CommandRow::Title(title));
                     }
@@ -430,6 +433,7 @@ impl CommandState {
                         rows.push(CommandRow::Separator);
                         pending_separator = false;
                     }
+                    // ideae patch (palette)
                     if let Some(title) = pending_title.take() {
                         rows.push(CommandRow::Title(title));
                     }
@@ -730,6 +734,7 @@ impl CommandState {
             .map(|(row_ix, row)| {
                 let row = match row {
                     CommandRow::Separator => return size(px(0.), px(SEPARATOR_ROW_HEIGHT)),
+                    // ideae patch (palette)
                     CommandRow::Heading(_) | CommandRow::Title(_) => self.render_row(row_ix, window, cx),
                     CommandRow::Item(matched_ix) => {
                         let binding = self.item_binding(*matched_ix, window, cx);
@@ -1005,6 +1010,7 @@ impl Render for CommandState {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_action_select_up))
             .on_action(cx.listener(Self::on_action_select_down))
+            // ideae patch (palette)
             .on_action(cx.listener(Self::on_action_page_up))
             .on_action(cx.listener(Self::on_action_page_down))
             .on_action(cx.listener(Self::on_action_confirm))
@@ -1565,6 +1571,7 @@ mod tests {
                 CommandEntry::Item(item) => command.item(item),
                 CommandEntry::Group(group) => command.group(group),
                 CommandEntry::Separator => command.separator(),
+                // ideae patch (palette)
                 CommandEntry::Title(title) => command.title(title),
             })
     }

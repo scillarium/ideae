@@ -35,6 +35,7 @@ impl InputModeKind for EditorMode {
         state.extras.lsp.reset();
     }
 
+    // ideae patch (lsp-inlay-hints)
     fn after_layout(
         state: &mut InputBaseState<Self>,
         window: &mut Window,
@@ -82,6 +83,7 @@ impl InputModeKind for EditorMode {
         state.accept_inline_completion(window, cx)
     }
 
+    // ideae patch (completion-fixes; after_newline: edit-prediction)
     fn accept_completion_menu_item(
         state: &mut InputBaseState<Self>,
         window: &mut Window,

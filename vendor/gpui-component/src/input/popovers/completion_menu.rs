@@ -396,6 +396,7 @@ impl CompletionMenu {
                 .iter()
                 .enumerate()
                 .max_by_key(|(_, item)| {
+                    // ideae patch (completion-menu)
                     let details = item.label_details.as_ref();
                     let right = details.and_then(|d| d.description.as_ref()).or(item.detail.as_ref());
                     item.label.len()

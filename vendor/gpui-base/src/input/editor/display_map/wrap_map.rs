@@ -108,6 +108,7 @@ impl WrapMap {
         cx: &mut App,
     ) {
         self.wrapper.adjust_inline_metrics(range, new_text.len());
+        // ideae patch (inlays)
         self.wrapper.inlays.edit(range, new_text.len());
         self.wrapper.update(changed_text, range, new_text, cx);
     }

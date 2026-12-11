@@ -314,6 +314,7 @@ impl SyntaxColors {
 
         if style.is_some() {
             style
+        // ideae patch (legacy-captures)
         } else if let Some(alias) = legacy_name(name) {
             self.style(alias)
         } else {

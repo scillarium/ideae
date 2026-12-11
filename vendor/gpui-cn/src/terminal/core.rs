@@ -24,6 +24,7 @@ use ghostty_vt::terminal::{Event, Mode, Point, PointCoordinate, ScrollViewport};
 use ghostty_vt::{key, mouse};
 
 use crate::terminal::frame::{
+    // ideae patch (search)
     CellSelection, FindHighlight, FindState, CellSpan, Color, Cursor, CursorShape, ImageLayer, ImagePlacement, InputModes,
     Rgb, ScrollMetrics, Style, StyleRun, TerminalColors, TerminalFrame, TerminalImage, TerminalRow,
     Underline, Viewport,
@@ -285,6 +286,7 @@ impl Core {
             title: String::new(),
             cwd: None,
             scratch: String::new(),
+            // ideae patch (search)
             search: None,
         })
     }
@@ -363,6 +365,7 @@ impl Core {
             .map_err(fault)?
             .set_default_color_palette(Some(vt::style::Palette(colors.palette.map(rgb))))
             .map_err(fault)?;
+        // ideae patch (color-scheme)
         self.terminal.set_color_scheme(Some(color_scheme(&colors)));
         self.colors = colors;
         self.last = None;
@@ -552,6 +555,7 @@ impl Core {
                     Vec::new()
                 }
             }
+            // ideae patch (search)
             TerminalInput::Find(needle) => {
                 self.find(&needle).map_err(fault)?;
                 return Ok(Vec::new());
@@ -781,6 +785,7 @@ impl Core {
         let bracketed_paste = self.mode(Mode::BRACKETED_PASTE);
         let focus_reporting = self.mode(Mode::FOCUS_EVENT);
         let alternate_scroll = self.mode(Mode::ALT_SCROLL);
+        // ideae patch (search)
         let find = self.find_state().map_err(fault)?;
         let snapshot = self.render.update(&self.terminal).map_err(fault)?;
         let dirty = snapshot.dirty().map_err(fault)?;
@@ -833,6 +838,7 @@ impl Core {
                 && f.scroll == scroll
                 && f.modes == modes
                 && f.images == images
+                // ideae patch (search)
                 && f.find == find
         });
         if !force && dirty == Dirty::Clean && unchanged_state {
@@ -980,6 +986,7 @@ impl Core {
             colors,
             scroll,
             modes,
+            // ideae patch (search)
             find,
         });
         self.last = Some(frame.clone());
@@ -1535,6 +1542,7 @@ mod tests {
     }
 
     #[test]
+    // ideae patch (search)
     fn find_selects_the_newest_match_and_steps_to_older_ones() {
         let mut core = core();
         let mut effects = Effects::default();

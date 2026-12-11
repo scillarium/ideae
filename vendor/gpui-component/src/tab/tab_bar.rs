@@ -1,6 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
+    // ideae patch (tabs)
     Anchor, AnyElement, App, Background, Bounds, ClickEvent, Edges, ElementId, Entity, EntityId, Hsla,
     InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, point,
@@ -90,6 +91,7 @@ impl TabBar {
             on_click: None,
             menu: false,
             max_width: None,
+            // ideae patch (tabs)
             line: None,
         }
     }
@@ -661,6 +663,7 @@ impl RenderOnce for TabBar {
                             .bottom_0()
                             .size_full()
                             .border_b_1()
+                            // ideae patch (tabs)
                             .border_color(self.line.unwrap_or(cx.theme().border)),
                     )
                 },

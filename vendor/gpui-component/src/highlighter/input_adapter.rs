@@ -93,6 +93,7 @@ impl TreeSitterInputHighlighter {
         cx: &mut gpui::Context<EditorState>,
     ) {
         if completed {
+            // ideae patch (text-folds)
             if folding {
                 self.refresh_folds(text, window, cx);
             } else {
@@ -148,6 +149,7 @@ impl TreeSitterInputHighlighter {
                         SyntaxHighlighter::compute_injection_layers(data, &tree, &text)
                     });
                     let folds = if folding {
+                        // ideae patch (text-folds)
                         text_folds::merge(&language, extract_fold_ranges(&tree), &text)
                     } else {
                         Vec::new()
@@ -160,6 +162,7 @@ impl TreeSitterInputHighlighter {
                 highlighter
                     .borrow_mut()
                     .apply_background_tree(tree, &text_for_apply, injections);
+                // ideae patch (text-folds)
                 *known.borrow_mut() = folds.clone();
                 let _ = entity.update(cx, |state, cx| {
                     state.apply_highlighter_fold_candidates(folds, cx);

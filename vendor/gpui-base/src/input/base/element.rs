@@ -24,6 +24,7 @@ use super::{
     InputBaseState, PrepaintCaretGeometry, RangeDecorationStyle, TextDecoration,
     layout::{LastLayout, WhitespaceIndicators},
     mode::LayoutMode,
+    // ideae patch (inlays)
     tab_stops::{expand_tabs, expand_tabs_from, expanded_width, tab_stop_width},
 };
 
@@ -50,6 +51,7 @@ fn diagnostic_highlight_style(
 const BOTTOM_MARGIN_ROWS: usize = 3;
 pub(super) const RIGHT_MARGIN: Pixels = px(10.);
 pub(super) const LINE_NUMBER_RIGHT_MARGIN: Pixels = px(6.);
+// ideae patch (gutter-notes: seen by gutter.rs)
 pub(super) const FOLD_ICON_WIDTH: Pixels = px(14.);
 pub(super) const FOLD_ICON_HITBOX_WIDTH: Pixels = px(18.);
 const MAX_HIGHLIGHT_LINE_LENGTH: usize = 10_000;
@@ -261,6 +263,7 @@ impl<M: InputModeKind> Element for EditorScrollbar<M> {
             return None;
         };
         let scroll_handle = state.scroll_handle.clone();
+        // ideae patch (line-marks: on the scrollbar)
         let marks = {
             let track = snapshot.layout.bounds;
             let rows = state.text.lines_len().max(1) as f32;
@@ -314,6 +317,7 @@ impl<M: InputModeKind> Element for EditorScrollbar<M> {
             window,
             cx,
         );
+        // ideae patch (line-marks)
         Some((scrollbar, marks))
     }
 
@@ -327,6 +331,7 @@ impl<M: InputModeKind> Element for EditorScrollbar<M> {
         window: &mut Window,
         cx: &mut App,
     ) {
+        // ideae patch (line-marks)
         if let Some((scrollbar, marks)) = prepaint.as_mut() {
             for (bounds, color) in marks.iter() {
                 window.paint_quad(gpui::fill(*bounds, *color));
@@ -385,6 +390,7 @@ use super::MASK_CHAR;
 /// The masked string consists of `MASK_CHAR` repeated once per character in the original text.
 /// Since `MASK_CHAR` may be multi-byte in UTF-8, the byte offset in the masked string is
 /// `char_index * MASK_CHAR.len_utf8()`.
+// ideae patch (masked-caret: seen by movement.rs and state.rs)
 pub(super) fn masked_display_offset(text: &Rope, original_offset: usize) -> usize {
     text.offset_to_char_index(original_offset) * MASK_CHAR.len_utf8()
 }
@@ -752,6 +758,7 @@ impl<M: InputModeKind> TextElement<M> {
 
                     // Vertical cursor-follow is suppressed while auto-scroll manages the y axis,
                     // to prevent fighting the background scroll task.
+                    // ideae patch (jump-to-position)
                     if !auto_scrolling && state.reveal_at.is_some() {
                     } else if !auto_scrolling {
                         scroll_offset.y = reveal_row(
@@ -823,6 +830,7 @@ impl<M: InputModeKind> TextElement<M> {
         }
 
         if let Some(deferred_scroll_offset) = state.deferred_scroll_offset {
+            // ideae patch (jump-to-position)
             // A jump keeps the height it chose; across, the cursor is still followed.
             if revealed {
                 scroll_offset.x = deferred_scroll_offset.x;
@@ -1222,6 +1230,7 @@ impl<M: InputModeKind> TextElement<M> {
         (visible_range, visible_buffer_lines, visible_top)
     }
 
+    // ideae patch (gutter-notes)
     /// Return (line_number_width, line_number_len, notes_width, mark_width)
     fn layout_line_numbers(
         state: &InputBaseState<M>,
@@ -1273,6 +1282,7 @@ impl<M: InputModeKind> TextElement<M> {
             line_number_width += FOLD_ICON_HITBOX_WIDTH
         }
 
+        // ideae patch (gutter-notes)
         (line_number_width, line_number_len, notes_width, mark_width)
     }
 
@@ -2058,6 +2068,7 @@ impl<M: InputModeKind> TextElement<M> {
                                 x,
                                 width,
                                 text: Some(shaped),
+                                // ideae patch (inlays)
                                 inlay: None,
                             });
                             x += width;
@@ -2068,6 +2079,7 @@ impl<M: InputModeKind> TextElement<M> {
                             x,
                             width,
                             text: None,
+                            // ideae patch (inlays)
                             inlay: None,
                         });
                         x += width;
@@ -2087,6 +2099,7 @@ impl<M: InputModeKind> TextElement<M> {
                             x,
                             width,
                             text: Some(shaped),
+                            // ideae patch (inlays)
                             inlay: None,
                         });
                     }
@@ -3112,6 +3125,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
         };
 
         // Calculate the width of the line numbers
+        // ideae patch (gutter-notes)
         let (line_number_width, line_number_len, notes_width, mark_width) =
             Self::layout_line_numbers(&state, &text, text_size, &text_style, window);
 
@@ -3200,6 +3214,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             wrap_width,
             wrapping_indent,
             line_number_width,
+            // ideae patch (gutter-notes)
             notes_width,
             mark_width,
             space_width,
@@ -3598,6 +3613,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             )));
         let fold_icon_layout =
             self.layout_fold_icons(original_x, &bounds, &last_layout, window, cx);
+        // ideae patch (line-marks)
         let change_targets = self.layout_change_targets(original_x, &bounds, &last_layout, window, cx);
         let hitbox = window.insert_hitbox(input_bounds, HitboxBehavior::Normal);
         self.request_reveal(
@@ -3617,6 +3633,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             last_layout,
             scroll_size,
             line_numbers,
+            // ideae patch (gutter-notes)
             gutter_notes,
             notes_hitbox,
             cursor_infos,
@@ -3631,6 +3648,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             range_decoration_frames,
             indent_guides_path,
             fold_icon_layout,
+            // ideae patch (line-marks, sticky-scopes)
             change_targets,
             ghost_first_line,
             ghost_lines,
@@ -3945,6 +3963,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
                     }
                 }
 
+                // ideae patch (gutter-notes, line-marks)
                 if let Some(Some((text, tint))) = prepaint.gutter_notes.as_ref().and_then(|notes| notes.get(ix)) {
                     if let Some(tint) = tint {
                         window.paint_quad(fill(Bounds::new(note_p, size(notes_width - px(4.), height)), *tint));
@@ -4063,6 +4082,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
                         || layout.line_height != prepaint.last_layout.line_height
                 });
             state.last_layout = Some(prepaint.last_layout.clone());
+            // ideae patch (sticky-scopes)
             state.sticky_hits = sticky_hits;
             state.last_bounds = Some(bounds);
             state.last_cursor = Some(state.cursor());

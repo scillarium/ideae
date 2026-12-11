@@ -560,6 +560,7 @@ impl TerminalFrame {
             cursor: Cursor::default(),
             colors: TerminalColors::default(),
             scroll: ScrollMetrics::new(count, 0, count),
+            // ideae patch (search)
             find: None,
             modes: InputModes::default(),
         }

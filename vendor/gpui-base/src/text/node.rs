@@ -1157,6 +1157,7 @@ impl MarkdownSource {
                 continue;
             }
             if cursor < lo {
+                // ideae patch (streamed-text)
                 self.push_str(text.get(cursor..lo).unwrap_or_default());
             }
             self.push_marked(text.get(lo..hi).unwrap_or_default(), mark);
@@ -1695,7 +1696,7 @@ impl Paragraph {
             && let Some(selection) = &state.selection
         {
             // ideae patch: a streamed text may have changed since the paint that selected it.
-                text.push_str(state.text.get(selection.start..selection.end).unwrap_or_default());
+            text.push_str(state.text.get(selection.start..selection.end).unwrap_or_default());
         }
 
         text
@@ -2483,7 +2484,7 @@ impl CodeBlock {
             && let Some(selection) = &state.selection
         {
             // ideae patch: a streamed text may have changed since the paint that selected it.
-                text.push_str(state.text.get(selection.start..selection.end).unwrap_or_default());
+            text.push_str(state.text.get(selection.start..selection.end).unwrap_or_default());
         }
         text
     }

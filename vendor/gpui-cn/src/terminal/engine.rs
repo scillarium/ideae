@@ -46,6 +46,7 @@ const COMPRESSION_STEP: Duration = Duration::from_millis(16);
 /// produces, so the check needs no timer while the terminal is quiet.
 const FOREGROUND_CHECK: Duration = Duration::from_millis(50);
 
+// ideae patch (cn-pty) ExitStatus and ForegroundProcess are cn-pty's
 /// The state of a terminal's program.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -179,6 +180,7 @@ pub trait ByteSource: Send + 'static {
     ) -> io::Result<Box<dyn ByteHandle>>;
 }
 
+// ideae patch (cn-pty) ByteHandle is cn-pty's
 /// Where a [`ByteSource`] writes its output.
 #[derive(Clone, Debug)]
 pub struct ByteSink {
@@ -491,6 +493,7 @@ pub(crate) fn spawn(
         wake: Condvar::new(),
         room: Condvar::new(),
         closing: AtomicBool::new(false),
+        // ideae patch (activity)
         output: AtomicU64::new(0),
     });
     let handle = EngineHandle {
@@ -615,6 +618,7 @@ impl FrameHandle for EngineHandle {
         Self::request_frame(self);
     }
 
+    // ideae patch (activity)
     fn output_seen(&self) -> u64 {
         self.shared.output.load(Ordering::Relaxed)
     }
@@ -915,6 +919,7 @@ impl Owner {
             && self.exit.is_none()
             && let Some(mut status) = self.handle.try_wait()?
         {
+            // ideae patch (cn-pty)
             status.set_run(self.started.elapsed(), self.abnormal_exit_runtime);
             self.exit = Some(status.clone());
             self.snapshot.status = TerminalStatus::Exited(status);
@@ -1181,6 +1186,7 @@ impl Owner {
             let deadline = Instant::now() + Duration::from_secs(2);
             while Instant::now() < deadline {
                 if let Ok(Some(mut status)) = self.handle.try_wait() {
+                    // ideae patch (cn-pty)
                     status.set_run(self.started.elapsed(), self.abnormal_exit_runtime);
                     self.snapshot.status = TerminalStatus::Exited(status.clone());
                     self.exit = Some(status);
