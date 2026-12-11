@@ -14,9 +14,7 @@ impl TaskView {
             return crate::state::TaskSession { kept: self.kept.clone(), results_seen: self.results_since, steps: self.steps.clone(), reviews: self.reviews.clone(), ..session.clone() };
         }
         use crate::state::{TabSession, TaskSession};
-        let rel = |path: &std::path::Path| {
-            path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().into_owned()
-        };
+        let rel = |path: &std::path::Path| self.rel_path(path);
         let tabs: Vec<TabSession> = self
             .tabs
             .iter()
@@ -146,7 +144,7 @@ impl TaskView {
     fn restore_read(&mut self, session: &crate::state::TaskSession, mut reads: HashMap<PathBuf, Option<super::open::Read>>, window: &mut Window, cx: &mut Context<Self>) {
         let mut ids: Vec<Option<usize>> = Vec::new();
         // Before the files open: each takes its own.
-        self.bookmarks = session.bookmarks.clone();
+        self.bookmarks = super::slashed_keys(session.bookmarks.clone());
         for saved in &session.tabs {
             let before: HashSet<usize> = self.tabs.iter().map(|t| t.id).collect();
             match saved.kind.as_str() {

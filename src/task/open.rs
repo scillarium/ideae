@@ -638,7 +638,7 @@ impl TaskView {
     /// The file in the editor against a branch, tag or commit to choose.
     pub fn compare_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(TabKind::File(file)) = self.focused_ix().map(|ix| &self.tabs[ix].kind) else { return };
-        let Ok(file) = file.read(cx).path.strip_prefix(&self.root).map(|path| path.to_string_lossy().into_owned()) else { return };
+        let Some(file) = self.rel(&file.read(cx).path) else { return };
         self.compare_with_dialog(Some(file), window, cx)
     }
 

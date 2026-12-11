@@ -292,6 +292,34 @@ enum Drag {
 
 static DRAG: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+/// A path in the task as git and the saved state key it: relative to the
+/// worktree, parted by `/` (Windows' `\` too; elsewhere `\` is part of a name).
+pub(crate) fn slashed(rel: &std::path::Path) -> String {
+    let text = rel.to_string_lossy();
+    if cfg!(windows) { text.replace('\\', "/") } else { text.into_owned() }
+}
+
+/// Keys saved by a build that kept Windows' `\` in them, as they are now.
+pub(crate) fn slashed_keys<V>(map: BTreeMap<String, V>) -> BTreeMap<String, V> {
+    if !cfg!(windows) {
+        return map;
+    }
+    map.into_iter().map(|(k, v)| (k.replace('\\', "/"), v)).collect()
+}
+
+impl TaskView {
+    /// `path` in the worktree, as git and the saved state key it; none
+    /// outside it.
+    pub(super) fn rel(&self, path: &std::path::Path) -> Option<String> {
+        path.strip_prefix(&self.root).ok().map(slashed)
+    }
+
+    /// The same, or `path` whole when it is outside the worktree.
+    pub(super) fn rel_path(&self, path: &std::path::Path) -> String {
+        slashed(path.strip_prefix(&self.root).unwrap_or(path))
+    }
+}
+
 fn start_drag(drag: Drag) {
     DRAG.store(drag as u8, std::sync::atomic::Ordering::Relaxed);
 }
@@ -2911,7 +2939,7 @@ impl TaskView {
     /// An agent's change of `path` (absolute or in the task) in the Changes
     /// tab, at its line, where it is staged or reverted by parts.
     pub(super) fn review_change(&mut self, path: &str, line: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let rel = std::path::Path::new(path).strip_prefix(&self.root).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string());
+        let rel = self.rel_path(std::path::Path::new(path));
         if !self.changed_paths.contains(rel.as_str()) {
             window.push_notification(Notification::info(format!("{rel} has no uncommitted change now: committed or put back since.")), cx);
             return;
@@ -5284,5 +5312,26 @@ mod viewed_tests {
         task.update(cx, |t, cx| t.shut_down(cx));
         cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod slashed_tests {
+    use super::{slashed, slashed_keys};
+    use std::{collections::BTreeMap, path::Path};
+
+    /// Keys are parted by `/` on every system; a `\` is a separator on Windows alone.
+    #[test]
+    fn a_path_is_keyed_with_slashes() {
+        assert_eq!(slashed(&Path::new("src").join("a.rs")), "src/a.rs");
+        let old = BTreeMap::from([("src\\a.rs".to_string(), 1)]);
+        let now = slashed_keys(old);
+        if cfg!(windows) {
+            assert_eq!(slashed(Path::new("src\\a.rs")), "src/a.rs");
+            assert!(now.contains_key("src/a.rs"), "a key of before, found again");
+        } else {
+            assert_eq!(slashed(Path::new("a\\b.rs")), "a\\b.rs", "part of the name");
+            assert!(now.contains_key("src\\a.rs"));
+        }
     }
 }

@@ -41,10 +41,6 @@ impl FileView {
 }
 
 impl TaskView {
-    pub(super) fn rel_path(&self, path: &std::path::Path) -> String {
-        path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().into_owned()
-    }
-
     /// Every bookmark of the task: of the open files as they are now, of
     /// the others as they were when closed.
     pub(super) fn all_bookmarks(&self, cx: &App) -> BTreeMap<String, Vec<u32>> {
@@ -78,7 +74,7 @@ impl TaskView {
             cx.notify();
         });
         self.viewed = viewed;
-        self.bookmarks = bookmarks;
+        self.bookmarks = super::slashed_keys(bookmarks);
         let files: Vec<Entity<FileView>> = self.tabs.iter().filter_map(|t| if let TabKind::File(file) = &t.kind { Some(file.clone()) } else { None }).collect();
         for file in files {
             let (path, editor) = { let f = file.read(cx); (f.path.clone(), f.editor.clone()) };

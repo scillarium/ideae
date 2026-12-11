@@ -14,7 +14,7 @@ impl TaskView {
             }
             TabKind::File(file) => {
                 let file = file.read(cx);
-                let path = file.path.strip_prefix(&self.root).ok()?.to_string_lossy().into_owned();
+                let path = self.rel(&file.path)?;
                 Some((false, path, file.editor.read(cx).cursor_position().line))
             }
             _ => None,
@@ -62,7 +62,7 @@ impl TaskView {
         // A selection ending at a line's start does not take that line.
         let end = state.text().offset_to_position(range.end);
         let to = if end.character == 0 && end.line + 1 > from { end.line } else { end.line + 1 };
-        let relative = f.path.strip_prefix(&self.root).unwrap_or(&f.path).to_string_lossy().replace('\\', "/");
+        let relative = self.rel_path(&f.path);
         let reference = if range.is_empty() || to <= from { format!("{relative}:{from}") } else { format!("{relative}:{from}-{to}") };
         cx.write_to_clipboard(ClipboardItem::new_string(reference));
     }
