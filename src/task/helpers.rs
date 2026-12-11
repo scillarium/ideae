@@ -8,6 +8,9 @@ pub(super) struct ParsedPatch {
     pub(super) hunks: Vec<git::Hunk>,
     /// Files with a conflict left in them, and its line.
     pub(super) marked: Vec<(String, u32)>,
+    /// The rules its files were told tests' by: others by the time it is
+    /// applied (a team's file read meanwhile), they are told again.
+    pub(super) tests: std::sync::Arc<crate::test_files::TestFiles>,
 }
 
 /// Lines down a tree's rows, one for each folder a row is in, at the middle of that folder's chevron: how deep a row
@@ -27,18 +30,20 @@ pub(super) fn text_hash(text: &str) -> u64 {
 }
 
 /// Parses `patch` unless it is the one seen last (`seen`, its hash).
-pub(super) fn parse_patch(patch: String, seen: &mut u64) -> Option<ParsedPatch> {
+pub(super) fn parse_patch(patch: String, seen: &mut u64, root: &std::path::Path) -> Option<ParsedPatch> {
     let hash = text_hash(&patch);
     if std::mem::replace(seen, hash) == hash {
         return None;
     }
     let files = DiffFile::parse(&patch).inspect_err(|error| eprintln!("diff parse: {error}")).ok()?;
+    let tests = crate::test_files::of_root(root);
     Some(ParsedPatch {
         first_lines: git::first_changed_lines(&patch),
         hashes: file_patch_hashes(&patch),
         hunks: git::hunks(&patch),
         marked: git::conflict_marked(&patch),
-        files: with_languages(files),
+        files: marked_by(files, &tests),
+        tests,
     })
 }
 
@@ -151,7 +156,11 @@ pub const CHANGE_REMOVED_FILL: Hsla = Hsla { h: 0.0, s: 0.57, l: 0.316, a: 1. };
 pub fn marked(diff: Diff) -> Diff {
     use gpui_kit::component::diff::DiffChangeIndicator;
     let fill = crate::state::with_settings(|s| s.diff_fill);
-    let diff = diff.change_background(fill > 0).change_tint(fill as f32 / 100.);
+    let diff = diff
+        .change_background(fill > 0)
+        .change_tint(fill as f32 / 100.)
+        // A test file's mark after its name, as in the list of files.
+        .render_header_title_suffix(|file, _, cx| h_flex().when(file.is_test(), |mark| mark.child(test_mark(cx.theme().muted_foreground))));
     match crate::style::look().change_bars {
         true => diff.change_indicator(DiffChangeIndicator::Bars).change_colors(CHANGE_ADDED, CHANGE_REMOVED).change_fills(CHANGE_ADDED_FILL, CHANGE_REMOVED_FILL),
         false => diff,
@@ -217,12 +226,12 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
     }
     let state = diff.read(cx);
     let files = state.files();
-    let flat = crate::state::with_settings(|s| s.changes_flat);
-    let print = files.as_ptr() as usize ^ files.len() ^ (usize::from(flat) << 1);
+    let (flat, apart) = crate::state::with_settings(|s| (s.changes_flat, s.changes_tests_apart));
+    let print = files.as_ptr() as usize ^ files.len() ^ (usize::from(flat) << 1) ^ (usize::from(apart) << 2);
     let tree = FILE_TREES.with_borrow_mut(|trees| match trees.get(id) {
         Some((seen, tree)) if *seen == print => tree.clone(),
         _ => {
-            let paths: Vec<(usize, &str)> = files.iter().enumerate().map(|(ix, f)| (ix, f.path().as_ref())).collect();
+            let paths: Vec<Shown> = files.iter().enumerate().map(|(ix, f)| (ix, f.path().as_ref(), f.is_test())).collect();
             let tree = Rc::new(changes_shown(&paths));
             trees.insert(id, (print, tree.clone()));
             tree
@@ -235,6 +244,7 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
                 let path = match &tree[i] {
                     ChangeNode::Dir { path, .. } => path.as_str(),
                     ChangeNode::File { ix, .. } => files.get(*ix).map_or("", |f| f.path().as_ref()),
+                    ChangeNode::Tests { .. } => "",
                 };
                 if hidden.as_deref().is_some_and(|dir| path.starts_with(dir) && path[dir.len()..].starts_with('/')) {
                     return false;
@@ -282,6 +292,7 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
                 .map(|(r, node)| {
                     let row = h_flex().id(r).w_full().overflow_hidden().px_2().h(px(FILE_ROW)).gap_1().text_sm().cursor_pointer().hover(|row| row.bg(accent.opacity(0.6)));
                     match node {
+                        ChangeNode::Tests { count } => h_flex().h(px(FILE_ROW)).px_2().child(tests_heading(*count, muted)).into_any_element(),
                         ChangeNode::Dir { path, label, depth } => {
                             let folded = FOLDED.with_borrow(|f| f.contains(&(id, path.clone())));
                             let key = (id, path.clone());
@@ -308,6 +319,7 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
                                 .pl(px(8. + 12. * *depth as f32 + 11.))
                                 .when(top.as_ref() == Some(&path), |row| row.bg(accent))
                                 .child(div().min_w_0().flex_shrink_0().max_w_full().truncate().child(name))
+                                .when(file.is_test(), |row| row.child(test_mark(muted)))
                                 .child(div().min_w_0().flex_1().truncate().text_xs().text_color(muted).children(folder_shown(&path)))
                                 .child(div().flex_shrink_0().text_xs().text_color(green).child(format!("+{}", file.additions())))
                                 .child(div().flex_shrink_0().text_xs().text_color(red).child(format!("−{}", file.deletions())))
@@ -406,7 +418,8 @@ impl DiffTab {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let source = self.source.clone();
         self._reload = Some(cx.spawn(async move |this, cx| {
-            let (what, files) = cx.background_spawn(async move { read_source(&source) }).await;
+            let root = this.read_with(cx, |this, _| this.root.clone()).unwrap_or_default();
+            let (what, files) = cx.background_spawn(async move { read_source(&source, &root) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.what = what.into();
                 this.diff.update(cx, |d, cx| d.set_files(files, cx));
@@ -416,9 +429,9 @@ impl DiffTab {
     }
 }
 
-pub fn read_source(source: &DiffSource) -> (String, Vec<DiffFile>) {
+pub fn read_source(source: &DiffSource, root: &std::path::Path) -> (String, Vec<DiffFile>) {
     let (what, patch) = source();
-    (what, DiffFile::parse(&patch).map(with_languages).unwrap_or_default())
+    (what, DiffFile::parse(&patch).map(|files| with_languages(files, root)).unwrap_or_default())
 }
 
 impl Render for DiffTab {
@@ -500,25 +513,55 @@ pub fn show_diff_dialog(title: String, files: Vec<DiffFile>, window: &mut Window
     });
 }
 
-pub fn with_languages(files: Vec<DiffFile>) -> Vec<DiffFile> {
+/// A diff's files with their languages and whether each is a test's (by
+/// the rules of the project at `root`), in the order shown.
+pub fn with_languages(files: Vec<DiffFile>, root: &std::path::Path) -> Vec<DiffFile> {
+    marked_by(files, &crate::test_files::of_root(root))
+}
+
+fn marked_by(files: Vec<DiffFile>, tests: &crate::test_files::TestFiles) -> Vec<DiffFile> {
     in_shown_order(
         files
             .into_iter()
-            .map(|f| match lsp::language_for(std::path::Path::new(f.path().as_ref())) {
-                "text" => f,
-                language => f.with_language(language),
+            .map(|f| {
+                let test = tests.is_test(f.path());
+                match lsp::language_for(std::path::Path::new(f.path().as_ref())) {
+                    "text" => f,
+                    language => f.with_language(language),
+                }
+                .with_test(test)
             })
             .collect(),
     )
 }
 
+/// A test file's mark beside its name: a flask.
+pub(super) fn test_mark(color: Hsla) -> impl IntoElement {
+    div().id("test-mark").test_support().flex_none().child(svg().path("side-icons/flask-conical.svg").size(px(12.)).text_color(color))
+}
+
+/// The heading of the tests' files in a list of changes, with Tests apart.
+pub(super) fn tests_heading(count: usize, color: Hsla) -> impl IntoElement {
+    h_flex()
+        .id("tests-heading")
+        .w_full()
+        .gap_1p5()
+        .items_center()
+        .text_xs()
+        .text_color(color)
+        .child(svg().path("side-icons/flask-conical.svg").size(px(12.)).flex_none().text_color(color))
+        .child(format!("Tests ({count})"))
+        .test_support()
+}
+
 /// A diff's files in the order their list has them: as a tree, a folder's
-/// folders before its files; as a list, by name, then by folder.
+/// folders before its files; as a list, by name, then by folder; with Tests
+/// apart, the tests' after all the rest.
 /// Read down, the diff then goes file by file as the list beside it does.
 pub fn in_shown_order(files: Vec<DiffFile>) -> Vec<DiffFile> {
-    let flat = crate::state::with_settings(|s| s.changes_flat);
-    let paths: Vec<String> = files.iter().map(|file| file.path().to_string()).collect();
-    let order = shown_order(&paths, flat);
+    let (flat, apart) = crate::state::with_settings(|s| (s.changes_flat, s.changes_tests_apart));
+    let paths: Vec<(&str, bool)> = files.iter().map(|file| (file.path().as_ref(), file.is_test())).collect();
+    let order = shown_order(&paths, flat, apart);
     let mut files: Vec<Option<DiffFile>> = files.into_iter().map(Some).collect();
     order.into_iter().filter_map(|ix| files.get_mut(ix)?.take()).collect()
 }
@@ -527,9 +570,14 @@ pub fn in_shown_order(files: Vec<DiffFile>) -> Vec<DiffFile> {
 /// lists are shown (a tab comparing with a branch, a commit in History):
 /// its files are put in the order shown now, when they are not.
 pub fn reorder_shown(diff: &Entity<DiffState>, cx: &mut App) {
-    let paths: Vec<String> = diff.read(cx).files().iter().map(|file| file.path().to_string()).collect();
-    let order = shown_order(&paths, crate::state::with_settings(|s| s.changes_flat));
-    if order.iter().copied().eq(0..paths.len()) {
+    let (flat, apart) = crate::state::with_settings(|s| (s.changes_flat, s.changes_tests_apart));
+    let order = {
+        let files = diff.read(cx).files();
+        let paths: Vec<(&str, bool)> = files.iter().map(|file| (file.path().as_ref(), file.is_test())).collect();
+        shown_order(&paths, flat, apart)
+    };
+    let count = diff.read(cx).files().len();
+    if order.iter().copied().eq(0..count) {
         return;
     }
     diff.update(cx, |state, cx| {
@@ -539,21 +587,16 @@ pub fn reorder_shown(diff: &Entity<DiffState>, cx: &mut App) {
     });
 }
 
-/// Where each of `paths` goes: the indices in the order shown.
-pub(super) fn shown_order(paths: &[String], flat: bool) -> Vec<usize> {
-    let mut sorted: Vec<(usize, &str)> = paths.iter().enumerate().map(|(ix, path)| (ix, path.as_str())).collect();
-    sorted.sort_by(|a, b| a.1.cmp(b.1));
-    if flat {
-        // A list has the name first and its folder after it: by the name, as it is read, then by the folder.
-        let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_lowercase();
-        sorted.sort_by_cached_key(|(_, path)| (name(path), path.to_string()));
-        return sorted.into_iter().map(|(ix, _)| ix).collect();
-    }
-    change_tree(&sorted).into_iter().filter_map(|node| match node {
-        ChangeNode::File { ix, .. } => Some(ix),
-        ChangeNode::Dir { .. } => None,
-    })
-    .collect()
+/// Where each of `paths` (each with whether it is a test's) goes: the indices in the order shown.
+pub(super) fn shown_order(paths: &[(&str, bool)], flat: bool, apart: bool) -> Vec<usize> {
+    let files: Vec<Shown> = paths.iter().enumerate().map(|(ix, &(path, test))| (ix, path, test)).collect();
+    shown_nodes(&files, flat, apart)
+        .into_iter()
+        .filter_map(|node| match node {
+            ChangeNode::File { ix, .. } => Some(ix),
+            _ => None,
+        })
+        .collect()
 }
 
 pub(crate) fn human_size(bytes: u64) -> String {
@@ -773,8 +816,8 @@ mod markdown_link_tests {
 mod places_tests {
     use super::{Position, find_places, is_at, search_places, PlacesQuery};
 
-    fn project(files: &[(&str, &str)]) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("ideae-places-{}-{}", std::process::id(), files.len()));
+    fn project(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("ideae-places-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for (path, text) in files {
             let path = root.join(path);
@@ -786,7 +829,7 @@ mod places_tests {
 
     #[test]
     fn search_finds_implementations_and_usages_without_declarations() {
-        let root = project(&[
+        let root = project("search", &[
             ("Shape.kt", "interface Shape {\n    fun area(): Double\n}\n"),
             ("Circle.kt", "class Circle(val r: Double) : Shape {\n    override fun area() = 3.14 * r * r\n}\n"),
             ("Square.java", "class Square implements Shape {}\n"),
@@ -805,6 +848,39 @@ mod places_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The lit name is the server's range of each reference, in any language: a PHP variable
+    /// with its `$`, a constant beside a variable of its name.
+    #[test]
+    fn a_place_is_lit_by_its_server_range() {
+        let root = project("server-lit", &[("src/Cart.php", "<?php\nclass Cart\n{\n    const ID = 1;\n    function f($total)\n    {\n        return $total + self::ID + $ID;\n    }\n}\n")]);
+        let file = root.join("src/Cart.php");
+        let mut texts = super::TextCache { texts: Default::default() };
+        let at = |line: u32, from: u32, to: u32| lsp_types::Location {
+            uri: crate::lsp::path_to_uri(&file).parse().unwrap(),
+            range: lsp_types::Range { start: Position::new(line, from), end: Position::new(line, to) },
+        };
+        let lit = |hit: crate::finder::Hit| hit.ranges.iter().map(|r| hit.text.get(r.clone()).unwrap_or_default().to_string()).collect::<Vec<_>>();
+        // `        return $total + self::ID + $ID;`: $total at 15, ID at 30.
+        assert_eq!(lit(texts.hit(&root, &at(6, 15, 21)).unwrap()), ["$total"]);
+        let constant = texts.hit(&root, &at(6, 30, 32)).unwrap();
+        assert_eq!((constant.path.replace('\\', "/"), constant.text.as_str()), ("src/Cart.php".to_string(), "return $total + self::ID + $ID;"));
+        assert_eq!(lit(constant), ["ID"], "not $ID");
+        // A place that goes on to the next line is lit to its line's end.
+        assert_eq!(lit(texts.hit(&root, &lsp_types::Location { range: lsp_types::Range { start: Position::new(4, 13), end: Position::new(5, 1) }, ..at(0, 0, 0) }).unwrap()), ["f($total)"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Found by search, a usage is lit where it matched: `$total` for `total` too.
+    #[test]
+    fn a_place_found_by_search_is_lit_where_it_matched() {
+        let root = project("search-lit", &[("a.php", "<?php\n    $total = total($total);\n")]);
+        let (_, usages) = search_places(&root, &[], "total", false);
+        let lit: Vec<&str> = usages.iter().flat_map(|h| h.ranges.iter().map(|r| h.text.get(r.clone()).unwrap())).collect();
+        assert_eq!(lit, ["total", "total", "total"]);
+        assert_eq!(usages[0].ranges[0], 1..6, "in the trimmed line");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_search_result_is_here_on_its_line() {
         let range = |a: (u32, u32), b: (u32, u32)| lsp_types::Range { start: Position::new(a.0, a.1), end: Position::new(b.0, b.1) };
@@ -818,7 +894,7 @@ mod places_tests {
     #[test]
     #[ignore]
     fn gopls_implementations_and_usages() {
-        let root = project(&[
+        let root = project("gopls", &[
             ("go.mod", "module example.com/m\n\ngo 1.21\n"),
             ("shape.go", "package main\n\ntype Shape interface{ Area() float64 }\n\ntype Sq struct{}\n\nfunc (Sq) Area() float64 { return 1 }\n\nfunc main() { var s Shape = Sq{}; _ = s.Area() }\n"),
         ]);
@@ -977,6 +1053,19 @@ pub(super) struct Places {
     pub(super) usages: Vec<crate::finder::Hit>,
     pub(super) implementations_by_search: bool,
     pub(super) usages_by_search: bool,
+    /// Those of each list in tests, taken out of it ([`Places::split_tests`]).
+    pub(super) implementations_in_tests: Vec<crate::finder::Hit>,
+    pub(super) usages_in_tests: Vec<crate::finder::Hit>,
+}
+
+impl Places {
+    /// The places in tests out of each list, into a list of their own.
+    pub(super) fn split_tests(&mut self, tests: &crate::test_files::TestFiles) {
+        for (list, in_tests) in [(&mut self.implementations, &mut self.implementations_in_tests), (&mut self.usages, &mut self.usages_in_tests)] {
+            let (test, code) = std::mem::take(list).into_iter().partition(|h| tests.is_test(&h.path));
+            (*list, *in_tests) = (code, test);
+        }
+    }
 }
 
 /// Off the UI thread: the language server where it answers, text search
@@ -1054,18 +1143,37 @@ impl TextCache {
     /// inside it, its line's code.
     pub(super) fn hit(&mut self, root: &std::path::Path, location: &lsp_types::Location) -> Option<crate::finder::Hit> {
         let path = lsp::uri_to_path(location.uri.as_str())?;
-        let start = location.range.start;
-        let text = self
-            .texts
-            .entry(path.clone())
-            .or_insert_with(|| std::fs::read_to_string(&path).ok())
-            .as_deref()
-            .and_then(|t| t.lines().nth(start.line as usize))
-            .map(|l| l.trim().chars().take(300).collect())
-            .unwrap_or_default();
+        let (start, end) = (location.range.start, location.range.end);
+        let line = self.texts.entry(path.clone()).or_insert_with(|| std::fs::read_to_string(&path).ok()).as_deref().and_then(|t| t.lines().nth(start.line as usize));
+        let (text, ranges) = match line {
+            Some(line) => {
+                // To the line's end when the place goes on past it.
+                let end = if end.line == start.line { end.character } else { u32::MAX };
+                place_in_line(line, start.character..end)
+            }
+            None => (String::new(), Vec::new()),
+        };
         let shown = path.strip_prefix(root).unwrap_or(&path).display().to_string();
-        Some(crate::finder::Hit { path: shown, line: start.line + 1, col: start.character, text, ranges: Vec::new() })
+        Some(crate::finder::Hit { path: shown, line: start.line + 1, col: start.character, text, ranges })
     }
+}
+
+/// How much of a place's line the list keeps, in characters.
+const PLACE_CHARS: usize = 300;
+
+/// A place's line as the list keeps it (trimmed, cut at [`PLACE_CHARS`]) and
+/// where in that text the place is, in bytes: `columns` count characters of
+/// the whole line (the client has the server's UTF-16 units counted so).
+pub(super) fn place_in_line(line: &str, columns: std::ops::Range<u32>) -> (String, Vec<std::ops::Range<usize>>) {
+    let trimmed = line.trim_start();
+    let lead = line.strip_suffix(trimmed).unwrap_or_default().chars().count();
+    let text: String = trimmed.trim_end().chars().take(PLACE_CHARS).collect();
+    let byte_at = |column: usize| text.char_indices().nth(column).map_or(text.len(), |(at, _)| at);
+    let from = (columns.start as usize).saturating_sub(lead);
+    let to = (columns.end as usize).saturating_sub(lead);
+    let range = byte_at(from)..byte_at(to);
+    let ranges = if range.is_empty() { Vec::new() } else { vec![range] };
+    (text, ranges)
 }
 
 /// Without a language server: implementations by the declarations that name
@@ -1078,16 +1186,22 @@ pub(super) fn search_places(
 ) -> (Vec<crate::finder::Hit>, Vec<crate::finder::Hit>) {
     let rg = |patterns: &[String], per_file: u64, limit: usize| -> Vec<crate::finder::Hit> {
         let Some(matcher) = crate::search::regexes(patterns) else { return Vec::new() };
-        crate::search::search(root, &matcher, per_file, 300, limit)
+        crate::search::search(root, &matcher, per_file, PLACE_CHARS, limit)
             .into_iter()
             .map(|m| {
                 let col = m.text.find(word).map_or(0, |b| m.text[..b].chars().count() as u32);
-                crate::finder::Hit { path: m.path.display().to_string(), line: m.line as u32, col, text: m.text.trim().to_string(), ranges: Vec::new() }
+                // The match's own place in the trimmed line.
+                let lead = m.text.len() - m.text.trim_start().len();
+                let text = m.text.trim().to_string();
+                let ranges = m.matches.iter().filter(|r| r.start >= lead && r.end - lead <= text.len()).map(|r| r.start - lead..r.end - lead).collect();
+                crate::finder::Hit { path: m.path.display().to_string(), line: m.line as u32, col, text, ranges }
             })
             .collect()
     };
     let is_type = word.chars().next().is_some_and(|c| c.is_uppercase());
-    let found_implementations = if implementations && is_type { rg(&implementing_declarations(word), 20, 200) } else { Vec::new() };
+    let mut found_implementations = if implementations && is_type { rg(&implementing_declarations(word), 20, 200) } else { Vec::new() };
+    // A declaration's pattern matches more than the name: it is lit in it.
+    crate::finder::light_word(&mut found_implementations, word);
     let mut declarations: Vec<String> = function_declarations(word);
     declarations.extend(type_declarations(word));
     let declared: HashSet<(String, u32)> = rg(&declarations, 20, 200)
@@ -1453,6 +1567,126 @@ mod file_list_window_tests {
         frames(cx);
         let (top, at_hand) = diff.read_with(cx, |d, _| (d.top_file(), d.file_at_hand()));
         assert!(top.as_deref() != Some("f21.txt") && at_hand == top, "{top:?} lit, not f21");
+
+        task.update(cx, |t, cx| t.shut_down(cx));
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Tests in Changes and in lists of places, drawn in Classic and in Air: a test file (by the built-in rules and
+    /// the team's `[project] tests`) has its mark in the list beside the diff, in the Git panel and in its header;
+    /// with Tests apart its files come last under their heading, the diff in that order; places in tests are a
+    /// section of their own, Find in files' under a title.
+    #[gpui_kit::test]
+    fn tests_are_marked_and_apart(cx: &mut TestAppContext) {
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("ideae-tests-apart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+        sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t
+            mkdir -p src tests qa; printf '[project]\\ntests = [\"qa/**\"]\\n' > .ideae.toml
+            echo 'one Cart' > README.md; echo 'Cart' > src/Cart.php; echo 'Cart' > tests/CartTest.php; echo 'Cart' > qa/smoke.sh
+            git add .; git commit -qm base
+            for f in README.md src/Cart.php tests/CartTest.php qa/smoke.sh; do echo 'two Cart' >> $f; done");
+        let repo = dir.join("repo").canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        let settings = |style: &str, apart: bool| crate::state::Settings { notifications: false, pr_status: false, diff_files: true, changes_flat: false, changes_tests_apart: apart, style: style.into(), ..Default::default() };
+        crate::state::set_settings(settings("classic", false));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+        cx.run_until_parked();
+        let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+        cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.show_tab(|k| matches!(k, TabKind::Changes), window, cx))).unwrap();
+        task.update(cx, |t, cx| t.open_panel(super::super::RightPane::Changes, cx));
+        let diff = task.read_with(cx, |t, cx| t.changes.read(cx).diff.clone());
+        let shown = |cx: &mut TestAppContext| diff.read_with(cx, |d, _| d.files().iter().map(|f| (f.path().to_string(), f.is_test())).collect::<Vec<_>>());
+        let named = |files: &[(&str, bool)]| files.iter().map(|&(p, t)| (p.to_string(), t)).collect::<Vec<_>>();
+        let tree = named(&[("qa/smoke.sh", true), ("src/Cart.php", false), ("tests/CartTest.php", true), ("README.md", false)]);
+        for _ in 0..1000 {
+            cx.run_until_parked();
+            if shown(cx) == tree {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.executor().advance_clock(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(shown(cx), tree, "the usual order, qa/ a test's by the team's file");
+        let frames = |cx: &mut TestAppContext| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+            })
+            .unwrap()
+        };
+        let ys = |cx: &mut TestAppContext, scope: &'static str, id: &'static str| {
+            cx.update_window(handle.into(), |_, window, _| window.within(scope).find_all(id).iter().map(|e| f32::from(e.bounds().origin.y)).collect::<Vec<_>>()).unwrap()
+        };
+        for style in ["classic", "air"] {
+            crate::state::set_settings(settings(style, false));
+            task.update(cx, |t, cx| t.reorder_diffs(cx));
+            cx.run_until_parked();
+            frames(cx);
+            assert_eq!(shown(cx), tree, "{style}: Tests apart off");
+            assert_eq!(ys(cx, "changes-file-list", "test-mark").len(), 2, "{style}: the two tests marked beside the diff");
+            assert_eq!(ys(cx, "changed-files-list", "test-mark").len(), 2, "{style}: and in the Git panel");
+            assert!(ys(cx, "changes-file-list", "tests-heading").is_empty(), "{style}: no heading while off");
+            assert!(cx.update_window(handle.into(), |_, window, _| window.try_find("changes-view").is_some()).unwrap(), "{style}: Tests apart in the list's ⋯");
+            let all = cx.update_window(handle.into(), |_, window, _| window.find_all("test-mark").len()).unwrap();
+            assert_eq!(all, 6, "{style}: and in the diff's headers");
+
+            crate::state::set_settings(settings(style, true));
+            task.update(cx, |t, cx| t.reorder_diffs(cx));
+            cx.run_until_parked();
+            frames(cx);
+            assert_eq!(shown(cx), named(&[("src/Cart.php", false), ("README.md", false), ("qa/smoke.sh", true), ("tests/CartTest.php", true)]), "{style}: the diff in the list's order");
+            for scope in ["changes-file-list", "changed-files-list"] {
+                let heading = ys(cx, scope, "tests-heading");
+                let marks = ys(cx, scope, "test-mark");
+                assert_eq!(heading.len(), 1, "{style}: {scope} has the heading");
+                assert!(marks.len() == 2 && marks.iter().all(|&y| y > heading[0]), "{style}: {scope}'s tests under it: {marks:?} {heading:?}");
+            }
+        }
+
+        // Places: the tests' a section of their own, with its button; Find in files' under a title.
+        let hit = |path: &str| crate::finder::Hit { path: path.into(), line: 1, col: 0, text: "Cart".into(), ranges: vec![0..4] };
+        let sections = vec![crate::finder::Section::code("Usages".into(), vec![hit("src/Cart.php")]), crate::finder::Section::tests("Usages in tests".into(), vec![hit("tests/CartTest.php")])];
+        let weak = task.downgrade();
+        cx.update_window(handle.into(), |_, window, cx| crate::finder::Finder::open_places(repo.clone(), "Usages of Cart…".into(), sections, weak.clone(), window, cx)).unwrap();
+        cx.run_until_parked();
+        frames(cx);
+        assert!(cx.update_window(handle.into(), |_, window, _| window.try_find("places-tests").is_some()).unwrap(), "Tests under the list");
+        cx.update_window(handle.into(), |_, window, cx| gpui_kit::component::WindowExt::close_all_dialogs(window, cx)).unwrap();
+        let files = std::sync::Arc::new(vec!["README.md".to_string(), "src/Cart.php".into(), "tests/CartTest.php".into(), "qa/smoke.sh".into()]);
+        cx.update_window(handle.into(), |_, window, cx| crate::finder::Finder::open_grep(repo.clone(), files, "Cart".into(), weak, window, cx)).unwrap();
+        let mut titled = 0;
+        for _ in 0..500 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(50));
+            cx.run_until_parked();
+            frames(cx);
+            titled = cx.update_window(handle.into(), |_, window, _| window.find_all(("command-title", 0usize)).len() + (1..12usize).map(|r| window.find_all(("command-title", r)).len()).sum::<usize>()).unwrap();
+            if titled > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(titled, 1, "Matches in tests under a title");
 
         task.update(cx, |t, cx| t.shut_down(cx));
         cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();

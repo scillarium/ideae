@@ -52,7 +52,7 @@ impl AssetSource for Assets {
             "external-link", "rotate-ccw", "git-compare", "eye", "clock", "bot", "git-fork", "minus", "scissors", "clipboard-paste", "lightbulb", "send", "bookmark", "wand-sparkles", "database", "table", "layers", "notepad-text", "chevron-down", "chevron-right", "ellipsis", "search", "server", "check", "loader-circle", "file-x", "activity",
             "git-pull-request", "git-pull-request-draft", "git-pull-request-closed", "git-merge", "message-square", "git-branch",
             "maximize-2", "minimize-2", "panel-right-close", "panel-bottom-close", "panel-right", "chevrons-up-down", "check-check",
-            "sliders-horizontal", "list-checks",
+            "sliders-horizontal", "list-checks", "flask-conical",
         );
         Ok(Some(ours.into()))
     }
@@ -425,7 +425,7 @@ impl TaskView {
                 }))
                 .into_any_element()
         };
-        let settings = crate::state::with_settings(|s| (s.changes_flat, s.tree_follows, s.structure_public, s.structure_no_fields, s.structure_sorted));
+        let settings = crate::state::with_settings(|s| (s.changes_flat, s.tree_follows, s.structure_public, s.structure_no_fields, s.structure_sorted, s.changes_tests_apart));
         match pane {
             // With files in one state only, the one button for all of them is here, not on a line of its own.
             RightPane::Changes => {
@@ -440,11 +440,30 @@ impl TaskView {
                         .into_any_element()
                 };
                 let tree = kept("changes-tree", "side-icons/folder-tree.svg", "As a tree of folders, here and beside a diff", !settings.0, |s, on| s.changes_flat = !on, cx);
+                // The ⋯ of the list, as the sidebar has: how it is ordered beyond tree or list.
+                let apart = settings.5;
+                let task = cx.weak_entity();
+                let tests = Button::new("changes-view")
+                    .xsmall()
+                    .ghost()
+                    .child(svg().path("side-icons/ellipsis.svg").size(px(14.)).text_color(muted))
+                    .tooltip("How the changed files are listed")
+                    .dropdown_menu(move |menu, _, _| {
+                        let task = task.clone();
+                        menu.item(gpui_kit::component::menu::PopupMenuItem::new("Tests apart, at the end").checked(apart).on_click(move |_, _, cx| {
+                            let mut settings = crate::state::settings();
+                            settings.changes_tests_apart = !apart;
+                            crate::state::set_settings(settings);
+                            let _ = task.update(cx, |this, cx| this.reorder_diffs(cx));
+                            cx.refresh_windows();
+                        }))
+                    })
+                    .into_any_element();
                 match (staged, unstaged) {
-                    (0, 1..) => vec![tree, all(true, cx)],
-                    (1.., 0) => vec![tree, all(false, cx)],
+                    (0, 1..) => vec![tree, tests, all(true, cx)],
+                    (1.., 0) => vec![tree, tests, all(false, cx)],
                     (0, 0) => Vec::new(),
-                    _ => vec![tree],
+                    _ => vec![tree, tests],
                 }
             }
             RightPane::Files => vec![

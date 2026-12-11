@@ -151,6 +151,10 @@ pub struct Settings {
     /// for ideae's.
     #[serde(default)]
     pub review_method: String,
+    /// Globs of files that are tests' besides those told by themselves:
+    /// Global's layer of `tests`.
+    #[serde(default)]
+    pub test_files: Vec<String>,
     /// Sites a task's links always open in the system's browser, whatever
     /// `links_open_in` says: ones the user's own browser cannot sign in to.
     #[serde(default)]
@@ -240,6 +244,8 @@ pub struct Settings {
     /// Milliseconds the pointer rests on the sidebar's rail before the
     /// whole sidebar opens; 0 for never.
     pub rail_open_ms: u32,
+    /// Usages and implementations in tests listed too (their window's Tests).
+    pub places_tests: bool,
     /// The theme drawn while light, by the name of its family: "Ayu", "Gruvbox"…
     pub theme: String,
     /// The one drawn while dark; empty for the same family as [`Self::theme`].
@@ -352,6 +358,10 @@ pub struct Settings {
     /// Changed files as a list of paths, not a tree of folders: in the
     /// Changes panel and beside a diff.
     pub changes_flat: bool,
+    /// Tests apart: in the changed files' list (and so in a diff) the tests'
+    /// after all the rest, under a heading of their own.
+    #[serde(default)]
+    pub changes_tests_apart: bool,
     /// A page of the task's own site is loaded again when its agent's turn ends.
     pub web_reload_after_turn: bool,
     /// An agent on another machine drives the task's Chrome here: its
@@ -452,6 +462,7 @@ impl Default for Settings {
             stand_hosts: String::new(),
             links_open_in: String::new(),
             review_method: String::new(),
+            test_files: Vec::new(),
             system_hosts: Vec::new(),
             agents: vec![crate::agents::Profile::claude_code()],
             default_agent: crate::agents::DEFAULT_ID.into(),
@@ -509,6 +520,7 @@ impl Default for Settings {
             show_load: false,
             show_tokens: false,
             context_dial: true,
+            places_tests: true,
             complete_as_typed: true,
             semantic_colors: true,
             inlay_hints: true,
@@ -532,6 +544,7 @@ impl Default for Settings {
             diff_expand_lines: DIFF_EXPAND.1,
             diff_files: false,
             changes_flat: false,
+            changes_tests_apart: false,
             web_reload_after_turn: true,
             remote_browser: false,
             web_motion: "reduce".into(),
