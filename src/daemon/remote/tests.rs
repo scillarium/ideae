@@ -64,9 +64,7 @@ fn until(events: &async_channel::Receiver<PipeEvent>, want: &str, reattached: &m
 #[ignore]
 fn a_remote_daemon_outlives_a_dropped_link() {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("ideae-remote-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("remote-test");
     // SAFETY: set before anything of the daemon reads it.
     unsafe { std::env::set_var("IDEAE_STATE", dir.join("state.json")) };
     let _daemon = crate::daemon::tests::start();

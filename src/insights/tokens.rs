@@ -294,9 +294,7 @@ mod tests {
 
     #[test]
     fn tokens_are_counted_by_day_and_model_each_answer_once() {
-        let dir = std::env::temp_dir().join(format!("ideae-tokens-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::fresh("tokens");
         let (index_file, file) = (dir.join("i.json"), dir.join("s.jsonl"));
         let lines = [
             answer("m1", "claude-sonnet-4-6", "2026-12-08T10:00:00.000Z", 100, 10),

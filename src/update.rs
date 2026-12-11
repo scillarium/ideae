@@ -315,9 +315,7 @@ mod tests {
 
     #[test]
     fn a_checkout_off_its_main_branch_or_changed_is_not_pulled() {
-        let dir = std::env::temp_dir().join(format!("ideae-update-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::fresh("update");
         let d = dir.as_path();
         let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(d).args(args).output().unwrap().status.success(), "{args:?}");
         git(&["init", "-q", "-b", "main"]);

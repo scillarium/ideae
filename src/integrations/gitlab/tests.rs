@@ -160,9 +160,7 @@ esac
 #[test]
 fn a_review_is_posted_on_a_merge_request() {
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = std::env::temp_dir().join(format!("ideae-glab-review-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("glab-review");
     let script = dir.join("glab");
     let log = dir.join("calls");
     std::fs::write(
@@ -227,9 +225,7 @@ esac
 #[test]
 fn a_review_failed_part_way_tells_what_was_posted() {
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = std::env::temp_dir().join(format!("ideae-glab-part-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("glab-part");
     let (script, log) = (dir.join("glab"), dir.join("calls"));
     std::fs::write(
         &script,

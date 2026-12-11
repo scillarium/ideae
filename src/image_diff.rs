@@ -441,9 +441,7 @@ mod tests {
 
     #[test]
     fn a_side_is_read_from_its_blob_or_else_the_worktree() {
-        let dir = std::env::temp_dir().join(format!("ideae-image-diff-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::fresh("image-diff");
         let root = dir.as_path();
         let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap().status.success(), "{args:?}");
         git(&["init", "-q"]);

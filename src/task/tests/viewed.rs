@@ -14,10 +14,8 @@ use gpui_kit::test::TestWindowExt as _;
 fn a_branch_is_read_by_commit(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-by-commit-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+    let dir = crate::testing::fresh("by-commit");
+    let sh = |script: &str| crate::testing::sh(&dir, script);
     sh("git init -q --bare -b main remote.git
             git clone -q remote.git repo 2>/dev/null; cd repo; git config user.email t@t; git config user.name t
             echo one > f.txt; git add f.txt; git commit -qm base; git push -q origin main 2>/dev/null
@@ -132,10 +130,8 @@ fn a_branch_s_files_are_marked_viewed_in_its_diff(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     // The task watches its files on threads of their own.
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-branch-viewed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+    let dir = crate::testing::fresh("branch-viewed");
+    let sh = |script: &str| crate::testing::sh(&dir, script);
     sh("git init -q --bare -b main remote.git
             git clone -q remote.git repo 2>/dev/null; cd repo; git config user.email t@t; git config user.name t
             echo one > f.txt; git add f.txt; git commit -qm base; git push -q origin main 2>/dev/null
@@ -206,10 +202,8 @@ fn a_branch_s_files_are_marked_viewed_in_its_diff(cx: &mut TestAppContext) {
 fn a_base_is_found_by_typing_and_kept(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-pick-base-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+    let dir = crate::testing::fresh("pick-base");
+    let sh = |script: &str| crate::testing::sh(&dir, script);
     sh("git init -q --bare -b main remote.git
             git clone -q remote.git repo 2>/dev/null; cd repo; git config user.email t@t; git config user.name t
             echo one > f.txt; git add f.txt; git commit -qm base; git push -q origin main 2>/dev/null

@@ -312,9 +312,7 @@ mod tests {
         if std::process::Command::new("node").arg("--version").output().is_err() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("ideae-oc-plugin-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::fresh("oc-plugin");
         let told = dir.join("told");
         let hook = dir.join("hook");
         // One write a line: each event is a process of its own, at once.

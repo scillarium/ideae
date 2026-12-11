@@ -772,9 +772,7 @@ mod tests {
             panic!("the store not opened");
         };
         let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("ideae-machine-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::fresh("machine");
         // SAFETY: under the lock the tests that set it share.
         unsafe { std::env::set_var("IDEAE_STATE", dir.join("state.json")) };
         let json = serde_json::json!({

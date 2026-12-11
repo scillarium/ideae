@@ -10,10 +10,8 @@ fn a_branch_chosen_is_reviewed_in_a_task_of_its_own(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     // The main thread's terminal runs on a thread of its own.
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-review-dialog-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+    let dir = crate::testing::fresh("review-dialog");
+    let sh = |script: &str| crate::testing::sh(&dir, script);
     sh("git init -q --bare -b main remote.git
             git clone -q remote.git theirs 2>/dev/null; cd theirs; git config user.email someone@else; git config user.name Someone
             echo one > f.txt; git add f.txt; git commit -qm base; git push -q origin main 2>/dev/null
@@ -102,10 +100,8 @@ fn a_branch_chosen_is_reviewed_in_a_task_of_its_own(cx: &mut TestAppContext) {
 fn a_review_skill_the_agent_has_is_how(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-review-skill-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+    let dir = crate::testing::fresh("review-skill");
+    let sh = |script: &str| crate::testing::sh(&dir, script);
     sh("git init -q --bare -b main remote.git
             git clone -q remote.git theirs 2>/dev/null; cd theirs; git config user.email someone@else; git config user.name Someone
             echo one > f.txt; git add f.txt; git commit -qm base; git push -q origin main 2>/dev/null

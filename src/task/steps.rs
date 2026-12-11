@@ -918,9 +918,7 @@ mod tests {
     /// what came after left uncommitted; a branch moved meanwhile is refused.
     #[test]
     fn steps_become_commits_of_their_own() {
-        let dir = std::env::temp_dir().join(format!("ideae-steps-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::fresh("steps");
         let git = |args: &[&str]| crate::git::git_ok(&dir, args).unwrap().trim().to_string();
         git(&["init", "-q", "-b", "main"]);
         git(&["config", "user.name", "t"]);

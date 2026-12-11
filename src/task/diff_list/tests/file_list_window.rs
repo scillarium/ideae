@@ -14,12 +14,8 @@ use gpui_kit::{AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBou
 fn the_file_list_follows_the_file_read(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-file-list-follows-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
-    sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t
-            for i in $(seq -w 0 59); do echo one > f$i.txt; done; git add .; git commit -qm base
+    let dir = crate::testing::fresh("file-list-follows");
+    crate::testing::new_repo(&dir, "for i in $(seq -w 0 59); do echo one > f$i.txt; done; git add .; git commit -qm base
             for i in $(seq -w 0 59); do echo two >> f$i.txt; done");
     let repo = dir.join("repo").canonicalize().unwrap();
     // SAFETY: set before anything of the app reads them, one window at a time.
@@ -133,12 +129,8 @@ fn the_file_list_follows_the_file_read(cx: &mut TestAppContext) {
 fn tests_are_marked_and_apart(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-tests-apart-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
-    sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t
-            mkdir -p src tests qa; printf '[project]\\ntests = [\"qa/**\"]\\n' > .ideae.toml
+    let dir = crate::testing::fresh("tests-apart");
+    crate::testing::new_repo(&dir, "mkdir -p src tests qa; printf '[project]\\ntests = [\"qa/**\"]\\n' > .ideae.toml
             echo 'one Cart' > README.md; echo 'Cart' > src/Cart.php; echo 'Cart' > tests/CartTest.php; echo 'Cart' > qa/smoke.sh
             git add .; git commit -qm base
             for f in README.md src/Cart.php tests/CartTest.php qa/smoke.sh; do echo 'two Cart' >> $f; done");

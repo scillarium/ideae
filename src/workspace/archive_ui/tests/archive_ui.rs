@@ -41,9 +41,7 @@ fn an_archived_task_comes_back_with_its_conversation(cx: &mut TestAppContext) {
     for sub in ["bin", "out", "claude"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
-    let sh = |at: &Path, script: &str| {
-        assert!(std::process::Command::new("sh").arg("-ec").arg(script).current_dir(at).status().unwrap().success(), "{script}");
-    };
+    let sh = crate::testing::sh;
     sh(&dir, "git init -q --bare -b main remote.git; git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t
             echo one > f.txt; git add f.txt; git commit -qm base; git remote add origin ../remote.git; git push -q origin main; git fetch -q origin");
     let repo = dir.join("repo").canonicalize().unwrap();

@@ -17,9 +17,7 @@ fn the_editor_text_is_compared_in_place() {
 
 #[test]
 fn writes_keep_their_order_and_changes_on_disk_are_read() {
-    let dir = std::env::temp_dir().join(format!("ideae-disk-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("disk-test");
     let file = dir.join("a.txt");
     let gate = super::file::WriteGate::default();
     let written = write_in_order(&gate, 2, &file, None, b"later").unwrap().unwrap();

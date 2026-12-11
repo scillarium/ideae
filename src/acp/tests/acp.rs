@@ -53,9 +53,7 @@ impl Window {
 #[test]
 #[ignore]
 fn an_acp_agent_through_its_host() {
-    let dir = std::env::temp_dir().join(format!("ideae-acp-host-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("acp-host");
     std::fs::write(dir.join("f.txt"), "one\n").unwrap();
     // A repository: prompts leave checkpoints in it.
     let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&dir).args(args).stdout(std::process::Stdio::null()).status().unwrap().success());
@@ -179,9 +177,7 @@ fn an_acp_agent_through_a_daemon_upgrade() {
     use std::os::unix::net::UnixStream;
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     let app = app_binary();
-    let dir = std::env::temp_dir().join(format!("ideae-acp-upgrade-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("acp-upgrade");
     let state = dir.join("state.json");
     // SAFETY: set before anything of the daemon reads it.
     unsafe { std::env::set_var("IDEAE_STATE", &state) };
@@ -298,9 +294,7 @@ fn an_acp_agent_through_a_daemon_upgrade() {
 #[test]
 #[ignore]
 fn an_acp_agent_answered_by_the_rules() {
-    let dir = std::env::temp_dir().join(format!("ideae-acp-rules-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("acp-rules");
     std::fs::write(dir.join("f.txt"), "one\n").unwrap();
     let spec = HostSpec { command: super::fake::command(), cwd: dir.clone(), env: vec![(super::fake::ENV.into(), "1".into())], policy: "rules".into(), ..Default::default() };
     let mut w = Window::open(spec.clone());
@@ -343,9 +337,7 @@ fn an_acp_agent_answered_by_the_rules() {
 #[test]
 #[ignore]
 fn an_acp_agent_streams_a_long_answer() {
-    let dir = std::env::temp_dir().join(format!("ideae-acp-long-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("acp-long");
     let spec = HostSpec { command: super::fake::command(), cwd: dir.clone(), env: vec![(super::fake::ENV.into(), "1".into())], journal: Some(dir.join("j.jsonl")), ..Default::default() };
     let mut w = Window::open(spec);
     w.until("a session", |t, _| t.status == Status::Idle);
@@ -365,9 +357,7 @@ fn an_acp_agent_streams_a_long_answer() {
 #[test]
 #[ignore]
 fn an_acp_agent_that_ends_mid_turn() {
-    let dir = std::env::temp_dir().join(format!("ideae-acp-crash-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("acp-crash");
     let spec = HostSpec { command: super::fake::command(), cwd: dir.clone(), env: vec![(super::fake::ENV.into(), "1".into())], journal: Some(dir.join("j.jsonl")), ..Default::default() };
     let mut w = Window::open(spec.clone());
     w.until("a session", |t, _| t.status == Status::Idle);
@@ -409,9 +399,7 @@ fn an_acp_agent_that_ends_mid_turn() {
 #[test]
 #[ignore]
 fn an_acp_agent_goes_on_with_another_session() {
-    let dir = std::env::temp_dir().join(format!("ideae-acp-carry-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("acp-carry");
     let spec = HostSpec { command: super::fake::command(), cwd: dir.clone(), env: vec![(super::fake::ENV.into(), "1".into())], journal: Some(dir.join("j.jsonl")), resume: Some("from-terminal".into()), ..Default::default() };
     let mut w = Window::open(spec.clone());
     w.send(ToHost::Otherwise { prompt: "You carry on a task".into() });
@@ -467,9 +455,7 @@ fn an_acp_agent_whose_npx_copy_was_cut_short() {
 #[test]
 #[ignore]
 fn an_acp_agent_that_ends_itself() {
-    let dir = std::env::temp_dir().join(format!("ideae-acp-self-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("acp-self");
     let spec = HostSpec { command: super::fake::command(), cwd: dir.clone(), env: vec![(super::fake::ENV.into(), "1".into())], journal: Some(dir.join("j.jsonl")), ..Default::default() };
     let mut w = Window::open(spec);
     w.until("a session", |t, _| t.status == Status::Idle);
@@ -490,9 +476,7 @@ fn an_acp_agent_that_ends_itself() {
 #[test]
 #[ignore]
 fn an_acp_agent_under_load() {
-    let dir = std::env::temp_dir().join(format!("ideae-acp-load-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("acp-load");
     let journal = dir.join("j.jsonl");
     let spec = HostSpec { command: super::fake::command(), cwd: dir.clone(), env: vec![(super::fake::ENV.into(), "1".into())], journal: Some(journal.clone()), ..Default::default() };
     let mut w = Window::open(spec);
@@ -538,9 +522,7 @@ fn an_acp_agent_in_the_daemon_outlives_its_window() {
     use crate::daemon::proto::{self, Frame, KIND_BYTES, Msg, Size, Spec};
     use std::os::unix::net::UnixStream;
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("ideae-acp-daemon-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("acp-daemon");
     std::fs::write(dir.join("f.txt"), "one\n").unwrap();
     // SAFETY: set before anything of the daemon reads it.
     unsafe { std::env::set_var("IDEAE_STATE", dir.join("state.json")) };

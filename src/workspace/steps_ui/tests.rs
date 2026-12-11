@@ -29,11 +29,8 @@ fn a_plan_comes_from_every_agent_and_its_steps_are_kept(cx: &mut gpui_kit::TestA
 
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-plan-from-agents-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
-    sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo 'fn main() {}' > main.rs; git add main.rs; git commit -qm base");
+    let dir = crate::testing::fresh("plan-from-agents");
+    crate::testing::new_repo(&dir, "echo 'fn main() {}' > main.rs; git add main.rs; git commit -qm base");
     let repo = dir.join("repo").canonicalize().unwrap();
     // SAFETY: set before anything of the app reads them, one window at a time.
     unsafe {

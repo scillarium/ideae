@@ -9,9 +9,7 @@ use std::path::Path;
 fn a_start_that_finds_both_changed_opens_and_tells(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("ideae-both-changed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("both-changed");
     // SAFETY: set before anything of the app reads them, under the lock the tests that set them share.
     unsafe {
         std::env::set_var("IDEAE_STATE", dir.join("state.json"));
@@ -52,9 +50,7 @@ fn a_start_that_finds_both_changed_opens_and_tells(cx: &mut gpui_kit::TestAppCon
 fn what_another_window_changed_shows_here(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("ideae-elsewhere-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("elsewhere");
     // SAFETY: set before anything of the app reads them, under the lock the tests that set them share.
     unsafe {
         std::env::set_var("IDEAE_STATE", dir.join("state.json"));

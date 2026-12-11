@@ -9,9 +9,7 @@ use gpui_kit::{AppContext as _, Bounds, Point, TestAppContext, WindowBounds, Win
 #[gpui_kit::test]
 fn a_request_s_task_takes_the_row_git_found_meanwhile(cx: &mut TestAppContext) {
     let _one = super::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("ideae-found-meanwhile-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("found-meanwhile");
     let ok = std::process::Command::new("bash")
         .arg("-ec")
         .arg("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base")
@@ -72,9 +70,7 @@ fn a_request_s_task_takes_the_row_git_found_meanwhile(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_new_task_leaves_the_row_of_one_there(cx: &mut TestAppContext) {
     let _one = super::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("ideae-in-the-way-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("in-the-way");
     let ok = std::process::Command::new("bash")
         .arg("-ec")
         .arg("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base")

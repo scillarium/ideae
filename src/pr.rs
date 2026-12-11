@@ -469,9 +469,7 @@ mod review_tests {
     /// note still lands on its line.
     #[test]
     fn a_note_lands_on_its_line_whatever_git_is_set_to_show() {
-        let dir = std::env::temp_dir().join(format!("ideae-review-noprefix-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::fresh("review-noprefix");
         let git = |args: &[&str]| crate::git::git_said(&dir, args).unwrap();
         git(&["init", "-q"]);
         for (k, v) in [("user.name", "t"), ("user.email", "t@example.com"), ("diff.noprefix", "true"), ("diff.upper.textconv", "tr a-z A-Z")] {

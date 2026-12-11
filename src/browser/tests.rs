@@ -7,9 +7,7 @@ use super::*;
 #[cfg(unix)]
 #[std::prelude::v1::test]
 fn a_profile_is_held_by_the_chrome_of_its_lock() {
-    let dir = std::env::temp_dir().join(format!("ideae-holder-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("holder-test");
     let sleep = crate::procs::which("sleep").unwrap();
     // A copy, named so to ps on every system (a link is its target's name on macOS).
     let chrome = dir.join("chrome-stand-in");

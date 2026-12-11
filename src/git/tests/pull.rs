@@ -351,9 +351,7 @@ fn origin_asked_ahead_answers_create() {
 
 #[test]
 fn a_folder_without_git_lists_its_files() {
-    let dir = std::env::temp_dir().join(format!("ideae-plain-folder-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("plain-folder");
     sh(&dir, "mkdir -p sub/empty .svn node_modules/pkg; echo 0 > .svn/entries; echo 6 > node_modules/pkg/i.js; echo 1 > dump.sql; echo 2 > sub/b.sql; echo 3 > .env; echo 4 > .DS_Store; echo skipped.log > .gitignore; echo 5 > skipped.log");
     let mut known = Known::default();
     let read = refresh(&dir, None, false, &mut known);

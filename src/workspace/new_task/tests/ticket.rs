@@ -19,7 +19,7 @@ fn a_ticket_task_is_named_by_its_agent(cx: &mut gpui_kit::TestAppContext) {
     let dir = std::env::temp_dir().join(format!("ideae-ticket-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("bin")).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("sh").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+    let sh = |script: &str| crate::testing::sh(&dir, script);
     sh("git init -q --bare -b main remote.git; git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base; git remote add origin \"$(cd ../remote.git && pwd)\"; git push -q -u origin main; git remote set-head origin main");
     let repo = dir.join("repo").canonicalize().unwrap();
     // Claude Code's stand-in: asked once (-p), it names the task; else it waits.

@@ -10,10 +10,8 @@ use gpui_kit::{AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBou
 fn a_push_from_a_review_asks_first(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-review-push-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+    let dir = crate::testing::fresh("review-push");
+    let sh = |script: &str| crate::testing::sh(&dir, script);
     sh("git init -q --bare -b main remote.git
             git clone -q remote.git repo 2>/dev/null; cd repo; git config user.email t@t; git config user.name t
             echo one > f.txt; git add f.txt; git commit -qm base; git push -q origin main 2>/dev/null; echo two >> f.txt; git commit -qam mine");
@@ -65,12 +63,8 @@ fn a_push_from_a_review_asks_first(cx: &mut TestAppContext) {
 fn a_rebase_ends_a_discard_s_undo(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-discard-undo-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
-    sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t
-            echo one > f.txt; git add f.txt; git commit -qm base; echo two >> f.txt");
+    let dir = crate::testing::fresh("discard-undo");
+    crate::testing::new_repo(&dir, "echo one > f.txt; git add f.txt; git commit -qm base; echo two >> f.txt");
     let repo = dir.join("repo").canonicalize().unwrap();
     // SAFETY: set before anything of the app reads them, one window at a time.
     unsafe {
@@ -204,12 +198,8 @@ fn more_lines_above_a_change_are_shown_when_asked(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
     crate::grammars::register();
-    let dir = std::env::temp_dir().join(format!("ideae-more-context-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
-    sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t
-            for i in $(seq 1 100); do echo line $i; done > f.txt; cp f.txt g.txt; git add f.txt g.txt; git commit -qm base
+    let dir = crate::testing::fresh("more-context");
+    crate::testing::new_repo(&dir, "for i in $(seq 1 100); do echo line $i; done > f.txt; cp f.txt g.txt; git add f.txt g.txt; git commit -qm base
             sed -i.bak -e 's/^line 10$/line ten/' -e 's/^line 80$/line eighty/' f.txt; rm f.txt.bak
             sed -i.bak -e 's/^line 80$/line eighty/' g.txt; rm g.txt.bak
             printf '<?php\\nclass Shop\\n{\\n    public function one(): void\\n    {\\n        $a = 1;\\n    }\\n\\n    public function two(): void\\n    {\\n        $b = 1;\\n        $c = 1;\\n    }\\n}\\n' > a.php");
@@ -295,11 +285,8 @@ fn more_lines_above_a_change_are_shown_when_asked(cx: &mut TestAppContext) {
 fn show_in_files_brings_the_files_panel(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-show-in-files-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
-    sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; mkdir src; echo a > src/a.txt; git add .; git commit -qm base; echo aa >> src/a.txt");
+    let dir = crate::testing::fresh("show-in-files");
+    crate::testing::new_repo(&dir, "mkdir src; echo a > src/a.txt; git add .; git commit -qm base; echo aa >> src/a.txt");
     let repo = dir.join("repo").canonicalize().unwrap();
     // SAFETY: set before anything of the app reads them, one window at a time.
     unsafe {
@@ -349,11 +336,8 @@ fn show_in_files_brings_the_files_panel(cx: &mut TestAppContext) {
 fn a_viewed_file_s_mark_is_of_its_own_color(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-viewed-marks-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
-    sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo a > a.txt; echo b > b.txt; git add .; git commit -qm base; echo aa >> a.txt; echo bb >> b.txt");
+    let dir = crate::testing::fresh("viewed-marks");
+    crate::testing::new_repo(&dir, "echo a > a.txt; echo b > b.txt; git add .; git commit -qm base; echo aa >> a.txt; echo bb >> b.txt");
     let repo = dir.join("repo").canonicalize().unwrap();
     // SAFETY: set before anything of the app reads them, one window at a time.
     unsafe {
@@ -422,11 +406,8 @@ fn a_viewed_file_s_mark_is_of_its_own_color(cx: &mut TestAppContext) {
 fn a_file_link_opens_in_the_editor(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-file-link-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
-    sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; mkdir -p 'тесты'; printf 'a\nb\nc\nd\n' > 'тесты/My Test.php'; git add .; git commit -qm base");
+    let dir = crate::testing::fresh("file-link");
+    crate::testing::new_repo(&dir, "mkdir -p 'тесты'; printf 'a\nb\nc\nd\n' > 'тесты/My Test.php'; git add .; git commit -qm base");
     let repo = dir.join("repo").canonicalize().unwrap();
     // SAFETY: set before anything of the app reads them, one window at a time.
     unsafe {
@@ -481,11 +462,8 @@ fn a_file_link_opens_in_the_editor(cx: &mut TestAppContext) {
 fn a_review_s_language_servers_start_before_a_file(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-warm-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
-    sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; mkdir src
+    let dir = crate::testing::fresh("warm");
+    crate::testing::new_repo(&dir, "mkdir src
             printf '[package]\\nname = \"demo\"\\nversion = \"0.1.0\"\\nedition = \"2021\"\\n' > Cargo.toml
             printf 'pub fn answer() -> u32 {\\n    42\\n}\\n' > src/lib.rs; printf 'notes\\n' > README.md; git add .; git commit -qm base
             printf 'pub fn ask() -> u32 {\\n    answer()\\n}\\n' >> src/lib.rs; printf 'more\\n' >> README.md");
@@ -558,11 +536,8 @@ fn an_agent_s_change_is_shown_from_the_branch_s_diff(cx: &mut TestAppContext) {
     use super::DiffScope;
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-change-from-branch-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
-    sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base; echo two >> f.txt");
+    let dir = crate::testing::fresh("change-from-branch");
+    crate::testing::new_repo(&dir, "echo one > f.txt; git add f.txt; git commit -qm base; echo two >> f.txt");
     let repo = dir.join("repo").canonicalize().unwrap();
     // SAFETY: set before anything of the app reads them, one window at a time.
     unsafe {
@@ -618,12 +593,9 @@ fn an_agent_s_change_is_shown_from_the_branch_s_diff(cx: &mut TestAppContext) {
 fn what_came_since_a_review_is_shown_apart(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-since-review-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
-    sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t
-            echo one > f.txt; git add f.txt; git commit -qm base; echo two >> f.txt; git commit -qam theirs");
+    let dir = crate::testing::fresh("since-review");
+    let sh = |script: &str| crate::testing::sh(&dir, script);
+    crate::testing::new_repo(&dir, "echo one > f.txt; git add f.txt; git commit -qm base; echo two >> f.txt; git commit -qam theirs");
     let repo = dir.join("repo").canonicalize().unwrap();
     // SAFETY: set before anything of the app reads them, one window at a time.
     unsafe {
@@ -711,11 +683,8 @@ fn a_review_opens_with_its_changes(cx: &mut TestAppContext) {
     use gpui_kit::{Context, Window};
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-review-look-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
-    sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base");
+    let dir = crate::testing::fresh("review-look");
+    crate::testing::new_repo(&dir, "echo one > f.txt; git add f.txt; git commit -qm base");
     let repo = dir.join("repo").canonicalize().unwrap();
     // SAFETY: set before anything of the app reads them, one window at a time.
     unsafe {
@@ -767,9 +736,7 @@ fn a_review_opens_with_its_changes(cx: &mut TestAppContext) {
 fn air_draws_the_changes_tab_in_front(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-air-changes-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("air-changes");
     let made = std::process::Command::new("bash")
         .arg("-ec")
         .arg("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base; echo two >> f.txt")

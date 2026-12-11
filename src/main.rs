@@ -66,6 +66,8 @@ mod meter;
 mod naming;
 mod command_dialog;
 mod keyring;
+#[cfg(test)]
+mod testing;
 mod palette;
 mod picture;
 mod pr;

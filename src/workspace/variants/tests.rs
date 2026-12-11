@@ -204,13 +204,11 @@ fn two_variants_from_the_prompt_to_the_one_kept(cx: &mut TestAppContext) {
     let dir = std::env::temp_dir().join(format!("ideae-scenario-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("bin")).unwrap();
-    let sh = |at: &std::path::Path, script: &str| {
-        assert!(std::process::Command::new("sh").arg("-ec").arg(script).current_dir(at).status().unwrap().success(), "{script}");
-    };
+    let sh = crate::testing::sh;
     let git = |at: &std::path::Path, args: &[&str]| {
         String::from_utf8_lossy(&std::process::Command::new("git").args(args).current_dir(at).output().unwrap().stdout).trim().to_string()
     };
-    sh(&dir, "git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; \
+    crate::testing::new_repo(&dir, "echo one > f.txt; \
             printf '[[service]]\\nname = \"web\"\\ncommand = \"sleep 30\"\\nport = 43100\\nurl = \"http://localhost:{port}/\"\\n' > .ideae.toml; \
             git add f.txt .ideae.toml; git commit -qm base");
     let repo = dir.join("repo").canonicalize().unwrap();
@@ -571,9 +569,7 @@ fn two_variants_from_the_prompt_to_the_one_kept(cx: &mut TestAppContext) {
 fn the_tasks_of_the_last_run_come_back_after_the_one_in_view(cx: &mut TestAppContext) {
     let _one = ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-restore-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("restore");
     let script = "git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; \
             git commit -qm base; git worktree add -q ../repo.worktrees/other -b other";
     assert!(std::process::Command::new("sh").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success());
