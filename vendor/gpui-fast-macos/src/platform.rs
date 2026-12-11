@@ -443,14 +443,14 @@ impl MacPlatform {
                     // ideae patch: menus are set again whenever what they show changes; an action
                     // already listed keeps its tag, so the list stays as long as the distinct items
                     // instead of growing with every rebuild, and a menu still open keeps valid tags.
-                    let tag = match actions.iter().position(|a| a.partial_eq(&**action)) {
-                        Some(tag) => tag,
+                    let index = match actions.iter().position(|a| a.partial_eq(&**action)) {
+                        Some(index) => index,
                         None => {
                             actions.push(action.boxed_clone());
                             actions.len() - 1
                         }
-                    } as NSInteger;
-                    item.setTag(tag);
+                    };
+                    item.setTag(tag_of_action(index));
                     item
                 }
                 MenuItem::Submenu(Menu {
@@ -1523,39 +1523,64 @@ extern "C-unwind" fn open_urls(this: &AnyObject, _: Sel, _: *mut AnyObject, urls
     }
 }
 
+// ideae patch (backported from gpui-fast 0.1.22's fast/menu.rs, gpui-kit#3938): the
+// platform lock is held for one field access at a time. Before, an item whose tag was
+// not in the action table kept the lock and locked it again: the main thread hung.
 extern "C-unwind" fn handle_menu_item(this: &AnyObject, _: Sel, item: *mut AnyObject) {
     unsafe {
         let platform = get_mac_platform(this);
-        let mut lock = platform.0.lock();
-        if let Some(mut callback) = lock.menu_command.take() {
-            let tag: NSInteger = if item.is_null() {
-                0
-            } else {
-                msg_send![item, tag]
-            };
-            let index = tag as usize;
-            if let Some(action) = lock.menu_actions.get(index) {
-                let action = action.boxed_clone();
-                drop(lock);
-                callback(&*action);
-                // ideae patch: an item chosen, not reached by its keys, is told.
-                let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-                let event: *mut AnyObject = msg_send![app, currentEvent];
-                let by_keys = !event.is_null() && {
-                    let kind: usize = msg_send![event, type];
-                    kind == 10 // NSEventTypeKeyDown
-                };
-                if !by_keys {
-                    MENU_CHOSEN.with_borrow_mut(|chosen| {
-                        if let Some(chosen) = chosen {
-                            chosen(&*action);
-                        }
-                    });
+        let Some(action) = menu_action(&platform.0, item) else { return };
+        with_callback(&platform.0, |s| &mut s.menu_command, |callback| callback(&*action));
+        // ideae patch: an item chosen, not reached by its keys, is told.
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let event: *mut AnyObject = msg_send![app, currentEvent];
+        let by_keys = !event.is_null() && {
+            let kind: usize = msg_send![event, type];
+            kind == 10 // NSEventTypeKeyDown
+        };
+        if !by_keys {
+            MENU_CHOSEN.with_borrow_mut(|chosen| {
+                if let Some(chosen) = chosen {
+                    chosen(&*action);
                 }
-            }
-            platform.0.lock().menu_command.get_or_insert(callback);
+            });
         }
     }
+}
+
+/// ideae patch: an item's tag is its action's index plus one, so the 0 every item
+/// AppKit puts in a menu has (Services, Hide…) is no action's: such an item was
+/// validated, and through `set_menu_hooks` retitled and checked, as action #0.
+fn tag_of_action(index: usize) -> NSInteger {
+    index as NSInteger + 1
+}
+
+fn action_of_tag(tag: NSInteger) -> Option<usize> {
+    usize::try_from(tag).ok()?.checked_sub(1)
+}
+
+/// ideae patch: the action GPUI registered under the item's tag, cloned out of the lock.
+unsafe fn menu_action(state: &Mutex<MacPlatformState>, item: *mut AnyObject) -> Option<Box<dyn Action>> {
+    if item.is_null() {
+        return None;
+    }
+    let tag: NSInteger = unsafe { msg_send![item, tag] };
+    let index = action_of_tag(tag)?;
+    state.lock().menu_actions.get(index).map(|action| action.boxed_clone())
+}
+
+/// ideae patch: runs the callback in `slot` without holding the lock, then puts it back
+/// unless the callback installed another. `None` when there is none, also while it runs
+/// further up the stack.
+fn with_callback<S, C: ?Sized, R>(
+    state: &Mutex<S>,
+    slot: fn(&mut S) -> &mut Option<Box<C>>,
+    run: impl FnOnce(&mut Box<C>) -> R,
+) -> Option<R> {
+    let mut callback = slot(&mut state.lock()).take()?;
+    let result = run(&mut callback);
+    slot(&mut state.lock()).get_or_insert(callback);
+    Some(result)
 }
 
 thread_local! {
@@ -1610,15 +1635,12 @@ extern "C-unwind" fn menu_needs_update(_: &AnyObject, _: Sel, _: *mut AnyObject)
 
 // ideae patch: gpui's answer, then the app's state, title and check mark for the item.
 extern "C-unwind" fn validate_menu_item(this: &AnyObject, _: Sel, item: *mut AnyObject) -> Bool {
-    let result = validate_menu_item_by_gpui(this, item);
-    if item.is_null() {
-        return result;
-    }
     unsafe {
-        let tag: NSInteger = msg_send![item, tag];
-        let action = get_mac_platform(this).0.lock().menu_actions.get(tag as usize).map(|a| a.boxed_clone());
-        let Some(action) = action else { return result };
-        let Some(Some(state)) = with_menu_hooks(|(_, state)| state(action.as_ref())) else { return result };
+        let platform = get_mac_platform(this);
+        let Some(action) = menu_action(&platform.0, item) else { return false.to_objc() };
+        let result = with_callback(&platform.0, |s| &mut s.validate_menu_command, |callback| callback(action.as_ref()))
+            .unwrap_or(false);
+        let Some(Some(state)) = with_menu_hooks(|(_, state)| state(action.as_ref())) else { return result.to_objc() };
         let checked: NSInteger = if state.checked { 1 } else { 0 };
         let _: () = msg_send![item, setState: checked];
         let title: *mut AnyObject = msg_send![item, title];
@@ -1626,46 +1648,44 @@ extern "C-unwind" fn validate_menu_item(this: &AnyObject, _: Sel, item: *mut Any
         if !same {
             let _: () = msg_send![item, setTitle: &*NSString::from_str(&state.title)];
         }
-        (result.as_bool() && state.enabled).to_objc()
+        (result && state.enabled).to_objc()
     }
 }
 
-fn validate_menu_item_by_gpui(this: &AnyObject, item: *mut AnyObject) -> Bool {
-    unsafe {
-        let mut result = false;
-        let platform = get_mac_platform(this);
-        let mut lock = platform.0.lock();
-        if let Some(mut callback) = lock.validate_menu_command.take() {
-            let tag: NSInteger = if item.is_null() {
-                0
-            } else {
-                msg_send![item, tag]
-            };
-            let index = tag as usize;
-            if let Some(action) = lock.menu_actions.get(index) {
-                let action = action.boxed_clone();
-                drop(lock);
-                result = callback(action.as_ref());
-            }
-            platform
-                .0
-                .lock()
-                .validate_menu_command
-                .get_or_insert(callback);
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+
+    #[test]
+    fn an_item_of_tag_zero_has_no_action() {
+        assert_eq!(action_of_tag(0), None);
+        assert_eq!(action_of_tag(-1), None);
+        assert_eq!(action_of_tag(tag_of_action(0)), Some(0));
+        assert_eq!(action_of_tag(tag_of_action(7)), Some(7));
+    }
+
+    #[test]
+    fn a_callback_runs_unlocked_and_comes_back() {
+        #[derive(Default)]
+        struct S {
+            callback: Option<Box<dyn FnMut() -> u8>>,
         }
-        result.to_objc()
+        let state = std::sync::Arc::new(Mutex::new(S::default()));
+        assert_eq!(with_callback(&state, |s| &mut s.callback, |c| c()), None);
+        let inner = state.clone();
+        state.lock().callback = Some(Box::new(move || {
+            // The lock is free while the callback runs, and the callback is out.
+            assert!(inner.lock().callback.is_none());
+            7
+        }));
+        assert_eq!(with_callback(&state, |s| &mut s.callback, |c| c()), Some(7));
+        assert!(state.lock().callback.is_some());
     }
 }
 
 extern "C-unwind" fn menu_will_open(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     unsafe {
-        let platform = get_mac_platform(this);
-        let mut lock = platform.0.lock();
-        if let Some(mut callback) = lock.will_open_menu.take() {
-            drop(lock);
-            callback();
-            platform.0.lock().will_open_menu.get_or_insert(callback);
-        }
+        with_callback(&get_mac_platform(this).0, |s| &mut s.will_open_menu, |callback| callback());
     }
 }
 

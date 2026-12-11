@@ -184,6 +184,9 @@ xkbcommon = { path = "vendor/xkbcommon" }
 # dropped the old ones; an action already listed now keeps its tag. set_menu_hooks: the app
 # tells each item's state, title and check mark when its menu opens (menuNeedsUpdate,
 # validateMenuItem), so the menus are made once, not again whenever what they show changes.
+# handle_menu_item/validate_menu_item hold the platform lock one field access at a time (0.1.22's
+# fix of gpui-kit#3938: an item not in the action table hung the main thread), and an item's tag
+# is its action's index plus one, so AppKit's own items (tag 0) are no action's.
 gpui-fast-macos = { path = "vendor/gpui-fast-macos" }
 # layout/flowchart/manual_layout.rs patched: a rank's nodes start side by side in its order, not
 # sorted by their width, which tore subgraphs of unconnected nodes apart (overlapping groups,
