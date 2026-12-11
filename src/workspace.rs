@@ -183,6 +183,13 @@ impl TaskEntry {
         *self = again;
     }
 
+    /// In the state now: not one being made, restored or deleted, which the
+    /// store keeps as it was (`kept_aside`), unless it is a variant's or
+    /// being archived.
+    fn saved_now(&self) -> bool {
+        self.live.busy.is_none() || self.live.view.is_some() || !self.group.is_empty() || self.live.busy.as_deref() == Some(archive_ui::ARCHIVING)
+    }
+
     /// Its agent, terminals and servers stopped (Pause), or not started in
     /// this run: no view, nothing under way.
     pub fn paused(&self) -> bool {
@@ -1555,7 +1562,7 @@ impl Workspace {
                         .tasks
                         .iter()
                         // One being archived is kept till it is: the app may quit before.
-                        .filter(|t| t.live.busy.is_none() || t.live.view.is_some() || !t.group.is_empty() || t.live.busy.as_deref() == Some(archive_ui::ARCHIVING))
+                        .filter(|t| t.saved_now())
                         .map(|t| self.task_state(t, cx))
                         .collect(),
                 }
@@ -1567,12 +1574,16 @@ impl Workspace {
     /// Tasks the snapshot leaves out as they are busy (a remote one connecting,
     /// one being made): not gone, so the store keeps them as they were.
     fn kept_aside(&self) -> Vec<PathBuf> {
-        self.projects.iter().flat_map(|p| &p.tasks).filter(|t| t.live.busy.is_some() && t.live.view.is_none() && t.group.is_empty() && t.live.busy.as_deref() != Some(archive_ui::ARCHIVING)).map(|t| t.path.clone()).collect()
+        self.projects.iter().flat_map(|p| &p.tasks).filter(|t| !t.saved_now()).map(|t| t.path.clone()).collect()
+    }
+
+    fn snapshot_for_store(&self, cx: &App) -> (State, u64, Vec<PathBuf>) {
+        (self.snapshot(cx), crate::machine::taken_in(self.store), self.kept_aside())
     }
 
     /// On disk when it returns: before the window or the app goes.
     pub fn save(&mut self, cx: &App) {
-        let snapshot = (self.snapshot(cx), crate::machine::taken_in(self.store), self.kept_aside());
+        let snapshot = self.snapshot_for_store(cx);
         self.save_seq += 1;
         write_state(&self.last_saved, self.save_seq, snapshot);
         crate::secrets::flush();
@@ -1585,7 +1596,7 @@ impl Workspace {
         if self.tell_what_is_hidden() {
             cx.notify();
         }
-        let snapshot = (self.snapshot(cx), crate::machine::taken_in(self.store), self.kept_aside());
+        let snapshot = self.snapshot_for_store(cx);
         self.save_seq += 1;
         let (seq, last) = (self.save_seq, self.last_saved.clone());
         cx.background_spawn(async move { write_state(&last, seq, snapshot) }).detach();
