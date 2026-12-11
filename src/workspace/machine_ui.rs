@@ -22,7 +22,7 @@ impl Workspace {
         let (on, battery) = state::with_settings(|s| (s.keep_awake, s.keep_awake_on_battery));
         // Agents of this machine: another's keeps itself up (its daemon), this one need not.
         let working = on && self.projects.iter().flat_map(|p| &p.tasks).any(|t| !crate::hosts::is_remote(&t.path) && t.live.view.as_ref().is_some_and(|v| v.read(cx).at_work()));
-        self.awake.want(working, !battery);
+        self.power.awake.want(working, !battery);
     }
 
     /// The battery low and in use, and power not saved: said once as it
@@ -34,8 +34,8 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let read = cx.background_spawn(async { crate::battery::read() }).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let (tell, told) = crate::battery::tell(read, this.battery_told);
-                this.battery_told = told;
+                let (tell, told) = crate::battery::tell(read, this.power.battery_told);
+                this.power.battery_told = told;
                 if !tell || crate::lsp::POWER_SAVING.load(std::sync::atomic::Ordering::Relaxed) {
                     return;
                 }
@@ -72,4 +72,12 @@ impl Workspace {
         crate::predict::power_saving(on, cx);
         cx.notify();
     }
+}
+
+/// The machine kept up while agents work, and whether a low battery was told.
+#[derive(Default)]
+pub(crate) struct Power {
+    /// Told that the battery runs low, this time it runs down.
+    pub(crate) battery_told: bool,
+    pub(crate) awake: crate::awake::Awake,
 }

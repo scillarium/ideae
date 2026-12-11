@@ -85,9 +85,7 @@ pub struct Workspace {
     /// Kept alive for the app's lifetime: dropping it removes the socket.
     _bridge: Option<agent::Bridge>,
     pub appearance: Appearance,
-    /// Told that the battery runs low, this time it runs down.
-    battery_told: bool,
-    awake: crate::awake::Awake,
+    pub(crate) power: machine_ui::Power,
     /// When the window last lost the keyboard; None while it has it.
     window_left: Option<std::time::Instant>,
     /// In the GNOME dash; asked once, not while the menu opens.
