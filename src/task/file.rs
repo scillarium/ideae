@@ -1921,15 +1921,26 @@ impl HoverProvider for LspBridge {
             eprintln!("hover requested at {pos:?}");
         }
         let (client, uri) = (self.client.clone(), self.uri.clone());
-        cx.background_spawn(crate::procs::on_thread(move || {
-            let result = client.hover(&uri, pos).inspect_err(|e| eprintln!("hover: {e:#}"));
-            if std::env::var_os("IDEAE_DEBUG").is_some() {
-                eprintln!("hover {uri} {pos:?} -> {}", if matches!(result, Ok(Some(_))) { "some" } else { "none/err" });
-            }
-            result
-        }))
+        // The pointer rests a while before a hover shows (JetBrains waits half
+        // a second, the editor 150 ms of it), and before one shown gives way to
+        // another: passed over on the way somewhere, words show nothing. A move
+        // drops this task, so the server is not asked.
+        let rest = cx.background_executor().timer(HOVER_REST);
+        cx.background_spawn(async move {
+            rest.await;
+            crate::procs::on_thread(move || {
+                let result = client.hover(&uri, pos).inspect_err(|e| eprintln!("hover: {e:#}"));
+                if std::env::var_os("IDEAE_DEBUG").is_some() {
+                    eprintln!("hover {uri} {pos:?} -> {}", if matches!(result, Ok(Some(_))) { "some" } else { "none/err" });
+                }
+                result
+            })
+            .await
+        })
     }
 }
+
+const HOVER_REST: std::time::Duration = std::time::Duration::from_millis(350);
 
 impl DefinitionProvider for LspBridge {
     fn definitions(
