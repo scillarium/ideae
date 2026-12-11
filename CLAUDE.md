@@ -182,7 +182,7 @@ src/predict/       edit prediction: llama-server and a model downloaded on conse
                    tests and UI checks use local files: IDEAE_PREDICT_SERVER, IDEAE_PREDICT_MODEL (IDEAE_DEBUG_PREDICT logs misses; IDEAE_PREDICT_GHOST="text" shows that as the suggestion, for screenshots)
 src/naming.rs      branch names from task titles
 src/http_client.rs `.http` files (JetBrains' open format): requests parsed, env files and variables, a request run with its scripts, sent with ureq; no gpui
-src/http_script.rs their JavaScript (`< {% %}`, `> {% %}`) in Boa: client, request, response, crypto; no files, no network
+src/http_script.rs their JavaScript (`< {% %}`, `> {% %}`) in QuickJS (rquickjs), time and memory bounded: client, request, response, crypto; no files, no network
 src/http_port.rs   requests in and out: a curl command or a Postman collection as `.http` text, a file as a Postman collection
 src/digest.rs      what of a long output (a check's, a CI log) an agent reads: the errors, each once, and the end
 src/services.rs    `.ideae.toml` services (Run ▾): per-task port slots, IDEAE_PORT_<NAME>

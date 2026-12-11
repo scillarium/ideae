@@ -1,15 +1,15 @@
 //! The JavaScript of a `.http` file (`< {% … %}` before a request, `> {% … %}`
-//! on its answer), run in Boa with the part of JetBrains' HTTP Client API
+//! on its answer), run in QuickJS with the part of JetBrains' HTTP Client API
 //! such scripts use: `client` (global, test, assert, log), `request`
 //! (variables, environment, body), `response`, `crypto`. A script sees
 //! nothing else: no files, no network. Never on the UI thread.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, Source};
-
-/// Loop turns a script may take: one that never ends is stopped.
-const MOST_TURNS: u64 = 20_000_000;
+use rquickjs::{CatchResultExt as _, CaughtError, Coerced, Context, Ctx, FromJs as _, Function, Runtime};
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 pub struct Test {
@@ -63,8 +63,9 @@ pub struct Reply<'a> {
 
 const PRELUDE: &str = r#"
 (function (input) {
+  const { stringify, parse } = JSON;
   const out = { globals: input.globals, variables: input.variables, tests: [], logs: [] };
-  const str = (v) => (typeof v === "string" ? v : JSON.stringify(v));
+  const str = (v) => (typeof v === "string" ? v : stringify(v));
   const utf8Hex = (s) => {
     const e = encodeURIComponent(String(s));
     let h = "";
@@ -119,7 +120,7 @@ const PRELUDE: &str = r#"
       withBase64Secret: (s) => hasher(alg, b64ToHex(s)),
     });
   }
-  const plain = (value) => { const text = JSON.stringify(value); return text === undefined ? null : JSON.parse(text); };
+  const plain = (value) => { const text = stringify(value); return text === undefined ? null : parse(text); };
   const store = (kept, typed) => ({
     set(name, value) { kept[name] = typed ? plain(value) : (value === undefined || value === null ? "" : str(value)); },
     get(name) { return Object.prototype.hasOwnProperty.call(kept, name) ? kept[name] : undefined; },
@@ -163,40 +164,38 @@ const PRELUDE: &str = r#"
   if (input.response) {
     const r = input.response;
     let body = r.body;
-    try { if (/json/i.test(r.mime) || /^\s*[\[{]/.test(r.body)) body = JSON.parse(r.body); } catch (e) {}
+    try { if (/json/i.test(r.mime) || /^\s*[\[{]/.test(r.body)) body = parse(r.body); } catch (e) {}
     globalThis.response = { status: r.status, body, headers: headers(r.headers), contentType: { mimeType: r.mime, charset: r.charset } };
   }
-  globalThis.__finish = () => JSON.stringify(out);
+  // A lone surrogate read back would make the whole of it unreadable.
+  const toWellFormed = String.prototype.toWellFormed;
+  globalThis.__finish = () => stringify(out, (k, v) => (typeof v === "string" ? toWellFormed.call(v) : v));
 })
 "#;
-
-fn text(args: &[JsValue], ix: usize) -> String {
-    args.get(ix).and_then(JsValue::as_string).map(|s| s.to_std_string_escaped()).unwrap_or_default()
-}
 
 fn from_hex(hex: &str) -> Vec<u8> {
     hex.as_bytes().chunks_exact(2).filter_map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect()
 }
 
-fn to_hex(bytes: &[u8]) -> JsValue {
-    JsValue::from(JsString::from(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>().as_str()))
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn hash(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+fn hash(alg: String, data: String) -> String {
     use sha2::Digest as _;
-    let data = from_hex(&text(args, 1));
-    Ok(match text(args, 0).as_str() {
+    let data = from_hex(&data);
+    match alg.as_str() {
         "md5" => to_hex(&md5::Md5::digest(&data)),
         "sha1" => to_hex(&sha1::Sha1::digest(&data)),
         "sha384" => to_hex(&sha2::Sha384::digest(&data)),
         "sha512" => to_hex(&sha2::Sha512::digest(&data)),
         _ => to_hex(&sha2::Sha256::digest(&data)),
-    })
+    }
 }
 
-fn hmac(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+fn hmac(alg: String, key: String, data: String) -> String {
     use hmac::{Hmac, Mac as _};
-    let (key, data) = (from_hex(&text(args, 1)), from_hex(&text(args, 2)));
+    let (key, data) = (from_hex(&key), from_hex(&data));
     macro_rules! mac {
         ($hash:ty) => {{
             let mut mac = Hmac::<$hash>::new_from_slice(&key).expect("a key of any length");
@@ -204,29 +203,35 @@ fn hmac(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
             to_hex(&mac.finalize().into_bytes())
         }};
     }
-    Ok(match text(args, 0).as_str() {
+    match alg.as_str() {
         "md5" => mac!(md5::Md5),
         "sha1" => mac!(sha1::Sha1),
         "sha384" => mac!(sha2::Sha384),
         "sha512" => mac!(sha2::Sha512),
         _ => mac!(sha2::Sha256),
-    })
-}
-
-fn said(error: &boa_engine::JsError, context: &mut Context) -> String {
-    match error.try_native(context) {
-        Ok(native) => native.message().to_string(),
-        Err(_) => error.to_string(),
     }
 }
+
+/// How long a script, and then the promises it left, may run.
+const MOST_TIME: Duration = Duration::from_secs(5);
+/// What reading back what it left may take: its values are plain by then.
+const FINISH_TIME: Duration = Duration::from_secs(1);
+/// What a script may take beside its input: an answer of 32 MB parsed takes
+/// many times that.
+const MOST_MEMORY: usize = 256 << 20;
+/// Under the thread's own stack: QuickJS throws before it runs out.
+const MOST_STACK: usize = 8 << 20;
 
 /// Runs `code` with what it is given; what it set and tested comes back
 /// even when it threw.
 pub fn run(code: &str, given: &Given) -> Ran {
-    // The engine's parser is deep, and a worker's stack is small (512 KB on
-    // macOS): on a thread of its own, with room.
+    run_for(code, given, MOST_TIME)
+}
+
+fn run_for(code: &str, given: &Given, most_time: Duration) -> Ran {
+    // A worker's stack is small (512 KB on macOS): on a thread of its own, with room.
     std::thread::scope(|scope| {
-        let ran = std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(scope, || run_here(code, given));
+        let ran = std::thread::Builder::new().stack_size(MOST_STACK * 2).spawn_scoped(scope, || run_here(code, given, most_time));
         match ran.map(|thread| thread.join()) {
             Ok(Ok(ran)) => ran,
             _ => Ran { globals: given.globals.clone(), variables: given.variables.clone(), error: Some("the script could not be run".into()), ..Default::default() },
@@ -234,31 +239,66 @@ pub fn run(code: &str, given: &Given) -> Ran {
     })
 }
 
-fn run_here(code: &str, given: &Given) -> Ran {
-    let failed = |error: String| Ran { globals: given.globals.clone(), variables: given.variables.clone(), error: Some(error), ..Default::default() };
-    let mut context = Context::default();
-    context.runtime_limits_mut().set_loop_iteration_limit(MOST_TURNS);
-    for (name, function) in [("__hash", hash as boa_engine::native_function::NativeFunctionPointer), ("__hmac", hmac)] {
-        if let Err(e) = context.register_global_builtin_callable(JsString::from(name), 3, NativeFunction::from_fn_ptr(function)) {
-            return failed(e.to_string());
-        }
+fn said<'js>(ctx: &Ctx<'js>, error: CaughtError<'js>) -> String {
+    match error {
+        CaughtError::Exception(e) => e.message().filter(|m| !m.is_empty()).unwrap_or_else(|| e.to_string()),
+        CaughtError::Value(v) => Coerced::<String>::from_js(ctx, v).map(|s| s.0).unwrap_or_else(|_| "the script threw".into()),
+        CaughtError::Error(e) => e.to_string(),
     }
+}
+
+fn run_here(code: &str, given: &Given, most_time: Duration) -> Ran {
+    let failed = |error: String| Ran { globals: given.globals.clone(), variables: given.variables.clone(), error: Some(error), ..Default::default() };
+    let Ok(runtime) = Runtime::new() else { return failed("the script could not be run".into()) };
+    runtime.set_max_stack_size(MOST_STACK);
+    let deadline = Rc::new(Cell::new(Instant::now() + most_time));
+    let late = Rc::new(Cell::new(false));
+    runtime.set_interrupt_handler(Some(Box::new({
+        let (deadline, late) = (deadline.clone(), late.clone());
+        move || {
+            let over = Instant::now() > deadline.get();
+            if over {
+                late.set(true);
+            }
+            over
+        }
+    })));
+    let Ok(context) = Context::full(&runtime) else { return failed("the script could not be run".into()) };
     // JSON is JavaScript: the input goes in as a literal.
     let input = match serde_json::to_string(given) {
         Ok(input) => input,
         Err(e) => return failed(e.to_string()),
     };
-    if let Err(e) = context.eval(Source::from_bytes(&format!("{PRELUDE}({input});"))) {
-        return failed(said(&e, &mut context));
-    }
-    let error = context.eval(Source::from_bytes(code)).err().and_then(|e| {
-        // client.exit() ends a script by throwing: not an error.
-        let exit = e.as_opaque().and_then(JsValue::as_object).is_some_and(|thrown| thrown.has_property(JsString::from("__exit"), &mut context).unwrap_or(false));
-        (!exit).then(|| said(&e, &mut context))
+    let most_memory = MOST_MEMORY + 16 * input.len();
+    runtime.set_memory_limit(most_memory);
+    let late_error = || format!("the script ran longer than {} s and was stopped", most_time.as_secs_f32());
+    let error = context.with(|ctx| {
+        let globals = ctx.globals();
+        let native = Function::new(ctx.clone(), hash)
+            .and_then(|f| globals.set("__hash", f))
+            .and_then(|_| Function::new(ctx.clone(), hmac))
+            .and_then(|f| globals.set("__hmac", f));
+        if let Err(e) = native.catch(&ctx).and_then(|_| ctx.eval::<(), _>(format!("{PRELUDE}({input});")).catch(&ctx)) {
+            return Err(said(&ctx, e));
+        }
+        Ok(ctx.eval::<(), _>(code).catch(&ctx).err().and_then(|e| {
+            // client.exit() ends a script by throwing: not an error.
+            let exit = matches!(&e, CaughtError::Value(v) if v.as_object().is_some_and(|o| o.contains_key("__exit").unwrap_or(false)));
+            (!exit).then(|| if late.get() { late_error() } else { said(&ctx, e) })
+        }))
     });
+    // QuickJS throws null when it has no memory left even for an error.
+    let full = || usize::try_from(runtime.memory_usage().malloc_size).unwrap_or(0) > most_memory / 2;
+    let told = |e: String| if e == "null" && full() { "the script ran out of memory".to_string() } else { e };
+    let error = match error {
+        Ok(error) => error.map(told),
+        Err(e) => return failed(told(e)),
+    };
     // What it left for later (a `then`, the rest of an async function).
-    let _ = context.run_jobs();
-    let finished = context.eval(Source::from_bytes("__finish()")).ok().and_then(|v| v.as_string().map(|s| s.to_std_string_escaped()));
+    context.with(|ctx| while !late.get() && ctx.drain_jobs().is_err() {});
+    let error = error.or_else(|| late.get().then(late_error));
+    deadline.set(Instant::now() + FINISH_TIME);
+    let finished = context.with(|ctx| ctx.eval::<String, _>("__finish()").ok());
     let mut ran: Ran = match finished.as_deref().map(serde_json::from_str) {
         Some(Ok(ran)) => ran,
         _ => return failed(error.unwrap_or_else(|| "the script left nothing to read".into())),
@@ -268,63 +308,4 @@ fn run_here(code: &str, given: &Given) -> Ran {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn given<'a>(env: &'a BTreeMap<String, String>, empty: &'a BTreeMap<String, String>, response: Option<Reply<'a>>) -> Given<'a> {
-        static NONE: BTreeMap<String, serde_json::Value> = BTreeMap::new();
-        Given { env, globals: &NONE, variables: empty, request: Call { method: "POST", url: "http://x/y", headers: &[], body: "{\"email\":\"a@b.c\"}" }, response }
-    }
-
-    #[test]
-    fn a_handler_tests_the_answer_and_keeps_what_the_next_request_needs() {
-        let (env, empty) = (BTreeMap::new(), BTreeMap::new());
-        let headers = [("Content-Type".to_string(), "application/json".to_string())];
-        let reply = Reply { status: 200, headers: &headers, body: r#"{"clientId": 42, "token": "t-1", "list": [1, 2]}"#, mime: "application/json", charset: "utf-8" };
-        let code = r#"
-            client.test("registered", function () {
-                client.assert(response.status === 200, "expected 200, got " + response.status);
-            });
-            client.test("has three", () => client.assert(response.body.list.length === 3, "only " + response.body.list.length));
-            client.global.set("clientId", response.body.clientId);
-            client.global.set("email", JSON.parse(request.body()).email);
-            client.log("type", response.headers.valueOf("content-type"), response.contentType.mimeType);
-        "#;
-        let ran = run(code, &given(&env, &empty, Some(reply)));
-        assert_eq!(ran.error, None);
-        assert_eq!(ran.globals, BTreeMap::from([("clientId".to_string(), serde_json::json!(42)), ("email".to_string(), serde_json::json!("a@b.c"))]));
-        assert_eq!(ran.tests, [Test { name: "registered".into(), ok: true, message: String::new() }, Test { name: "has three".into(), ok: false, message: "only 2".into() }]);
-        assert_eq!(ran.logs, ["type application/json application/json"]);
-    }
-
-    #[test]
-    fn a_script_before_a_request_signs_it() {
-        let env = BTreeMap::from([("secret".to_string(), "key".to_string())]);
-        let empty = BTreeMap::new();
-        let code = r#"
-            const sig = crypto.hmac.sha256().withTextSecret(request.environment.get("secret"))
-                .updateWithText("The quick brown fox jumps over the lazy dog").digest();
-            request.variables.set("sig", sig.toHex());
-            request.variables.set("sig64", sig.toBase64());
-            request.variables.set("sum", crypto.sha256().updateWithText("жук").digest().toHex());
-            request.variables.set("md5", crypto.md5().updateWithText("").digest().toHex());
-        "#;
-        let ran = run(code, &given(&env, &empty, None));
-        assert_eq!(ran.error, None);
-        assert_eq!(ran.variables["sig"], "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8");
-        assert_eq!(ran.variables["sig64"], "97yD9DBThCSxMpjmqm+xQ+9NWaFJRhdZl0edvC0aPNg=");
-        use sha2::Digest as _;
-        assert_eq!(from_hex(&ran.variables["sum"]), sha2::Sha256::digest("жук".as_bytes()).to_vec());
-        assert_eq!(ran.variables["md5"], "d41d8cd98f00b204e9800998ecf8427e");
-    }
-
-    #[test]
-    fn a_script_that_throws_or_never_ends_says_so() {
-        let (env, empty) = (BTreeMap::new(), BTreeMap::new());
-        let ran = run("client.global.set('a', 1); client.assert(false, 'no');", &given(&env, &empty, None));
-        assert_eq!((ran.error.as_deref(), ran.globals.get("a")), (Some("no"), Some(&serde_json::json!(1))));
-        assert!(run("while (true) {}", &given(&env, &empty, None)).error.is_some());
-        assert_eq!(run("client.log('a'); client.exit(); client.log('b');", &given(&env, &empty, None)).logs, ["a"]);
-        assert!(run("let x = ;", &given(&env, &empty, None)).error.is_some());
-    }
-}
+mod tests;

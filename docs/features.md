@@ -731,7 +731,7 @@ says not to, and for this machine's and a private network's hosts when
 Settings says so. A redirect to another host does not take `Authorization`
 along.
 
-Scripts are JavaScript, run in an engine of the app's own (Boa) with the part
+Scripts are JavaScript, run in an engine of the app's own (QuickJS) with the part
 of JetBrains' API such scripts use: `< {% … %}` or `< file.js` before a
 request (`request.variables.set`, `request.environment.get`,
 `crypto.hmac.sha256()` and the other digests, for a signature), `> {% … %}`

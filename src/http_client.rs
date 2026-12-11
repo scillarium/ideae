@@ -924,7 +924,7 @@ impl Answer {
 }
 
 fn agent(verify_tls: bool) -> ureq::Agent {
-    let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).disable_verification(!verify_tls).build();
+    let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(crate::db::tls::provider()).root_certs(ureq::tls::RootCerts::PlatformVerifier).disable_verification(!verify_tls).build();
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .allow_non_standard_methods(true)
