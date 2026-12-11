@@ -132,10 +132,15 @@ const PREVIEW_BELOW: u32 = 7;
 /// A file larger is not read for a preview.
 const PREVIEW_MOST: u64 = 8 << 20;
 
-thread_local! {
-    /// The title and the taker of the list being opened: on their way from
-    /// `open_pick` into the finder it makes.
-    static PICK: std::cell::RefCell<Option<(String, Picked)>> = const { std::cell::RefCell::new(None) };
+/// What a finder is opened on.
+enum Source {
+    /// The project's files, by name or (Grep) by their text, `query` searched at once.
+    Files { kind: FinderKind, files: Arc<Vec<String>>, query: String },
+    /// A fixed list of places.
+    Hits(Vec<Hit>),
+    Places { title: String, sections: Vec<Section> },
+    Symbols(SymbolSource),
+    Pick { title: String, items: Vec<Hit>, picked: Picked },
 }
 
 const FILE_LIMIT: usize = 100;
@@ -150,18 +155,18 @@ impl Finder {
         window: &mut Window,
         cx: &mut App,
     ) {
-        Self::open_with(kind, root, files, Vec::new(), task, window, cx)
+        Self::open_inner(Source::Files { kind, files, query: String::new() }, root, task, window, cx)
     }
 
     /// Find in files with `query` searched for at once: the text selected
     /// where it was asked from.
     pub fn open_grep(root: PathBuf, files: Arc<Vec<String>>, query: String, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut App) {
-        Self::open_inner(FinderKind::Grep, root, files, Vec::new(), Vec::new(), String::new(), None, query, task, window, cx)
+        Self::open_inner(Source::Files { kind: FinderKind::Grep, files, query }, root, task, window, cx)
     }
 
     /// A fixed list of places to choose from (several definitions of a name).
     pub fn open_hits(root: PathBuf, hits: Vec<Hit>, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut App) {
-        Self::open_with(FinderKind::Outline, root, Arc::default(), hits, task, window, cx)
+        Self::open_inner(Source::Hits(hits), root, task, window, cx)
     }
 
     /// Places under headings (Ctrl+Alt+B: implementations, then usages,
@@ -169,7 +174,7 @@ impl Finder {
     /// left out.
     pub fn open_places(root: PathBuf, title: String, sections: Vec<Section>, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut App) {
         let sections = sections.into_iter().filter(|s| !s.hits.is_empty()).collect();
-        Self::open_inner(FinderKind::Places, root, Arc::default(), Vec::new(), sections, title, None, String::new(), task, window, cx)
+        Self::open_inner(Source::Places { title, sections }, root, task, window, cx)
     }
 
     /// The outline of `path`, from items already extracted.
@@ -188,31 +193,18 @@ impl Finder {
                 Hit { path: path.clone(), line: i.line + 1, col: 0, text, ranges: Vec::new() }
             })
             .collect();
-        Self::open_with(FinderKind::Outline, root, Arc::default(), hits, task, window, cx)
+        Self::open_inner(Source::Hits(hits), root, task, window, cx)
     }
 
     /// Go to a class, a function, a type anywhere in the project.
     pub fn open_symbols(root: PathBuf, symbols: SymbolSource, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut App) {
-        Self::open_inner(FinderKind::Symbols, root, Arc::default(), Vec::new(), Vec::new(), String::new(), Some(symbols), String::new(), task, window, cx)
+        Self::open_inner(Source::Symbols(symbols), root, task, window, cx)
     }
 
     /// One of `items` to choose, each a name with `DETAIL` and what it is;
     /// `picked` gets the `path` of the one chosen.
     pub fn open_pick(title: String, root: PathBuf, items: Vec<Hit>, picked: Picked, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut App) {
-        PICK.with(|pick| *pick.borrow_mut() = Some((title, picked)));
-        Self::open_inner(FinderKind::Pick, root, Arc::default(), items, Vec::new(), String::new(), None, String::new(), task, window, cx)
-    }
-
-    fn open_with(
-        kind: FinderKind,
-        root: PathBuf,
-        files: Arc<Vec<String>>,
-        outline: Vec<Hit>,
-        task: WeakEntity<TaskView>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        Self::open_inner(kind, root, files, outline, Vec::new(), String::new(), None, String::new(), task, window, cx)
+        Self::open_inner(Source::Pick { title, items, picked }, root, task, window, cx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -250,20 +242,14 @@ impl Finder {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn open_inner(
-        kind: FinderKind,
-        root: PathBuf,
-        files: Arc<Vec<String>>,
-        outline: Vec<Hit>,
-        sections: Vec<Section>,
-        title: String,
-        symbols: Option<SymbolSource>,
-        query: String,
-        task: WeakEntity<TaskView>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    fn open_inner(source: Source, root: PathBuf, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut App) {
+        let (kind, (files, outline, sections, title, symbols, query, picked)) = match source {
+            Source::Files { kind, files, query } => (kind, (files, Vec::new(), Vec::new(), String::new(), None, query, None)),
+            Source::Hits(hits) => (FinderKind::Outline, (Arc::default(), hits, Vec::new(), String::new(), None, String::new(), None)),
+            Source::Places { title, sections } => (FinderKind::Places, (Arc::default(), Vec::new(), sections, title, None, String::new(), None)),
+            Source::Symbols(symbols) => (FinderKind::Symbols, (Arc::default(), Vec::new(), Vec::new(), String::new(), Some(symbols), String::new(), None)),
+            Source::Pick { title, items, picked } => (FinderKind::Pick, (Arc::default(), items, Vec::new(), String::new(), None, String::new(), Some((title, picked)))),
+        };
         let command = cx.new(|cx| CommandState::new(window, cx));
         if !query.is_empty() {
             command.update(cx, |c, cx| {
@@ -271,11 +257,7 @@ impl Finder {
                 c.select_query(window, cx);
             });
         }
-        let finder = cx.new(|_| Finder::new(kind, root, files, outline, sections, symbols, task));
-        if kind == FinderKind::Pick {
-            let picked = PICK.with(|pick| pick.borrow_mut().take());
-            finder.update(cx, |f, _| f.picked = picked);
-        }
+        let finder = cx.new(|_| Finder { picked, ..Finder::new(kind, root, files, outline, sections, symbols, task) });
         if kind == FinderKind::Grep {
             use gpui_kit::component::input::{InputEvent, InputState};
             let mask = cx.new(|cx| InputState::new(window, cx).placeholder("*.rs, src/**, !*_test.go"));
