@@ -84,7 +84,7 @@ impl Workspace {
         let reply = |a: Answer| {
             let _ = answer.try_send(a);
         };
-        let Some(view) = self.find(&request.root).and_then(|(pi, ti)| self.projects[pi].tasks[ti].view.clone()) else {
+        let Some(view) = self.find(&request.root).and_then(|(pi, ti)| self.projects[pi].tasks[ti].live.view.clone()) else {
             return reply(Answer::error("This task is not open in ideae now."));
         };
         match request.tool.as_str() {
@@ -261,7 +261,7 @@ impl Workspace {
 
     pub(super) fn view_of(&self, path: &Path) -> Option<Entity<TaskView>> {
         let (pi, ti) = self.find(path)?;
-        self.projects[pi].tasks[ti].view.clone()
+        self.projects[pi].tasks[ti].live.view.clone()
     }
 
     /// A new worktree is there and its task runs: the setup starts in it,
@@ -297,12 +297,12 @@ impl Workspace {
     /// An agent's turn ended: the project's check runs on what it left.
     pub(super) fn after_turn(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(path) else { return };
-        if self.projects[pi].tasks[ti].side.is_some() || self.projects[pi].chats {
+        if self.projects[pi].tasks[ti].live.side.is_some() || self.projects[pi].chats {
             return;
         }
         let variant = !self.projects[pi].tasks[ti].group.is_empty();
         let fixes = self.projects[pi].values().check_to_agent;
-        if let Some(view) = &self.projects[pi].tasks[ti].view {
+        if let Some(view) = &self.projects[pi].tasks[ti].live.view {
             view.update(cx, |t, cx| {
                 t.set_check_to_agent(fixes);
                 // Its reviewer's rounds counted, a review of the turn asked.
@@ -345,7 +345,7 @@ impl Workspace {
             let root = view.read(cx).root.clone();
             if let Some(entry) = self.entry_mut(&root) {
                 entry.branch = branch.clone();
-                entry.head = None;
+                entry.live.head = None;
             }
             view.update(cx, |t, cx| t.set_own_branch(branch.clone(), None, cx));
             self.save_later(cx);
@@ -443,7 +443,7 @@ impl Workspace {
     pub(super) fn teardown(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(path) else { return };
         let t = &self.projects[pi].tasks[ti];
-        if t.main || t.side.is_some() || self.projects[pi].chats || self.auto.tearing.contains_key(path) {
+        if t.main || t.live.side.is_some() || self.projects[pi].chats || self.auto.tearing.contains_key(path) {
             return;
         }
         let slot = t.port_slot;
@@ -501,7 +501,7 @@ impl Workspace {
         let mut runs = Vec::new();
         for p in self.projects.iter().filter(|p| !p.chats) {
             // A remote task whose host cannot be asked now is left: nobody waits on a dead link.
-            for t in p.tasks.iter().filter(|t| t.view.is_some() && !t.main && t.side.is_none() && !self.auto.tearing.contains_key(&t.path) && crate::hostfs::reachable(&t.path)) {
+            for t in p.tasks.iter().filter(|t| t.live.view.is_some() && !t.main && t.live.side.is_none() && !self.auto.tearing.contains_key(&t.path) && crate::hostfs::reachable(&t.path)) {
                 let (root, trusted, slot) = (t.path.clone(), p.trusted.clone(), t.port_slot);
                 // Read on its thread: a remote task's file is on its host.
                 runs.push(std::thread::spawn(move || {
@@ -1075,7 +1075,7 @@ impl Workspace {
     /// The project's tasks read their settings again.
     fn settings_changed(&mut self, project: &Path, cx: &mut Context<Self>) {
         if let Some(p) = self.projects.iter().find(|p| p.path == project) {
-            for view in p.tasks.iter().filter_map(|t| t.view.clone()) {
+            for view in p.tasks.iter().filter_map(|t| t.live.view.clone()) {
                 view.update(cx, |t, cx| t.reread_settings(cx));
             }
         }
@@ -1232,7 +1232,7 @@ mod tests {
         };
         let mark = |cx: &mut TestAppContext| {
             workspace.update(cx, |w, cx| {
-                let marks = w.projects[0].tasks.iter().find(|t| !t.main).and_then(|t| Some(t.view.as_ref()?.read(cx).auto_marks(cx))).unwrap_or_default();
+                let marks = w.projects[0].tasks.iter().find(|t| !t.main).and_then(|t| Some(t.live.view.as_ref()?.read(cx).auto_marks(cx))).unwrap_or_default();
                 marks.iter().map(|m| m.0).collect::<Vec<_>>().join(" ")
             })
         };
@@ -1240,7 +1240,7 @@ mod tests {
         step(cx, &mut |w, window, cx| w.create_task(0, "Fix login".into(), String::new(), vec![String::new()], Vec::new(), window, cx));
         let mut path = None;
         until(cx, "the worktree", &mut |cx| {
-            path = workspace.update(cx, |w, _| w.projects[0].tasks.iter().find(|t| !t.main && t.busy.is_none() && t.view.is_some()).map(|t| t.path.clone()));
+            path = workspace.update(cx, |w, _| w.projects[0].tasks.iter().find(|t| !t.main && t.live.busy.is_none() && t.live.view.is_some()).map(|t| t.path.clone()));
             path.is_some()
         });
         let path = path.unwrap();
@@ -1261,7 +1261,7 @@ mod tests {
             step(cx, &mut |w, window, cx| w.on_hook(hook("UserPromptSubmit"), window, cx));
             step(cx, &mut |w, window, cx| w.on_hook(hook("Stop"), window, cx));
         };
-        let fixes = |cx: &mut TestAppContext| workspace.update(cx, |w, cx| w.projects[0].tasks.iter().find(|t| !t.main).and_then(|t| Some(t.view.as_ref()?.read(cx).check_fixes())).unwrap_or_default());
+        let fixes = |cx: &mut TestAppContext| workspace.update(cx, |w, cx| w.projects[0].tasks.iter().find(|t| !t.main).and_then(|t| Some(t.live.view.as_ref()?.read(cx).check_fixes())).unwrap_or_default());
         turn(cx);
         until(cx, "the check to fail", &mut |cx| mark(cx) == "✗ check");
         // Failed, it goes back to the agent by itself: twice, as the file says, then no more.
@@ -1286,7 +1286,7 @@ mod tests {
         assert!(std::process::Command::new("git").args(["worktree", "add", "-q", "-b", "beside"]).arg(&beside).current_dir(&repo).status().unwrap().success());
         step(cx, &mut |w, window, cx| w.sync_worktrees(window, cx));
         until(cx, "the agent's worktree under its task", &mut |cx| {
-            workspace.update(cx, |w, _| w.projects[0].tasks.iter().any(|t| t.path == beside && t.side.as_ref().is_some_and(|s| s.parent.as_ref() == Some(&path))))
+            workspace.update(cx, |w, _| w.projects[0].tasks.iter().any(|t| t.path == beside && t.live.side.as_ref().is_some_and(|s| s.parent.as_ref() == Some(&path))))
         });
         assert!(std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&beside).current_dir(&repo).status().unwrap().success());
         step(cx, &mut |w, window, cx| w.sync_worktrees(window, cx));

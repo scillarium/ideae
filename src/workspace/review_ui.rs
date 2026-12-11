@@ -47,7 +47,7 @@ pub(super) fn tasks_of(tasks: &[super::TaskEntry]) -> Vec<TaskOf> {
             branch: t.branch.clone(),
             path: t.path.clone(),
             requests: t.links.iter().filter(|l| l.what == "pr").map(|l| l.url.clone()).collect(),
-            number: t.pr.as_ref().map(|pr| pr.number),
+            number: t.live.pr.as_ref().map(|pr| pr.number),
         })
         .collect()
 }

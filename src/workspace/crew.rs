@@ -171,7 +171,7 @@ impl Workspace {
                 let Child::Task(path) = started.child.clone() else {
                     return reply(Answer::error("Only a task changes files: a question only reads."));
                 };
-                let Some(base) = self.entry_mut(&path).map(|e| e.view.as_ref().and_then(|v| v.read(cx).base_ref().map(str::to_string))) else {
+                let Some(base) = self.entry_mut(&path).map(|e| e.live.view.as_ref().and_then(|v| v.read(cx).base_ref().map(str::to_string))) else {
                     return reply(Answer::error("The task is gone: archived or deleted."));
                 };
                 cx.background_spawn(crate::procs::on_thread(move || {
@@ -188,7 +188,7 @@ impl Workspace {
                     return reply(Answer::error("No agent of that id was started by this task's agent."));
                 };
                 let told = match started.child.clone() {
-                    Child::Question { main, n } => self.entry_mut(&main).and_then(|e| e.view.clone()).map(|view| {
+                    Child::Question { main, n } => self.entry_mut(&main).and_then(|e| e.live.view.clone()).map(|view| {
                         view.update(cx, |t, cx| {
                             if t.question_asleep(n) {
                                 t.show_question(n, window, cx);
@@ -199,7 +199,7 @@ impl Workspace {
                     }),
                     // Asleep or not started, it is started and given the message once up;
                     // stopped, it is not there to take it.
-                    Child::Task(path) => self.entry_mut(&path).and_then(|e| e.view.clone()).map(|view| {
+                    Child::Task(path) => self.entry_mut(&path).and_then(|e| e.live.view.clone()).map(|view| {
                         view.update(cx, |t, cx| {
                             if t.agent_slept() {
                                 t.wake_agent_now(window, cx);
@@ -310,11 +310,11 @@ impl Workspace {
             .projects
             .iter()
             .flat_map(|p| &p.tasks)
-            .filter(|t| t.spawned_by.as_deref() == Some(path) && t.busy.is_none() && (archive || t.view.is_some()))
+            .filter(|t| t.spawned_by.as_deref() == Some(path) && t.live.busy.is_none() && (archive || t.live.view.is_some()))
             .map(|t| t.path.clone())
             .collect();
         // Archive asks of an agent at work already (one waiting for its subagents is).
-        let working = if archive { 0 } else { self.entry_mut(path).map_or(0, |e| e.children.iter().filter(|r| r.state == crate::workspace::children::ChildState::Running).count()) };
+        let working = if archive { 0 } else { self.entry_mut(path).map_or(0, |e| e.live.children.iter().filter(|r| r.state == crate::workspace::children::ChildState::Running).count()) };
         if children.is_empty() && working > 0 {
             let (this, path) = (cx.weak_entity(), path.to_path_buf());
             window.open_alert_dialog(cx, move |dialog, _, _| {
@@ -377,7 +377,7 @@ impl Workspace {
                 };
                 // After a restart its answer is the one kept, its agent maybe not running.
                 let answered = (started.told.is_none() && !kept.answer.is_empty()).then(|| kept.answer.clone());
-                let agent = entry.view.as_ref().and_then(|v| v.read(cx).questions.iter().find(|q| q.id == n).map(|q| (state_of(&q.agent, started.told), q.agent.status.clone())));
+                let agent = entry.live.view.as_ref().and_then(|v| v.read(cx).questions.iter().find(|q| q.id == n).map(|q| (state_of(&q.agent, started.told), q.agent.status.clone())));
                 match (agent, answered) {
                     // At work on something told before: not the answer kept.
                     (Some((now, AgentStatus::Working | AgentStatus::NeedsInput(_))), _) => now,
@@ -389,9 +389,9 @@ impl Workspace {
             Child::Task(path) => {
                 let Some((pi, ti)) = self.find(&path) else { return Some(Now::Over("The task is gone: archived or deleted.".into())) };
                 let entry = &self.projects[pi].tasks[ti];
-                match &entry.view {
-                    Some(view) if entry.busy.is_none() => state_of(&view.read(cx).agent, started.told),
-                    None if entry.busy.is_none() => Now::Over("Its task is paused; agent_changes shows its work.".into()),
+                match &entry.live.view {
+                    Some(view) if entry.live.busy.is_none() => state_of(&view.read(cx).agent, started.told),
+                    None if entry.live.busy.is_none() => Now::Over("Its task is paused; agent_changes shows its work.".into()),
                     _ => Now::Busy("its worktree being made".into()),
                 }
             }
@@ -625,7 +625,7 @@ mod tests {
         step(cx, &mut |w, window, cx| w.create_task(0, "Fix login".into(), String::new(), vec![String::new()], Vec::new(), window, cx));
         let mut parent = None;
         wait(cx, "the task", &mut |cx| {
-            parent = workspace.update(cx, |w, _| w.projects[0].tasks.iter().find(|t| !t.main && t.busy.is_none() && t.view.is_some()).map(|t| t.path.clone()));
+            parent = workspace.update(cx, |w, _| w.projects[0].tasks.iter().find(|t| !t.main && t.live.busy.is_none() && t.live.view.is_some()).map(|t| t.path.clone()));
             parent.is_some()
         });
         let parent = parent.unwrap();
@@ -687,7 +687,7 @@ mod tests {
         step(cx, &mut |w, window, cx| w.answer_proposal(allowed, true, window, cx));
         let mut child = None;
         wait(cx, "the task made", &mut |cx| {
-            child = workspace.update(cx, |w, _| w.projects[0].tasks.iter().find(|t| t.spawned_by.as_deref() == Some(parent.as_path()) && t.busy.is_none() && t.view.is_some()).map(|t| t.path.clone()));
+            child = workspace.update(cx, |w, _| w.projects[0].tasks.iter().find(|t| t.spawned_by.as_deref() == Some(parent.as_path()) && t.live.busy.is_none() && t.live.view.is_some()).map(|t| t.path.clone()));
             child.is_some()
         });
         let child = child.unwrap();

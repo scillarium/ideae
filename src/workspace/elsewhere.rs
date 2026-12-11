@@ -129,14 +129,14 @@ impl Workspace {
         for path in &changes.projects_removed {
             if let Some(pi) = self.projects.iter().position(|p| &p.path == path) {
                 let gone = self.projects.remove(pi);
-                for view in gone.tasks.into_iter().filter_map(|t| t.view) {
+                for view in gone.tasks.into_iter().filter_map(|t| t.live.view) {
                     view.update(cx, |t, cx| t.shut_down(cx));
                 }
             }
         }
         if was_active.as_ref().is_some_and(|a| self.find(a).is_none()) {
             self.active = None;
-            let next = self.projects.iter().flat_map(|p| &p.tasks).filter(|t| t.view.is_some()).max_by_key(|t| t.last_active).map(|t| t.path.clone());
+            let next = self.projects.iter().flat_map(|p| &p.tasks).filter(|t| t.live.view.is_some()).max_by_key(|t| t.last_active).map(|t| t.path.clone());
             if let Some(next) = next {
                 self.switch(&next, window, cx);
             }
@@ -175,7 +175,7 @@ impl Workspace {
         }
         for path in &changes.tasks_removed {
             // One being made here is this window's yet.
-            if self.find(path).is_some_and(|(pi, ti)| self.projects[pi].tasks[ti].busy.is_none()) {
+            if self.find(path).is_some_and(|(pi, ti)| self.projects[pi].tasks[ti].live.busy.is_none()) {
                 self.gone_elsewhere(path, window, cx);
             }
         }
@@ -226,7 +226,7 @@ impl Workspace {
                 Ok(theirs) => {
                     // An open task's work is its view's.
                     if fields.contains_key("work") {
-                        if let Some(view) = self.projects[pi].tasks[ti].view.clone() {
+                        if let Some(view) = self.projects[pi].tasks[ti].live.view.clone() {
                             let s = &theirs.session;
                             let (review, viewed, bookmarks) = (s.review.clone(), s.viewed.clone(), s.bookmarks.clone());
                             view.update(cx, |t, cx| t.take_work(review, viewed, bookmarks, cx));
@@ -237,7 +237,7 @@ impl Workspace {
                     // Marked a review there, or the mark taken off: its view's Push and Changes follow.
                     let t = &self.projects[pi].tasks[ti];
                     if t.review != was_review
-                        && let Some(view) = t.view.clone()
+                        && let Some(view) = t.live.view.clone()
                     {
                         let review = t.review;
                         view.update(cx, |v, cx| v.set_as_review(review, cx));
@@ -278,13 +278,13 @@ impl Workspace {
     /// view ended (its teardown ran there).
     fn gone_elsewhere(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(path) else { return };
-        if let Some(view) = self.projects[pi].tasks[ti].view.take() {
+        if let Some(view) = self.projects[pi].tasks[ti].live.view.take() {
             view.update(cx, |t, cx| t.shut_down(cx));
         }
         self.projects[pi].tasks.remove(ti);
         if self.active.as_deref() == Some(path) {
             self.active = None;
-            let next = self.projects.iter().flat_map(|p| &p.tasks).filter(|t| t.view.is_some()).max_by_key(|t| t.last_active).map(|t| t.path.clone());
+            let next = self.projects.iter().flat_map(|p| &p.tasks).filter(|t| t.live.view.is_some()).max_by_key(|t| t.last_active).map(|t| t.path.clone());
             if let Some(next) = next {
                 self.switch(&next, window, cx);
             }
@@ -374,6 +374,13 @@ mod tests {
         cx.run_until_parked();
         let at = |name: &str| dir.join(name);
         let (a, b) = (at("a"), at("b"));
+        // What this run has of a and nothing saves: its subagents' state.
+        workspace.update(cx, |w, _| {
+            let live = &mut w.entry_mut(&a).unwrap().live;
+            live.waiting.push((crate::task::Who::Main, Some("still at it".into())));
+            live.children_gone.insert("child-1".into());
+            live.child_plans.push(("plan".into(), std::time::Instant::now()));
+        });
         // The other window: a renamed and given a review note, b archived, c made.
         crate::machine::as_another_window(|store| {
             let id = |store: &ideae_core::store::Store, path: &Path| store.task_at(path).unwrap().id;
@@ -397,6 +404,9 @@ mod tests {
             assert_eq!(titles, ["A by two", "C"], "renamed, archived and made elsewhere, in the store's order");
             let a = w.projects[0].tasks.iter().find(|t| t.path == at("a")).unwrap();
             assert_eq!(a.session.review.first().map(|n| n.text.as_str()), Some("look"));
+            assert_eq!(a.live.waiting.len(), 1, "an agent waiting on its subagents still is");
+            assert!(a.live.children_gone.contains("child-1"));
+            assert_eq!(a.live.child_plans.len(), 1);
         });
         // This window's own change: the other's stay.
         workspace.update(cx, |w, cx| {
@@ -430,11 +440,11 @@ mod tests {
         workspace.update(cx, |w, _| assert_eq!(w.entry_mut(&at("a")).unwrap().note, "newer"));
         // A task busy without a view (a remote one connecting) is left out of the snapshot, not deleted.
         workspace.update(cx, |w, cx| {
-            w.entry_mut(&at("c")).unwrap().busy = Some("connecting…".into());
+            w.entry_mut(&at("c")).unwrap().live.busy = Some("connecting…".into());
             w.save(cx);
         });
         assert!(crate::machine::fetch().unwrap().projects[0].tasks.iter().any(|t| t.path == at("c")), "kept while busy");
-        workspace.update(cx, |w, _| w.entry_mut(&at("c")).unwrap().busy = None);
+        workspace.update(cx, |w, _| w.entry_mut(&at("c")).unwrap().live.busy = None);
         // A task this window made with a slot another has: the store gives another, and the window takes it in.
         crate::machine::as_another_window(|store| {
             let taken = Task { path: at("d"), branch: "d".into(), port_slot: 7, ..Default::default() };

@@ -309,7 +309,7 @@ impl Workspace {
             self.host_shown = Some(path.to_path_buf());
         }
         if let Some(entry) = self.entry_mut(path) {
-            entry.busy.get_or_insert_with(|| "connecting…".into());
+            entry.live.busy.get_or_insert_with(|| "connecting…".into());
         }
         // Being connected already (for a task, or for what waits on it).
         let first = !self.host_waiting.contains_key(&host);
@@ -363,7 +363,7 @@ impl Workspace {
                 let then = this.host_then.remove(&host).unwrap_or_default();
                 for path in &waiting {
                     if let Some(entry) = this.entry_mut(path) {
-                        entry.busy = None;
+                        entry.live.busy = None;
                     }
                 }
                 match connected {
@@ -786,12 +786,12 @@ exec cat >> '{pwds}.told'
         assert_eq!(lines(), [repo.display().to_string()], "in the folder there");
         workspace.update(cx, |w, cx| {
             assert_eq!(w.active.as_deref(), Some(main.as_path()));
-            assert!(w.entry_mut(&main).unwrap().view.as_ref().unwrap().read(cx).has_agent());
+            assert!(w.entry_mut(&main).unwrap().live.view.as_ref().unwrap().read(cx).has_agent());
         });
         // Its hooks ran there and reached the window: the turn is done, its words are kept.
         let done = |cx: &mut TestAppContext| {
             workspace.update(cx, |w, cx| {
-                let view = w.entry_mut(&main).unwrap().view.clone().unwrap();
+                let view = w.entry_mut(&main).unwrap().live.view.clone().unwrap();
                 let view = view.read(cx);
                 let agent = view.agent_of(crate::task::Who::Main).unwrap();
                 agent.status == crate::agent::AgentStatus::Done && agent.said.as_ref().is_some_and(|s| s.whole.contains("All done here"))
@@ -827,7 +827,7 @@ exec cat >> '{pwds}.told'
         let branch = String::from_utf8(std::process::Command::new("git").args(["branch", "--show-current"]).current_dir(&worktree).output().unwrap().stdout).unwrap();
         let task = crate::hosts::join(host, &worktree);
         // Its agent's plan followed there: each step done kept as a tree in its repository there, for By step.
-        let view = workspace.update(cx, |w, _| w.entry_mut(&task).and_then(|e| e.view.clone())).expect("the task open");
+        let view = workspace.update(cx, |w, _| w.entry_mut(&task).and_then(|e| e.live.view.clone())).expect("the task open");
         let plan = |a: &str, b: &str| vec![("Add g".to_string(), a.to_string()), ("Then more".to_string(), b.to_string())];
         view.update(cx, |t, cx| t.plan_changed(plan("in_progress", "pending"), crate::task::steps::PlanFrom::Kept("todo"), cx));
         until(cx, "the plan's start taken there", &|cx| view.read_with(cx, |t, _| !t.steps.base.is_empty()));
@@ -921,7 +921,7 @@ exec cat >> '{pwds}.told'
         });
 
         // Its first refresh done, which tells the daemon what to watch there.
-        let view = workspace.update(cx, |w, _| w.entry_mut(&task).unwrap().view.clone().unwrap());
+        let view = workspace.update(cx, |w, _| w.entry_mut(&task).unwrap().live.view.clone().unwrap());
         until(cx, "the task's first refresh", &|cx| view.read_with(cx, |t, _| t.refreshed_once()));
         // Its changes, read there: a file changed and one new.
         std::fs::write(worktree.join("f.txt"), "two\n").unwrap();
@@ -1073,7 +1073,7 @@ exec cat >> '{pwds}.told'
             workspace.update(cx, |w, cx| w.create_task(0, "Try both".into(), String::new(), vec!["one way".into(), "another".into()], Vec::new(), window, cx))
         })
         .unwrap();
-        let variants = |cx: &mut TestAppContext| workspace.update(cx, |w, _| w.projects[0].tasks.iter().filter(|t| !t.group.is_empty() && t.busy.is_none() && t.view.is_some()).map(|t| t.path.clone()).collect::<Vec<_>>());
+        let variants = |cx: &mut TestAppContext| workspace.update(cx, |w, _| w.projects[0].tasks.iter().filter(|t| !t.group.is_empty() && t.live.busy.is_none() && t.live.view.is_some()).map(|t| t.path.clone()).collect::<Vec<_>>());
         until(cx, "both variants made there and open", &|cx| variants(cx).len() == 2);
         for variant in variants(cx) {
             assert!(crate::hosts::is_remote(&variant) && crate::hosts::there(&variant).is_dir(), "{} there", variant.display());
@@ -1112,7 +1112,7 @@ exec cat >> '{pwds}.told'
         });
         // Its team's settings ([project] of .ideae.toml there) read again as soon as the file changes
         // there, as its main thread sees it: not at the next round, five minutes on.
-        let main_view = workspace.update(cx, |w, _| w.entry_mut(&main).and_then(|e| e.view.clone())).expect("its main thread");
+        let main_view = workspace.update(cx, |w, _| w.entry_mut(&main).and_then(|e| e.live.view.clone())).expect("its main thread");
         until(cx, "its main thread saw its team's file", &|cx| main_view.read_with(cx, |t, _| t.team_file_seen()));
         let toml_path = dir.join("repo/.ideae.toml");
         let before = std::fs::read_to_string(&toml_path).unwrap();

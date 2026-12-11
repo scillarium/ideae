@@ -29,7 +29,7 @@ impl Workspace {
             return;
         }
         let Some((pi, ti)) = self.find(task) else { return };
-        let Some(view) = self.projects[pi].tasks[ti].view.clone() else { return };
+        let Some(view) = self.projects[pi].tasks[ti].live.view.clone() else { return };
         let own = if draft { view.read(cx).own_part_of_draft(text) } else { view.update(cx, |t, _| t.own_part(text)) };
         let Some(own) = own.filter(|o| crate::prompts::words(o).is_some()) else {
             if draft {
@@ -82,7 +82,7 @@ impl Workspace {
             input::{Input, InputState},
             v_flex,
         };
-        let Some(view) = self.find(task).and_then(|(pi, ti)| self.projects[pi].tasks[ti].view.clone()) else { return };
+        let Some(view) = self.find(task).and_then(|(pi, ti)| self.projects[pi].tasks[ti].live.view.clone()) else { return };
         let holes = crate::prompts::placeholders(&text);
         if holes.is_empty() {
             return view.update(cx, |t, cx| t.paste_to_agent(text, window, cx));

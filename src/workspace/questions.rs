@@ -57,7 +57,7 @@ impl Workspace {
         let profiles = crate::agents::profiles_for(&p.path).0;
         let usable = |id: &str| profiles.iter().find(|profile| profile.id == id).is_some_and(|profile| !profile.acp && (profile.adapter().forks() || profile.adapter().session_base(profile, &p.path).is_some()));
         let mut sources = Vec::new();
-        for t in p.tasks.iter().filter(|t| t.busy.is_none()) {
+        for t in p.tasks.iter().filter(|t| t.live.busy.is_none()) {
             if let Some(who) = t.session_ref().filter(|who| usable(&who.profile.id)) {
                 if let Some(session) = who.id {
                     let label = if t.main { format!("{} · main thread", who.profile.name) } else { format!("{} · {}", who.profile.name, t.label()) };
@@ -244,7 +244,7 @@ impl Workspace {
                     if let Some(session) = entry.sessions.last_mut().filter(|s| s.id.is_none()) {
                         session.id = Some(id.clone());
                     }
-                    if let Some(view) = entry.view.clone() {
+                    if let Some(view) = entry.live.view.clone() {
                         view.update(cx, |t, _| t.agent.learned_session(&id));
                     }
                 }
@@ -299,7 +299,7 @@ impl Workspace {
             Given::Read(file) => (Start::New(id), format!("Another agent of this project has a conversation in {}. Read what you need of it for this question.\n\n{prompt}", file.display())),
         };
         let launch = Launch { aside: true, ..Launch::new(profile, start, crate::hosts::split(path).map(|(host, _)| host)) };
-        if let Some(view) = self.entry_mut(path).and_then(|e| e.view.clone()) {
+        if let Some(view) = self.entry_mut(path).and_then(|e| e.live.view.clone()) {
             view.update(cx, |t, cx| {
                 t.asked = true;
                 t.ask(n, title.clone().into(), launch, Some(told), window, cx);
@@ -375,7 +375,7 @@ impl Workspace {
         let Some(entry) = self.entry_mut(path) else { return };
         let Some(q) = entry.questions.iter_mut().find(|q| q.id == n) else { return };
         q.title = title.clone();
-        if let Some(view) = entry.view.clone() {
+        if let Some(view) = entry.live.view.clone() {
             view.update(cx, |t, cx| t.rename_question(n, title.into(), cx));
         }
         self.save_later(cx);
@@ -422,7 +422,7 @@ impl Workspace {
             .flat_map(|p| &p.tasks)
             .flat_map(|t| {
                 // Not one at work or asking, whatever its age.
-                let busy = |n: u32| t.view.as_ref().and_then(|v| v.read(cx).agent_of(Who::Question(n)).map(|a| matches!(a.status, agent::AgentStatus::Working | agent::AgentStatus::NeedsInput(_)))).unwrap_or(false);
+                let busy = |n: u32| t.live.view.as_ref().and_then(|v| v.read(cx).agent_of(Who::Question(n)).map(|a| matches!(a.status, agent::AgentStatus::Working | agent::AgentStatus::NeedsInput(_)))).unwrap_or(false);
                 t.questions.iter().filter(move |q| q.closed == 0 && !q.unread && q.active.max(q.created) < before).filter(move |q| !busy(q.id)).map(move |q| (t.path.clone(), q.id))
             })
             .collect();
@@ -465,7 +465,7 @@ impl Workspace {
             q.opened = state::now();
         }
         self.switch_for_tab(path, window, cx);
-        if let Some(view) = self.entry_mut(path).and_then(|e| e.view.clone()) {
+        if let Some(view) = self.entry_mut(path).and_then(|e| e.live.view.clone()) {
             view.update(cx, |t, cx| t.show_question(n, window, cx));
         }
     }
@@ -486,7 +486,7 @@ impl Workspace {
                 !goes
             });
         }
-        if let Some(view) = entry.view.clone() {
+        if let Some(view) = entry.live.view.clone() {
             view.update(cx, |t, cx| t.end_question(n, window, cx));
         }
         self.save_later(cx);
@@ -549,7 +549,7 @@ impl Workspace {
         q.asleep = false;
         let (title, launch) = (q.title.clone(), question_launch(path, q));
         self.switch_for_tab(path, window, cx);
-        if let (Some(view), Some(launch)) = (self.entry_mut(path).and_then(|e| e.view.clone()), launch) {
+        if let (Some(view), Some(launch)) = (self.entry_mut(path).and_then(|e| e.live.view.clone()), launch) {
             view.update(cx, |t, cx| {
                 t.add_question(n, title.into(), launch);
                 t.show_question(n, window, cx);
@@ -576,7 +576,7 @@ impl Workspace {
             window.push_notification(Notification::error(why).title("Could not make the task"), cx);
             return;
         }
-        if let Some(view) = self.projects[pi].tasks[ti].view.clone() {
+        if let Some(view) = self.projects[pi].tasks[ti].live.view.clone() {
             view.update(cx, |t, cx| t.end_question(n, window, cx));
         }
         self.projects[pi].tasks[ti].questions.retain(|q| q.id != n);
@@ -587,7 +587,7 @@ impl Workspace {
             branch: branch.clone(),
             title: q.title.clone(),
             last_active: state::now(),
-            busy: Some("creating…".into()),
+            live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
             prompt: q.title.clone(),
             created: state::now(),
             agent: profile.id.clone(),
@@ -620,7 +620,7 @@ impl Workspace {
                 match made {
                     Ok((_, told)) => {
                         if let Some(entry) = this.entry_mut(&task) {
-                            entry.busy = None;
+                            entry.live.busy = None;
                         }
                         if let Some(told) = told {
                             window.push_notification(Notification::info(told).title("On a branch there was already").autohide(false), cx);
@@ -628,7 +628,7 @@ impl Workspace {
                         this.switch(&task, window, cx);
                         this.task_made(&task, window, cx);
                         let told = moved_here(&q, &from, &from_branch, &task, &new_branch);
-                        if let Some(view) = this.entry_mut(&task).and_then(|e| e.view.clone()) {
+                        if let Some(view) = this.entry_mut(&task).and_then(|e| e.live.view.clone()) {
                             view.update(cx, |t, cx| t.queue_prompt(told, true, window, cx));
                         }
                     }
@@ -694,7 +694,7 @@ impl Workspace {
         }
         let entry = &mut self.projects[pi].tasks[ti];
         // What it writes, for its row in Changes and for taking along.
-        if let (Some(file), Some(view)) = (event.file.as_deref().filter(|_| event.event == "PreToolUse"), entry.view.clone()) {
+        if let (Some(file), Some(view)) = (event.file.as_deref().filter(|_| event.event == "PreToolUse"), entry.live.view.clone()) {
             let rel = view.update(cx, |t, cx| {
                 let rel = t.mark_written(n, file);
                 cx.notify();
@@ -711,7 +711,7 @@ impl Workspace {
             if let Some(q) = entry.questions.iter_mut().find(|q| q.id == n) {
                 ideae_core::store::records::learn_question_session(q, id);
             }
-            if let Some(view) = entry.view.clone() {
+            if let Some(view) = entry.live.view.clone() {
                 view.update(cx, |t, _| {
                     if let Some(agent) = t.agent_of_mut(who) {
                         agent.learned_session(id);
@@ -720,7 +720,7 @@ impl Workspace {
             }
         }
         let Some(status) = event.status() else { return };
-        let Some(view) = entry.view.clone() else { return };
+        let Some(view) = entry.live.view.clone() else { return };
         let Some(was) = view.read(cx).agent_of(who).map(|a| a.status.clone()) else { return };
         let status = if agent::asked_again(&was, &event) { was.clone() } else { status };
         let turn_over = status == agent::AgentStatus::Done && matches!(was, agent::AgentStatus::Working | agent::AgentStatus::NeedsInput(_));
@@ -1043,7 +1043,7 @@ mod tests {
         let hook = |event: &str, agent: Option<&str>| HookEvent { task: path.clone(), agent: agent.map(str::to_string), event: event.into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, sub: Default::default(), worktree: None, call: None, plan: None };
         step(cx, &mut |w, window, cx| w.on_hook(hook("UserPromptSubmit", Some("q-1")), window, cx));
         workspace.update(cx, |w, cx| {
-            let v = main_entry(w).view.as_ref().unwrap().read(cx);
+            let v = main_entry(w).live.view.as_ref().unwrap().read(cx);
             assert_eq!(v.agent_of(Who::Question(1)).unwrap().status, AgentStatus::Working);
             assert_eq!(v.agent.status, AgentStatus::Unknown);
         });
@@ -1052,7 +1052,7 @@ mod tests {
             let asks = HookEvent { kind: Some("permission_prompt".into()), message: Some("Allow: cat f.txt?".into()), ..hook("Notification", Some("q-1")) };
             w.on_hook(asks, window, cx);
         });
-        workspace.update(cx, |w, cx| assert_eq!(main_entry(w).view.as_ref().unwrap().read(cx).question_asks(), Some(1)));
+        workspace.update(cx, |w, cx| assert_eq!(main_entry(w).live.view.as_ref().unwrap().read(cx).question_asks(), Some(1)));
         // Its row under the main thread.
         cx.update_window(handle.into(), |_, window, cx| {
             use gpui_kit::test::TestWindowExt as _;
@@ -1063,7 +1063,7 @@ mod tests {
 
         // × hides its tab, its agent going on; its row brings it back.
         step(cx, &mut |w, window, cx| {
-            let view = main_entry(w).view.clone().unwrap();
+            let view = main_entry(w).live.view.clone().unwrap();
             view.update(cx, |t, cx| t.hide_question(1, window, cx));
             assert!(view.read(cx).agent_of(Who::Question(1)).is_some(), "still open");
             w.show_question(&repo, 1, window, cx);
@@ -1071,7 +1071,7 @@ mod tests {
 
         // The main thread's own agent, opened: its session of before.
         step(cx, &mut |w, window, cx| {
-            let view = main_entry(w).view.clone().unwrap();
+            let view = main_entry(w).live.view.clone().unwrap();
             view.update(cx, |t, cx| t.show_view(0, window, cx));
         });
         wait(cx, "the main thread's agent", &mut |_| !args("").is_empty());
@@ -1082,7 +1082,7 @@ mod tests {
         workspace.update(cx, |w, cx| {
             let t = main_entry(w);
             assert!(t.questions[0].closed > 0);
-            assert!(t.view.as_ref().unwrap().read(cx).agent_of(Who::Question(1)).is_none());
+            assert!(t.live.view.as_ref().unwrap().read(cx).agent_of(Who::Question(1)).is_none());
         });
         let _ = std::fs::remove_file(repo.join(".args-q-1"));
         step(cx, &mut |w, window, cx| w.reopen_question(&repo, 1, window, cx));
@@ -1098,7 +1098,7 @@ mod tests {
         // Done and out of sight, it sleeps: its agent ends, the question stays; shown, it resumes.
         step(cx, &mut |w, window, cx| {
             w.on_hook(hook("Stop", Some("q-1")), window, cx);
-            let view = main_entry(w).view.clone().unwrap();
+            let view = main_entry(w).live.view.clone().unwrap();
             view.update(cx, |t, cx| {
                 t.hide_question(1, window, cx);
                 t.sleep_idle_questions(std::time::Duration::ZERO, cx);
@@ -1114,14 +1114,14 @@ mod tests {
         step(cx, &mut |w, window, cx| {
             w.on_hook(hook("UserPromptSubmit", Some("q-1")), window, cx);
             w.close_task(&repo, window, cx);
-            assert!(main_entry(w).view.is_some(), "asked first");
+            assert!(main_entry(w).live.view.is_some(), "asked first");
             {
                 use gpui_kit::component::WindowExt as _;
                 window.close_dialog(cx);
             }
             w.stop(&repo, window, cx);
             let t = main_entry(w);
-            assert!(t.view.is_none() && t.questions[0].asleep);
+            assert!(t.live.view.is_none() && t.questions[0].asleep);
         });
         cx.update_window(handle.into(), |_, window, cx| {
             use gpui_kit::test::TestWindowExt as _;
@@ -1136,14 +1136,14 @@ mod tests {
         assert!(args("q-1").contains(&format!("--resume {id}")), "{}", args("q-1"));
         assert!(args("").is_empty(), "the main thread's agent still paused");
         workspace.update(cx, |w, _| assert!(!main_entry(w).questions[0].asleep));
-        let tabs = |cx: &mut gpui_kit::TestAppContext| workspace.update(cx, |w, cx| main_entry(w).view.as_ref().unwrap().read(cx).agent_tabs());
+        let tabs = |cx: &mut gpui_kit::TestAppContext| workspace.update(cx, |w, cx| main_entry(w).live.view.as_ref().unwrap().read(cx).agent_tabs());
         assert_eq!(tabs(cx), [(Who::Main, true), (Who::Question(1), false)], "the task's agent keeps the first place, not started");
-        workspace.update(cx, |w, cx| assert!(!main_entry(w).view.as_ref().unwrap().read(cx).runs_own_agent(), "a question opened does not make it run"));
+        workspace.update(cx, |w, cx| assert!(!main_entry(w).live.view.as_ref().unwrap().read(cx).runs_own_agent(), "a question opened does not make it run"));
 
         // Its answer, with another tab in front, waits to be read: in Needs
         // you and under the project folded, and read when its tab is opened.
         step(cx, &mut |w, window, cx| {
-            let view = main_entry(w).view.clone().unwrap();
+            let view = main_entry(w).live.view.clone().unwrap();
             view.update(cx, |t, cx| t.show_view(1, window, cx));
             w.on_hook(hook("UserPromptSubmit", Some("q-1")), window, cx);
             w.on_hook(hook("Stop", Some("q-1")), window, cx);
@@ -1186,15 +1186,15 @@ mod tests {
         step(cx, &mut |w, window, cx| {
             let wrote = HookEvent { file: Some(repo.join("note.md").display().to_string()), message: Some("Writing".into()), ..hook("PreToolUse", Some("q-1")) };
             w.on_hook(wrote, window, cx);
-            assert!(main_entry(w).view.as_ref().unwrap().read(cx).question_wrote("note.md"));
+            assert!(main_entry(w).live.view.as_ref().unwrap().read(cx).question_wrote("note.md"));
             w.on_hook(hook("UserPromptSubmit", Some("q-1")), window, cx);
-            assert!(!main_entry(w).view.as_ref().unwrap().read(cx).question_wrote("note.md"));
+            assert!(!main_entry(w).live.view.as_ref().unwrap().read(cx).question_wrote("note.md"));
             w.on_hook(hook("Stop", Some("q-1")), window, cx);
         });
 
         // Asleep, it keeps its place among the tabs, and goes on in it.
         step(cx, &mut |w, window, cx| {
-            let view = main_entry(w).view.clone().unwrap();
+            let view = main_entry(w).live.view.clone().unwrap();
             view.update(cx, |t, cx| {
                 t.show_view(1, window, cx);
                 t.sleep_idle_questions(std::time::Duration::ZERO, cx);
@@ -1209,7 +1209,7 @@ mod tests {
         // Started late, the task's agent takes the first tab; a tab dragged
         // goes where it is dropped, not before it.
         step(cx, &mut |w, window, cx| {
-            let view = main_entry(w).view.clone().unwrap();
+            let view = main_entry(w).live.view.clone().unwrap();
             view.update(cx, |t, cx| {
                 t.show_view(0, window, cx);
                 let (first, question) = (t.tab_id(0), t.tab_id(1));
@@ -1236,7 +1236,7 @@ mod tests {
             w.show_kept(&repo, &kept, window, cx);
         });
         wait(cx, "the kept file in front", &mut |cx| {
-            workspace.update(cx, |w, cx| main_entry(w).view.as_ref().unwrap().read(cx).front_row(cx) == crate::task::FrontRow::Kept(0))
+            workspace.update(cx, |w, cx| main_entry(w).live.view.as_ref().unwrap().read(cx).front_row(cx) == crate::task::FrontRow::Kept(0))
         });
         assert_eq!(tabs(cx)[0], (Who::Main, true), "the task's agent not started");
         step(cx, &mut |w, window, cx| {
@@ -1246,7 +1246,7 @@ mod tests {
         assert_eq!(tabs(cx)[0], (Who::Main, true), "shown on the file, its agent paused");
         // Its tab chosen, it goes on; paused there, its row brings it back running.
         step(cx, &mut |w, window, cx| {
-            let view = main_entry(w).view.clone().unwrap();
+            let view = main_entry(w).live.view.clone().unwrap();
             view.update(cx, |t, cx| t.show_view(0, window, cx));
         });
         assert_eq!(tabs(cx)[0], (Who::Main, false));

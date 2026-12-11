@@ -506,12 +506,12 @@ impl Workspace {
         let mut tasks: Vec<Row> = Vec::new();
         for (pi, p) in self.projects.iter().enumerate() {
             for (ti, t) in p.tasks.iter().enumerate() {
-                if self.active.as_deref() == Some(t.path.as_path()) || t.busy.is_some() || !self.shows(pi, ti) {
+                if self.active.as_deref() == Some(t.path.as_path()) || t.live.busy.is_some() || !self.shows(pi, ti) {
                     continue;
                 }
                 let mut detail = vec![p.name.clone()];
                 detail.extend(Some(crate::sidebar::ago(t.last_active)).filter(|when| !when.is_empty()));
-                let (mark, paused) = match &t.view {
+                let (mark, paused) = match &t.live.view {
                     Some(view) => {
                         let v = view.read(cx);
                         let changes = v.change_count();
@@ -529,7 +529,7 @@ impl Workspace {
             }
             // Its tabs shown in the sidebar, as the task's own rows, just after it.
             for (ti, t) in p.tasks.iter().enumerate() {
-                if t.busy.is_some() || !self.shows(pi, ti) {
+                if t.live.busy.is_some() || !self.shows(pi, ti) {
                     continue;
                 }
                 let task = self.task_title(pi, ti, cx);
@@ -542,10 +542,10 @@ impl Workspace {
             // Its questions, open ones with the tasks, closed ones found as archived tasks are.
             for (ti, t) in p.tasks.iter().enumerate() {
                 // A main thread paused is not listed, its questions are.
-                if t.busy.is_some() || !self.task_in_space(pi, ti) || (!t.main && !self.shows(pi, ti)) {
+                if t.live.busy.is_some() || !self.task_in_space(pi, ti) || (!t.main && !self.shows(pi, ti)) {
                     continue;
                 }
-                let view = t.view.as_ref().map(|v| v.read(cx));
+                let view = t.live.view.as_ref().map(|v| v.read(cx));
                 for q in &t.questions {
                     let closed = q.closed > 0;
                     let status = view.filter(|_| !closed).and_then(|v| v.agent_of(task::Who::Question(q.id))).and_then(|a| task::status_glyph(&a.status, cx));

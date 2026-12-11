@@ -408,7 +408,7 @@ impl Workspace {
                 .into_iter()
                 .filter_map(|(pi, ti)| {
                     let t = &self.projects[pi].tasks[ti];
-                    let asks = t.view.as_ref().is_some_and(|v| matches!(v.read(cx).agent.status, AgentStatus::NeedsInput(_)));
+                    let asks = t.live.view.as_ref().is_some_and(|v| matches!(v.read(cx).agent.status, AgentStatus::NeedsInput(_)));
                     if t.group.is_empty() || asks {
                         Some((pi, ti, false))
                     } else {
@@ -460,7 +460,7 @@ impl Workspace {
                 .projects
                 .iter()
                 .enumerate()
-                .flat_map(|(pi, p)| p.tasks.iter().enumerate().filter(|(_, t)| t.starred && t.side.is_none()).map(move |(ti, _)| (pi, ti)))
+                .flat_map(|(pi, p)| p.tasks.iter().enumerate().filter(|(_, t)| t.starred && t.live.side.is_none()).map(move |(ti, _)| (pi, ti)))
                 .filter(|&(pi, ti)| self.shows(pi, ti) && !waiting.contains(&(pi, ti)))
                 .collect();
             if !starred.is_empty() {
@@ -491,7 +491,7 @@ impl Workspace {
         if let Some(ci) = self.chats_project() {
             let p = &self.projects[ci];
             let chats: Vec<usize> = (0..p.tasks.len())
-                .filter(|&ti| self.shows(ci, ti) && p.tasks[ti].side.is_none() && (query.is_empty() || self.task_matches(ci, ti, &query, cx) || self.question_matches(ci, ti, &query)))
+                .filter(|&ti| self.shows(ci, ti) && p.tasks[ti].live.side.is_none() && (query.is_empty() || self.task_matches(ci, ti, &query, cx) || self.question_matches(ci, ti, &query)))
                 .collect();
             if !chats.is_empty() {
                 let collapsed = p.collapsed && query.is_empty();
@@ -567,7 +567,7 @@ impl Workspace {
             let questions_hit = !project_hit && (0..p.tasks.len()).any(|ti| self.shows(pi, ti) && self.question_matches(pi, ti, &query));
             // The agents' own worktrees go under the task they came from, or
             // at the end, folded; a search lists them as it finds them.
-            let (sides, tasks): (Vec<usize>, Vec<usize>) = tasks.into_iter().partition(|&ti| p.tasks[ti].side.is_some());
+            let (sides, tasks): (Vec<usize>, Vec<usize>) = tasks.into_iter().partition(|&ti| p.tasks[ti].live.side.is_some());
             let sides: Vec<usize> = if show_sides { sides } else { Vec::new() };
             let mut tasks: Vec<usize> = if query.is_empty() { tasks } else { tasks.into_iter().chain(sides.iter().copied()).collect() };
             // The main checkout, then the rest in their order: as made, or as dragged.
@@ -579,7 +579,7 @@ impl Workspace {
             let started_here = |ti: usize| p.tasks[ti].spawned_by.as_deref().filter(|by| rows.contains(by));
             let under: std::collections::HashSet<&std::path::Path> = sides
                 .iter()
-                .filter_map(|&s| p.tasks[s].side.as_ref().and_then(|s| s.parent.as_deref()))
+                .filter_map(|&s| p.tasks[s].live.side.as_ref().and_then(|s| s.parent.as_deref()))
                 .chain(tasks.iter().filter_map(|&ti| started_here(ti)))
                 .collect();
             let (paused, tasks): (Vec<usize>, Vec<usize>) = if query.is_empty() {
@@ -597,7 +597,7 @@ impl Workspace {
             } else {
                 (Vec::new(), tasks)
             };
-            let side_parent = |ti: usize| p.tasks[ti].side.as_ref().and_then(|s| s.parent.as_deref()).filter(|parent| parents.contains(parent));
+            let side_parent = |ti: usize| p.tasks[ti].live.side.as_ref().and_then(|s| s.parent.as_deref()).filter(|parent| parents.contains(parent));
             // A project with nothing to show is not shown: of another space, while presenting, or when the search has no hit in it.
             if !self.in_space(pi) || (tasks.is_empty() && paused.is_empty() && (self.is_presenting() || (!query.is_empty() && !project_hit && !questions_hit))) {
                 continue;
@@ -871,7 +871,7 @@ impl Workspace {
     /// task being made or ended, or the task in view. Paused ones are not.
     fn at_work(&self, pi: usize, cx: &App) -> bool {
         self.projects[pi].tasks.iter().any(|t| {
-            t.busy.is_some() || self.active.as_deref() == Some(t.path.as_path()) || t.view.as_ref().is_some_and(|v| v.read(cx).agent_is_up())
+            t.live.busy.is_some() || self.active.as_deref() == Some(t.path.as_path()) || t.live.view.as_ref().is_some_and(|v| v.read(cx).agent_is_up())
         })
     }
 
@@ -1131,7 +1131,7 @@ impl Workspace {
             .projects
             .iter()
             .enumerate()
-            .flat_map(|(pi, p)| p.tasks.iter().enumerate().filter(|(_, t)| t.starred && t.side.is_none()).map(move |(ti, _)| (pi, ti)))
+            .flat_map(|(pi, p)| p.tasks.iter().enumerate().filter(|(_, t)| t.starred && t.live.side.is_none()).map(move |(ti, _)| (pi, ti)))
             .filter(|&(pi, ti)| self.shows(pi, ti) && !waiting.contains(&(pi, ti)))
             .collect();
         if !starred.is_empty() {
@@ -1141,7 +1141,7 @@ impl Workspace {
             }
         }
         for (pi, project) in self.projects.iter().enumerate() {
-            let tasks: Vec<usize> = (0..project.tasks.len()).filter(|&ti| self.shows(pi, ti) && project.tasks[ti].side.is_none()).collect();
+            let tasks: Vec<usize> = (0..project.tasks.len()).filter(|&ti| self.shows(pi, ti) && project.tasks[ti].live.side.is_none()).collect();
             if tasks.is_empty() {
                 continue;
             }
@@ -1154,7 +1154,7 @@ impl Workspace {
             } else {
                 tasks.into_iter().filter(|&ti| paused_open || !self.waits_paused(pi, ti) || self.active.as_deref() == Some(project.tasks[ti].path.as_path())).collect()
             };
-            let running = project.tasks.iter().filter(|t| t.view.as_ref().is_some_and(|v| v.read(cx).runs_own_agent())).count();
+            let running = project.tasks.iter().filter(|t| t.live.view.as_ref().is_some_and(|v| v.read(cx).runs_own_agent())).count();
             // A name is cut where the rail ends, not after so many letters. Under the pointer the project's
             // archived tasks and its + are over the name's end, and a right click has its menu, as in the list:
             // a task is made and a project seen to without the sidebar opening.
@@ -1501,11 +1501,11 @@ impl Workspace {
         let t = &self.projects[pi].tasks[ti];
         let muted = cx.theme().muted_foreground;
         let in_hand = self.active.as_deref() == Some(t.path.as_path());
-        let front = t.view.as_ref().filter(|_| in_hand).map_or_else(Vec::new, |v| v.read(cx).questions_in_front());
+        let front = t.live.view.as_ref().filter(|_| in_hand).map_or_else(Vec::new, |v| v.read(cx).questions_in_front());
         let focused = self.front_row(pi, ti, cx);
         for q in t.questions.iter().filter(|q| q.closed == 0) {
             let n = q.id;
-            let v = t.view.as_ref().map(|view| view.read(cx));
+            let v = t.live.view.as_ref().map(|view| view.read(cx));
             let agent = v.and_then(|v| v.agent_of(crate::task::Who::Question(n)));
             let asks = agent.is_some_and(|a| matches!(a.status, AgentStatus::NeedsInput(_)));
             if rows == QuestionRows::Needed && !asks && !q.unread {
@@ -1573,7 +1573,7 @@ impl Workspace {
                 let in_hand = self.active.as_deref() == Some(path.as_path());
                 // Paused: no agent runs for it. Told apart from one that rests, which has the same circle in the list.
                 let paused = task.paused();
-                let (glyph, unseen) = match &task.view {
+                let (glyph, unseen) = match &task.live.view {
                     Some(view) => {
                         let view = view.read(cx);
                         (crate::task::status_glyph(&view.agent.status, cx), view.unseen)
@@ -1674,11 +1674,11 @@ impl Workspace {
     /// ago it last moved.
     pub(crate) fn rail_doing(&self, pi: usize, ti: usize, cx: &App) -> Option<(String, Option<Hsla>)> {
         let task = &self.projects[pi].tasks[ti];
-        if let Some(busy) = &task.busy {
+        if let Some(busy) = &task.live.busy {
             return Some((busy.to_string(), None));
         }
         // Paused is told by the sign before the name and its color: of these there can be many, and they keep to one line.
-        let view = task.view.as_ref()?;
+        let view = task.live.view.as_ref()?;
         let view = view.read(cx);
         if matches!(view.agent.status, AgentStatus::NeedsInput(_)) {
             return Some(("asks".into(), Some(crate::theme::signals(cx).asks)));
@@ -1702,7 +1702,7 @@ impl Workspace {
     pub(crate) fn rail_figures(&self, pi: usize, ti: usize, cx: &App) -> Vec<(String, Option<Hsla>)> {
         let task = &self.projects[pi].tasks[ti];
         let mut figures: Vec<(String, Option<Hsla>)> = Vec::new();
-        if let Some(view) = &task.view {
+        if let Some(view) = &task.live.view {
             let view = view.read(cx);
             if view.auto_marks(cx).iter().any(|(mark, _)| *mark == "✓ check") {
                 figures.push(("✓".into(), Some(crate::theme::signals(cx).good)));
@@ -1721,7 +1721,7 @@ impl Workspace {
                 figures.push((if services == 1 { "▶".into() } else { format!("▶{services}") }, Some(crate::theme::signals(cx).good)));
             }
         }
-        if let Some(pr) = task.pr.as_ref().filter(|_| self.projects[pi].values().pull_requests) {
+        if let Some(pr) = task.live.pr.as_ref().filter(|_| self.projects[pi].values().pull_requests) {
             use crate::pr::{Checks, PrState};
             if pr.open_feedback > 0 {
                 figures.push((format!("{} rev", pr.open_feedback), None));
@@ -1761,7 +1761,7 @@ impl Workspace {
             return t.title.clone();
         }
         let agent = t
-            .view
+            .live.view
             .as_ref()
             .and_then(|v| v.read(cx).agent_title(cx))
             .map(|s| clean_title(&s))
@@ -1777,7 +1777,7 @@ impl Workspace {
         for (pi, p) in self.projects.iter().enumerate() {
             for (ti, t) in p.tasks.iter().enumerate() {
                 let unread = t.questions.iter().any(|q| q.closed == 0 && q.unread);
-                let waiting = unread || t.view.as_ref().is_some_and(|v| {
+                let waiting = unread || t.live.view.as_ref().is_some_and(|v| {
                     let v = v.read(cx);
                     let asks = matches!(v.agent.status, AgentStatus::NeedsInput(_)) || v.question_asks().is_some();
                     // A variant that is done waits for the others: the group
@@ -1785,7 +1785,7 @@ impl Workspace {
                     asks || v.unseen && (t.group.is_empty() || self.group_settled(&t.group, cx))
                 });
                 // Its agent's tab behind a question's or a file's: what it did is not in view.
-                let in_view = (self.active.as_deref() == Some(t.path.as_path()) && t.view.as_ref().is_none_or(|v| v.read(cx).agent_in_sight(crate::task::Who::Main)))
+                let in_view = (self.active.as_deref() == Some(t.path.as_path()) && t.live.view.as_ref().is_none_or(|v| v.read(cx).agent_in_sight(crate::task::Who::Main)))
                     || (!t.group.is_empty() && self.active_group.as_deref() == Some(t.group.as_str()));
                 if waiting && (!in_view || unread) && self.shows(pi, ti) {
                     rows.push((pi, ti));
@@ -1801,7 +1801,7 @@ impl Workspace {
     pub fn next_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut rows = self.active_rows(cx);
         let asks = |&(pi, ti): &(usize, usize), cx: &App| {
-            self.projects[pi].tasks[ti].view.as_ref().is_some_and(|v| {
+            self.projects[pi].tasks[ti].live.view.as_ref().is_some_and(|v| {
                 let v = v.read(cx);
                 matches!(v.agent.status, AgentStatus::NeedsInput(_)) || v.question_asks().is_some()
             })
@@ -1814,7 +1814,7 @@ impl Workspace {
         };
         let path = self.projects[pi].tasks[ti].path.clone();
         // Its question, when the task's own agent does not ask.
-        let question = self.projects[pi].tasks[ti].view.as_ref().map(|v| v.read(cx)).filter(|v| !matches!(v.agent.status, AgentStatus::NeedsInput(_))).and_then(|v| v.question_asks());
+        let question = self.projects[pi].tasks[ti].live.view.as_ref().map(|v| v.read(cx)).filter(|v| !matches!(v.agent.status, AgentStatus::NeedsInput(_))).and_then(|v| v.question_asks());
         let question = question.or_else(|| self.projects[pi].tasks[ti].questions.iter().find(|q| q.closed == 0 && q.unread).map(|q| q.id));
         if let Some(n) = question {
             return self.show_question(&path, n, window, cx);
@@ -1825,7 +1825,7 @@ impl Workspace {
     /// What a project's menu offers: from its row in the list (a right click, and its +) and from the rail.
     fn project_menu(&self, pi: usize) -> impl Fn(PopupMenu, WeakEntity<Workspace>) -> PopupMenu + Clone + 'static {
         let p = &self.projects[pi];
-        let merged = p.tasks.iter().filter(|t| !t.main && t.side.is_none() && t.busy.is_none() && t.pr.as_ref().is_some_and(|pr| pr.state == crate::pr::PrState::Merged)).count();
+        let merged = p.tasks.iter().filter(|t| !t.main && t.live.side.is_none() && t.live.busy.is_none() && t.live.pr.as_ref().is_some_and(|pr| pr.state == crate::pr::PrState::Merged)).count();
         // Which agent its new tasks run, when there is a choice.
         let profiles: Vec<(String, String)> = crate::state::with_settings(|s| if s.several_agents() { s.agents.iter().map(|a| (a.id.clone(), a.name.clone())).collect() } else { Vec::new() });
         let project_agent = p.settings.agent.clone();
@@ -1929,8 +1929,8 @@ impl Workspace {
         let several = crate::state::with_settings(|s| s.several_agents());
         let this = cx.weak_entity();
         let (starred, main) = (t.starred, t.main);
-        let (ready, side) = (t.busy.is_none(), t.side.is_some());
-        let can_continue = several && t.side.is_none() && ready;
+        let (ready, side) = (t.live.busy.is_none(), t.live.side.is_some());
+        let can_continue = several && t.live.side.is_none() && ready;
         let hand = crate::commands::InHand { chat: self.projects[pi].chats, ..crate::commands::InHand::basic(t) };
         let can = move |what| hand.allows(what);
         let named = move |what: T| crate::commands::sentence(what.name(hand.on(what)));
@@ -2066,7 +2066,7 @@ impl Workspace {
     fn render_project(&self, pi: usize, first: bool, alone: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.projects[pi];
         let name: SharedString = p.name.clone().into();
-        let running = p.tasks.iter().filter(|t| t.view.as_ref().is_some_and(|v| v.read(cx).runs_own_agent())).count();
+        let running = p.tasks.iter().filter(|t| t.live.view.as_ref().is_some_and(|v| v.read(cx).runs_own_agent())).count();
         let questions = p.tasks.iter().flat_map(|t| &t.questions).filter(|q| q.closed == 0).count();
         let new_insights = if self.is_presenting() { 0 } else { self.new_insights(pi) };
         let group = SharedString::from(format!("project-group-{pi}"));
@@ -2334,7 +2334,7 @@ impl Workspace {
         // too, by their name, to open again.
         let all = query.is_empty() || self.projects[pi].name.to_lowercase().contains(query) || self.task_matches(pi, ti, query, cx);
         // A paused task's are listed too: each goes on when it is opened.
-        let view = t.view.as_ref();
+        let view = t.live.view.as_ref();
         let muted = cx.theme().muted_foreground;
         let front = self.front_row(pi, ti, cx);
         // Under its task's row, a step in.
@@ -2658,7 +2658,7 @@ impl Workspace {
         if self.active.as_deref() != Some(t.path.as_path()) {
             return None;
         }
-        Some(t.view.as_ref().map_or(crate::task::FrontRow::Own, |v| v.read(cx).front_row(cx)))
+        Some(t.live.view.as_ref().map_or(crate::task::FrontRow::Own, |v| v.read(cx).front_row(cx)))
     }
 
     /// A task's tabs shown under it (task/kept.rs), after its questions.
@@ -2774,7 +2774,7 @@ impl Workspace {
         let t = &self.projects[pi].tasks[ti];
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let view = t.view.as_ref().map(|v| v.read(cx));
+        let view = t.live.view.as_ref().map(|v| v.read(cx));
         let state = view.map_or(KeptState::Quiet, |v| v.kept_state(&kept, cx));
         let name = kept.name();
         let size: Length = if rail { px(11.).into() } else { spx(12.).into() };
@@ -2896,7 +2896,7 @@ impl Workspace {
         }
         let tasks = &self.projects[pi].tasks;
         let open = self.open_sides.contains(&key);
-        let changed = sides.iter().filter(|&&ti| tasks[ti].side.as_ref().is_some_and(|s| s.dirty || s.ahead > 0)).count();
+        let changed = sides.iter().filter(|&&ti| tasks[ti].live.side.as_ref().is_some_and(|s| s.dirty || s.ahead > 0)).count();
         let mut text = format!("{} {} {what}agent worktree{}", if open { "▾" } else { "▸" }, sides.len(), if sides.len() == 1 { "" } else { "s" });
         if changed > 0 {
             text.push_str(&format!(" · {changed} changed"));
@@ -2935,7 +2935,7 @@ impl Workspace {
     /// (`QuestionRows::Live`): one that asks, works or has answered unread.
     fn has_live_question(&self, pi: usize, ti: usize, cx: &App) -> bool {
         let t = &self.projects[pi].tasks[ti];
-        let view = t.view.as_ref().map(|v| v.read(cx));
+        let view = t.live.view.as_ref().map(|v| v.read(cx));
         t.questions.iter().filter(|q| q.closed == 0).any(|q| {
             q.unread || view.and_then(|v| v.agent_of(crate::task::Who::Question(q.id))).is_some_and(|a| matches!(a.status, AgentStatus::NeedsInput(_) | AgentStatus::Working))
         })
@@ -3140,13 +3140,13 @@ impl Workspace {
         // (the rest in its tooltip); comfortable, all of it, a title on two lines.
         let compact = cards && density() != Density::Comfortable;
         // A question opened in a paused task does not make its own agent run.
-        let running = t.view.as_ref().is_some_and(|v| v.read(cx).runs_own_agent());
+        let running = t.live.view.as_ref().is_some_and(|v| v.read(cx).runs_own_agent());
         // With more than one agent: which one it runs, as a letter.
         let several = crate::state::with_settings(|s| s.several_agents());
-        let agent_mark = if several && t.side.is_none() { self.task_profile_at(pi, ti, cx) } else { None };
-        let guessed = t.view.as_ref().is_some_and(|v| v.read(cx).agent.guessed);
+        let agent_mark = if several && t.live.side.is_none() { self.task_profile_at(pi, ti, cx) } else { None };
+        let guessed = t.live.view.as_ref().is_some_and(|v| v.read(cx).agent.guessed);
 
-        let ((glyph, changes, unseen, needs), unpushed) = match &t.view {
+        let ((glyph, changes, unseen, needs), unpushed) = match &t.live.view {
             Some(view) => {
                 let v = view.read(cx);
                 let needs = match &v.agent.status {
@@ -3162,7 +3162,7 @@ impl Workspace {
         // inbox, the branch when the title is not it).
         let mut details: Vec<String> = Vec::new();
         // A working agent's latest step says more than when it last moved.
-        let activity = t.view.as_ref().and_then(|v| {
+        let activity = t.live.view.as_ref().and_then(|v| {
             let v = v.read(cx);
             if let Some(doing) = &v.agent.looping {
                 return Some(format!("↻ round in circles: {doing}"));
@@ -3212,11 +3212,11 @@ impl Workspace {
             branched = cards;
         }
         // Its worktree not on its branch: detached, on another, mid-rebase.
-        if let Some(off) = t.head.as_ref().and_then(|h| h.off(&t.branch)) {
+        if let Some(off) = t.live.head.as_ref().and_then(|h| h.off(&t.branch)) {
             fixed.push(off);
         }
         // How far its agent's plan is.
-        if let Some((done, all)) = t.view.as_ref().and_then(|v| v.read(cx).plan_progress()).filter(|_| !compact) {
+        if let Some((done, all)) = t.live.view.as_ref().and_then(|v| v.read(cx).plan_progress()).filter(|_| !compact) {
             fixed.push(format!("{done}/{all} steps"));
         }
         if let Some(info) = self.variant_info.get(&path).filter(|i| listed && i.files > 0) {
@@ -3227,7 +3227,7 @@ impl Workspace {
             details.push(format!("↳ by {}", by.label()));
         }
         let mut clash: Option<String> = None;
-        if let Some(view) = &t.view {
+        if let Some(view) = &t.live.view {
             if let Some(base) = view.read(cx).base_clash() {
                 match compact {
                     true => clash = Some(base.to_string()),
@@ -3247,17 +3247,17 @@ impl Workspace {
             format!("\nIts link: integration {name} ({}), set in {}", e.kind.as_deref().unwrap_or("?"), self.source_label(pi, *from))
         });
         // Air's cards count the open threads on the request's mark.
-        if let Some(pr) = t.pr.as_ref().filter(|p| p.open_feedback > 0 && pr_status && !cards) {
+        if let Some(pr) = t.live.pr.as_ref().filter(|p| p.open_feedback > 0 && pr_status && !cards) {
             details.push(format!("{} review comment{}", pr.open_feedback, if pr.open_feedback == 1 { "" } else { "s" }));
         }
         // How full its agent's context is, once that is worth knowing.
         let fill = self.usage.get(&path).map_or(0., |(_, usage)| usage.fill());
         let dialed = crate::state::with_settings(|s| s.context_dial);
-        if t.locked.is_some() {
+        if t.live.locked.is_some() {
             details.push("locked".into());
         }
         // What an agent's own worktree holds beyond where it came from.
-        if let Some(side) = &t.side {
+        if let Some(side) = &t.live.side {
             if side.ahead > 0 {
                 details.push(format!("{} commit{} ahead", side.ahead, if side.ahead == 1 { "" } else { "s" }));
             }
@@ -3265,22 +3265,22 @@ impl Workspace {
                 details.push("uncommitted".into());
             }
         }
-        if let Some(busy) = &t.busy {
+        if let Some(busy) = &t.live.busy {
             details.push(busy.to_string());
         }
         // How the project's setup and check went in it.
-        let auto_marks = t.view.as_ref().map(|v| v.read(cx).auto_marks(cx)).unwrap_or_default();
+        let auto_marks = t.live.view.as_ref().map(|v| v.read(cx).auto_marks(cx)).unwrap_or_default();
         // A compact card's failures at its end, the rarest.
         let (auto_alarms, auto_marks): (Vec<_>, Vec<_>) = auto_marks.into_iter().partition(|(mark, _)| compact && mark.starts_with('✗'));
         let needs = if in_active { None } else { needs };
         // What its agent said: the start under the task in Needs you, the whole in its tooltip.
-        let said = t.view.as_ref().and_then(|v| self.said_shown(v, cx));
-        let lead = t.view.as_ref().filter(|_| in_active && said.is_some()).and_then(|v| {
+        let said = t.live.view.as_ref().and_then(|v| self.said_shown(v, cx));
+        let lead = t.live.view.as_ref().filter(|_| in_active && said.is_some()).and_then(|v| {
             let agent = &v.read(cx).agent;
             let asks = matches!(agent.status, AgentStatus::NeedsInput(_));
             agent.shown_said().map(|said| (said.lead.clone(), asks))
         });
-        let pr = t.pr.clone().filter(|_| pr_status);
+        let pr = t.live.pr.clone().filter(|_| pr_status);
         let pr_marks = pr.as_ref().filter(|_| compact).map(|pr| self.pr_marks(pr, &path, muted, cx));
         let (pr_mark, pr_comments, pr_failed, pr_conflicts) = match pr_marks {
             Some(PrMarks { mark, comments, failed, conflicts }) => (Some(mark), comments, failed, conflicts),
@@ -3304,8 +3304,8 @@ impl Workspace {
         let menu = self.task_menu(pi, ti, cx);
         // Its kind's mark before its title (Classic: a review's alone, a task is the most of the list); the main
         // checkout its house; a variant or an agent's worktree none.
-        let kind = (!t.main && !listed && t.side.is_none() && (cards || t.review)).then_some(if t.review { Kind::Review } else { Kind::Task });
-        let indented = listed || ((t.side.is_some() || t.spawned_by.is_some()) && place == Place::List);
+        let kind = (!t.main && !listed && t.live.side.is_none() && (cards || t.review)).then_some(if t.review { Kind::Review } else { Kind::Task });
+        let indented = listed || ((t.live.side.is_some() || t.spawned_by.is_some()) && place == Place::List);
         // Air: a question's or a kept tab's row in front, this one is lit only as its parent, without the bar.
         let parent_front = cards && in_view && !is_active;
         let stripe = if in_view {
@@ -3716,7 +3716,7 @@ impl Workspace {
             ));
         }
         // Its reviewer's runs: agent runs of their own, paid as any.
-        if let Some(reviews) = t.view.as_ref().and_then(|view| view.read(cx).reviews_told()) {
+        if let Some(reviews) = t.live.view.as_ref().and_then(|view| view.read(cx).reviews_told()) {
             told.push_str(&format!("\n{reviews}"));
         }
         if t.last_active > 0 {
@@ -3803,7 +3803,7 @@ mod tests {
         let repo = dir.join("repo");
         workspace.update(cx, |w, _| {
             for t in &mut w.projects[0].tasks[35..] {
-                t.side = Some(crate::workspace::side::Side { parent: None, ahead: 0, dirty: false, about: None, child: None });
+                t.live.side = Some(crate::workspace::side::Side { parent: None, ahead: 0, dirty: false, about: None, child: None });
             }
             w.open_paused.insert(repo.clone());
         });

@@ -25,8 +25,8 @@ impl Workspace {
     pub(super) fn a_child_s_plan(&mut self, root: &Path, args: &serde_json::Value) -> bool {
         let call = ideae_core::hook::call_of(PLAN_TOOL, args);
         let Some(entry) = self.entry_mut(root) else { return false };
-        let Some(at) = entry.child_plans.iter().position(|(c, _)| *c == call) else { return false };
-        entry.child_plans.remove(at);
+        let Some(at) = entry.live.child_plans.iter().position(|(c, _)| *c == call) else { return false };
+        entry.live.child_plans.remove(at);
         true
     }
 }
@@ -136,12 +136,12 @@ impl Workspace {
         let Some(id) = event.sub.child.clone() else { return };
         let Some(entry) = self.entry_mut(&event.task) else { return };
         // Paused, or gone with its turn: what its dying agent still tells is of none shown.
-        if entry.view.is_none() || entry.children_gone.contains(&id) {
+        if entry.live.view.is_none() || entry.live.children_gone.contains(&id) {
             return;
         }
         // An agent of the harness's own: of no kind, never started (after a turn, Claude Code tells a
         // SubagentStop of one). One known goes on, whatever its later events leave out.
-        if event.sub.kind.is_none() && !entry.children.iter().any(|r| r.child.id == id) {
+        if event.sub.kind.is_none() && !entry.live.children.iter().any(|r| r.child.id == id) {
             return;
         }
         let who = Who::of_tag(event.agent.as_deref());
@@ -154,7 +154,7 @@ impl Workspace {
         {
             self.projects[pi].made_by_agents.insert(made, event.task.clone());
         }
-        if let (Some(file), Some(view)) = (event.file.as_deref().filter(|_| event.event == "PreToolUse"), self.entry_mut(&event.task).and_then(|e| e.view.clone())) {
+        if let (Some(file), Some(view)) = (event.file.as_deref().filter(|_| event.event == "PreToolUse"), self.entry_mut(&event.task).and_then(|e| e.live.view.clone())) {
             view.update(cx, |t, cx| {
                 match who {
                     Who::Main => t.follow_agent("PreToolUse", Some(file)),
@@ -167,18 +167,18 @@ impl Workspace {
         }
         let Some(entry) = self.entry_mut(&event.task) else { return };
         if let (true, None, Some(call)) = (event.event == "PreToolUse" && event.tool() == Some(PLAN_TOOL), event.replayed, &event.call) {
-            entry.child_plans.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(120));
-            entry.child_plans.push((call.clone(), std::time::Instant::now()));
+            entry.live.child_plans.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(120));
+            entry.live.child_plans.push((call.clone(), std::time::Instant::now()));
         }
-        let at = match entry.children.iter().position(|r| r.child.id == id) {
+        let at = match entry.live.children.iter().position(|r| r.child.id == id) {
             Some(at) => at,
             // A stop heard again on a window's return is of this turn (the daemon forgets those of before): shown done.
             None => {
-                entry.children.push(ChildRow::new(who, &id));
-                entry.children.len() - 1
+                entry.live.children.push(ChildRow::new(who, &id));
+                entry.live.children.len() - 1
             }
         };
-        let row = &mut entry.children[at];
+        let row = &mut entry.live.children[at];
         if row.child.kind.is_none() {
             row.child.kind = event.sub.kind.clone();
         }
@@ -225,13 +225,13 @@ impl Workspace {
     /// The task's open subagent tabs told what their rows are now.
     fn tell_child_tabs(&mut self, task: &Path, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(task) else { return };
-        let rows = self.projects[pi].tasks[ti].children.clone();
+        let rows = self.projects[pi].tasks[ti].live.children.clone();
         // Its own tabs, and those of its subagents' worktrees.
         let views: Vec<_> = self.projects[pi]
             .tasks
             .iter()
-            .filter(|t| t.path == task || t.side.as_ref().is_some_and(|s| s.child.as_ref().is_some_and(|c| rows.iter().any(|r| r.child.id == c.id))))
-            .filter_map(|t| t.view.clone())
+            .filter(|t| t.path == task || t.live.side.as_ref().is_some_and(|s| s.child.as_ref().is_some_and(|c| rows.iter().any(|r| r.child.id == c.id))))
+            .filter_map(|t| t.live.view.clone())
             .collect();
         for view in views {
             view.update(cx, |t, cx| t.children_changed(&rows, cx));
@@ -242,9 +242,9 @@ impl Workspace {
     /// agent's task knows it, else as its files tell.
     pub(super) fn show_side_child(&mut self, path: &Path, view: &Entity<TaskView>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(path) else { return };
-        let Some(side) = self.projects[pi].tasks[ti].side.clone() else { return };
+        let Some(side) = self.projects[pi].tasks[ti].live.side.clone() else { return };
         let Some(child) = side.child else { return };
-        let parent = side.parent.and_then(|parent| self.entry_mut(&parent).map(|e| (e.children.iter().find(|r| r.child.id == child.id).cloned(), e.sessions.last().map(|s| s.profile.clone()))));
+        let parent = side.parent.and_then(|parent| self.entry_mut(&parent).map(|e| (e.live.children.iter().find(|r| r.child.id == child.id).cloned(), e.sessions.last().map(|s| s.profile.clone()))));
         let row = match parent {
             Some((Some(known), _)) => known,
             from => {
@@ -266,11 +266,11 @@ impl Workspace {
         match event.event.as_str() {
             "Stop" if !event.sub.waiting.is_empty() => {
                 for waiting in &event.sub.waiting {
-                    let row = match entry.children.iter().position(|r| r.child.id == waiting.id) {
-                        Some(at) => &mut entry.children[at],
+                    let row = match entry.live.children.iter().position(|r| r.child.id == waiting.id) {
+                        Some(at) => &mut entry.live.children[at],
                         None => {
-                            entry.children.push(ChildRow::new(who, &waiting.id));
-                            entry.children.last_mut().expect("pushed")
+                            entry.live.children.push(ChildRow::new(who, &waiting.id));
+                            entry.live.children.last_mut().expect("pushed")
                         }
                     };
                     // Its stop may have come first (each hook is a process of its own): not at work again.
@@ -281,11 +281,11 @@ impl Workspace {
                     row.child.kind = row.child.kind.take().or(waiting.kind.clone());
                     row.child.about = row.child.about.take().or(waiting.about.clone());
                 }
-                entry.waiting.retain(|(w, _)| *w != who);
-                entry.waiting.push((who, event.said.clone()));
+                entry.live.waiting.retain(|(w, _)| *w != who);
+                entry.live.waiting.push((who, event.said.clone()));
                 let n = event.sub.waiting.len();
                 let doing = format!("Waiting for {n} agent{}", if n == 1 { "" } else { "s" });
-                if let Some(view) = entry.view.clone() {
+                if let Some(view) = entry.live.view.clone() {
                     view.update(cx, |t, cx| {
                         if let Some(agent) = t.agent_of_mut(who) {
                             agent.doing = Some(doing);
@@ -304,30 +304,30 @@ impl Workspace {
                 return true;
             }
             "UserPromptSubmit" => {
-                entry.waiting.retain(|(w, _)| *w != who);
+                entry.live.waiting.retain(|(w, _)| *w != who);
                 if !event.sub.automatic && event.replayed.is_none() {
-                    let before = entry.children.len();
-                    if entry.children_gone.len() > 1000 {
-                        entry.children_gone.clear();
+                    let before = entry.live.children.len();
+                    if entry.live.children_gone.len() > 1000 {
+                        entry.live.children_gone.clear();
                     }
-                    let gone = &mut entry.children_gone;
-                    entry.children.retain(|r| {
+                    let gone = &mut entry.live.children_gone;
+                    entry.live.children.retain(|r| {
                         let keep = r.who != who || r.state == ChildState::Running;
                         if !keep {
                             gone.insert(r.child.id.clone());
                         }
                         keep
                     });
-                    if entry.children.len() != before {
+                    if entry.live.children.len() != before {
                         cx.notify();
                     }
                 }
             }
             // At work again (what they reported taken up), whether its harness told a prompt or not.
-            "Stop" | "PreToolUse" | "PostToolUse" => entry.waiting.retain(|(w, _)| *w != who),
+            "Stop" | "PreToolUse" | "PostToolUse" => entry.live.waiting.retain(|(w, _)| *w != who),
             "SessionEnd" => {
-                entry.waiting.retain(|(w, _)| *w != who);
-                for row in entry.children.iter_mut().filter(|r| r.who == who && r.state == ChildState::Running) {
+                entry.live.waiting.retain(|(w, _)| *w != who);
+                for row in entry.live.children.iter_mut().filter(|r| r.who == who && r.state == ChildState::Running) {
                     row.state = ChildState::Interrupted;
                     row.ended = state::now();
                     row.doing = None;
@@ -344,7 +344,7 @@ impl Workspace {
     /// The last of an agent's subagents in the background ended: if it
     /// does not take up what they said soon, its turn is over as it is.
     fn settle_later(&mut self, task: &Path, who: Who, cx: &mut Context<Self>) {
-        let settled = move |e: &TaskEntry| e.waiting.iter().any(|(w, _)| *w == who) && !e.children.iter().any(|r| r.who == who && r.state == ChildState::Running);
+        let settled = move |e: &TaskEntry| e.live.waiting.iter().any(|(w, _)| *w == who) && !e.live.children.iter().any(|r| r.who == who && r.state == ChildState::Running);
         if !self.entry_mut(task).is_some_and(|e| settled(e)) {
             return;
         }
@@ -354,7 +354,7 @@ impl Workspace {
             let _ = this.update(cx, |this, _| {
                 let Some(entry) = this.entry_mut(&task).filter(|e| settled(e)) else { return };
                 // As its harness would have told it: its turn over, with what it said when it ended.
-                let said = entry.waiting.iter().find(|(w, _)| *w == who).and_then(|(_, said)| said.clone());
+                let said = entry.live.waiting.iter().find(|(w, _)| *w == who).and_then(|(_, said)| said.clone());
                 let stop = agent::HookEvent { task: task.clone(), agent: who.tag(), event: "Stop".into(), said, ..Default::default() };
                 let _ = this.hook_tx.try_send(stop);
             });
@@ -368,7 +368,7 @@ impl Workspace {
     pub(super) fn scan_children(&mut self, task: &Path, cx: &mut Context<Self>) {
         let live = self.live_agents(task, cx);
         let Some(entry) = self.entry_mut(task) else { return };
-        if entry.scanning_children {
+        if entry.live.scanning_children {
             return;
         }
         // A remote task's sessions are not listed here: its subagents are those its hooks told of.
@@ -384,15 +384,15 @@ impl Workspace {
                 sessions.push((Who::Question(q.id), q.profile.clone(), id.clone(), q.created));
             }
         }
-        if sessions.is_empty() || (remote && entry.children.is_empty()) {
+        if sessions.is_empty() || (remote && entry.live.children.is_empty()) {
             return;
         }
-        entry.scanning_children = true;
+        entry.live.scanning_children = true;
         let root = entry.path.clone();
-        let mut readers = std::mem::take(&mut entry.child_readers);
+        let mut readers = std::mem::take(&mut entry.live.child_readers);
         // Those its hooks told of, with their transcripts (OpenCode's are listed nowhere else).
-        let told: Vec<(String, PathBuf)> = entry.children.iter().filter(|r| !r.child.transcript.as_os_str().is_empty()).map(|r| (r.child.id.clone(), r.child.transcript.clone())).collect();
-        let gone = entry.children_gone.clone();
+        let told: Vec<(String, PathBuf)> = entry.live.children.iter().filter(|r| !r.child.transcript.as_os_str().is_empty()).map(|r| (r.child.id.clone(), r.child.transcript.clone())).collect();
+        let gone = entry.live.children_gone.clone();
         let read = cx.background_spawn(async move {
             let found = if remote { Vec::new() } else { read_children(&root, &sessions) };
             // Read on: those listed, and one that may be at work and would be (children_found keeps no other).
@@ -421,10 +421,10 @@ impl Workspace {
     fn children_found(&mut self, task: &Path, found: Vec<(Who, Child, bool)>, mut readers: HashMap<String, Reader>, cx: &mut Context<Self>) {
         let live = self.live_agents(task, cx);
         let Some(entry) = self.entry_mut(task) else { return };
-        entry.scanning_children = false;
+        entry.live.scanning_children = false;
         let mut ended = Vec::new();
         for (who, child, by_token) in found {
-            match entry.children.iter_mut().find(|r| r.child.id == child.id) {
+            match entry.live.children.iter_mut().find(|r| r.child.id == child.id) {
                 Some(row) => {
                     if child.finished && row.state == ChildState::Running {
                         row.state = ChildState::Done;
@@ -441,16 +441,16 @@ impl Workspace {
                 }
                 // One not heard of: at work for an agent at work (its hooks
                 // came before ideae listened, or there are none).
-                None if !child.finished && live.contains(&who) && !entry.children_gone.contains(&child.id) => {
-                    entry.children.push(ChildRow { by_token, ..ChildRow::of(who, child, ChildState::Running) });
+                None if !child.finished && live.contains(&who) && !entry.live.children_gone.contains(&child.id) => {
+                    entry.live.children.push(ChildRow { by_token, ..ChildRow::of(who, child, ChildState::Running) });
                 }
                 None => {}
             }
         }
         // What their transcripts tell: the files they changed, what they
         // cost, and what one does that has no hooks.
-        readers.retain(|id, _| entry.children.iter().any(|r| r.child.id == *id));
-        for row in entry.children.iter_mut() {
+        readers.retain(|id, _| entry.live.children.iter().any(|r| r.child.id == *id));
+        for row in entry.live.children.iter_mut() {
             let Some(reader) = readers.get(&row.child.id) else { continue };
             row.files.clone_from(&reader.files);
             row.spent.clone_from(&reader.spent);
@@ -468,7 +468,7 @@ impl Workspace {
                 }
             }
         }
-        entry.child_readers = readers;
+        entry.live.child_readers = readers;
         // Their end read from their files, not told by a hook: their agent's wait may be over.
         for who in ended {
             self.settle_later(task, who, cx);
@@ -481,12 +481,12 @@ impl Workspace {
     /// The task's agents at work: at a turn, or waiting for their subagents.
     fn live_agents(&mut self, task: &Path, cx: &App) -> Vec<Who> {
         let Some(entry) = self.entry_mut(task) else { return Vec::new() };
-        let Some(view) = entry.view.clone() else { return Vec::new() };
+        let Some(view) = entry.live.view.clone() else { return Vec::new() };
         let t = view.read(cx);
         [Who::Main]
             .into_iter()
             .chain(entry.questions.iter().filter(|q| q.closed == 0).map(|q| Who::Question(q.id)))
-            .filter(|w| entry.waiting.iter().any(|(x, _)| x == w) || t.agent_of(*w).is_some_and(|a| a.status == agent::AgentStatus::Working))
+            .filter(|w| entry.live.waiting.iter().any(|(x, _)| x == w) || t.agent_of(*w).is_some_and(|a| a.status == agent::AgentStatus::Working))
             .collect()
     }
 
@@ -494,10 +494,10 @@ impl Workspace {
     /// saying): not at work any more.
     fn end_orphans(&mut self, task: &Path, cx: &mut Context<Self>) {
         let Some(entry) = self.entry_mut(task) else { return };
-        if !entry.children.iter().any(|r| r.state == ChildState::Running) {
+        if !entry.live.children.iter().any(|r| r.state == ChildState::Running) {
             return;
         }
-        let view = entry.view.clone();
+        let view = entry.live.view.clone();
         let gone = |who: Who| match &view {
             None => true,
             Some(view) => match who {
@@ -505,12 +505,12 @@ impl Workspace {
                 who => view.read(cx).agent_of(who).is_none_or(|a| a.status == agent::AgentStatus::Exited),
             },
         };
-        let orphans: Vec<Who> = entry.children.iter().filter(|r| r.state == ChildState::Running).map(|r| r.who).filter(|w| gone(*w)).collect();
+        let orphans: Vec<Who> = entry.live.children.iter().filter(|r| r.state == ChildState::Running).map(|r| r.who).filter(|w| gone(*w)).collect();
         if orphans.is_empty() {
             return;
         }
-        entry.waiting.retain(|(w, _)| !orphans.contains(w));
-        for row in entry.children.iter_mut().filter(|r| r.state == ChildState::Running && orphans.contains(&r.who)) {
+        entry.live.waiting.retain(|(w, _)| !orphans.contains(w));
+        for row in entry.live.children.iter_mut().filter(|r| r.state == ChildState::Running && orphans.contains(&r.who)) {
             row.state = ChildState::Interrupted;
             row.ended = state::now();
             row.doing = None;
@@ -529,8 +529,8 @@ impl Workspace {
             .iter()
             .flat_map(|p| p.tasks.iter())
             .filter(|t| {
-                let codex_works = |who: Who, profile: &str| profiles.iter().any(|p| p == profile) && t.view.as_ref().is_some_and(|v| v.read(cx).agent_of(who).is_some_and(|a| a.status == agent::AgentStatus::Working));
-                t.children.iter().any(|r| r.state == ChildState::Running)
+                let codex_works = |who: Who, profile: &str| profiles.iter().any(|p| p == profile) && t.live.view.as_ref().is_some_and(|v| v.read(cx).agent_of(who).is_some_and(|a| a.status == agent::AgentStatus::Working));
+                t.live.children.iter().any(|r| r.state == ChildState::Running)
                     || (!crate::hosts::is_remote(&t.path)
                         && (t.sessions.last().is_some_and(|s| codex_works(Who::Main, &s.profile)) || t.questions.iter().filter(|q| q.closed == 0).any(|q| codex_works(Who::Question(q.id), &q.profile))))
             })
@@ -579,14 +579,14 @@ impl Workspace {
 
     /// The rows under an agent's: its subagents to show.
     pub fn children_of(&self, pi: usize, ti: usize, who: Who) -> Vec<&ChildRow> {
-        self.projects[pi].tasks[ti].children.iter().filter(|r| r.who == who).collect()
+        self.projects[pi].tasks[ti].live.children.iter().filter(|r| r.who == who).collect()
     }
 
     /// Opens a subagent's transcript in its task.
     pub fn open_child(&mut self, task: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.entry_mut(task).and_then(|e| e.children.iter().find(|r| r.child.id == id).cloned()) else { return };
+        let Some(row) = self.entry_mut(task).and_then(|e| e.live.children.iter().find(|r| r.child.id == id).cloned()) else { return };
         self.switch_for_tab(task, window, cx);
-        if let Some(view) = self.entry_mut(task).and_then(|e| e.view.clone()) {
+        if let Some(view) = self.entry_mut(task).and_then(|e| e.live.view.clone()) {
             view.update(cx, |t, cx| t.open_child(row, window, cx));
         }
     }
@@ -706,8 +706,8 @@ mod tests {
         };
         let hook = |event: &str| HookEvent { task: repo.clone(), event: event.into(), ..Default::default() };
         let of = |event: &str, child: &str| HookEvent { sub: Sub { child: Some(child.into()), kind: Some("Explore".into()), ..Default::default() }, ..hook(event) };
-        let status = |cx: &mut gpui_kit::TestAppContext| workspace.update(cx, |w, cx| w.projects[0].tasks[0].view.as_ref().map(|v| (v.read(cx).agent.status.clone(), v.read(cx).agent.doing.clone())));
-        let rows = |cx: &mut gpui_kit::TestAppContext| workspace.update(cx, |w, _| w.projects[0].tasks[0].children.iter().map(|r| (r.child.id.clone(), r.state, r.child.about.clone(), r.doing.clone())).collect::<Vec<_>>());
+        let status = |cx: &mut gpui_kit::TestAppContext| workspace.update(cx, |w, cx| w.projects[0].tasks[0].live.view.as_ref().map(|v| (v.read(cx).agent.status.clone(), v.read(cx).agent.doing.clone())));
+        let rows = |cx: &mut gpui_kit::TestAppContext| workspace.update(cx, |w, _| w.projects[0].tasks[0].live.children.iter().map(|r| (r.child.id.clone(), r.state, r.child.about.clone(), r.doing.clone())).collect::<Vec<_>>());
 
         step(cx, &mut |w, window, cx| w.switch(&repo, window, cx));
         wait(cx, "the task's view", &mut |cx| status(cx).is_some());
@@ -755,12 +755,12 @@ mod tests {
         step(cx, &mut |w, window, cx| w.open_child(&repo, "c1", window, cx));
         let entries = |cx: &mut gpui_kit::TestAppContext| {
             workspace.update(cx, |w, cx| {
-                let view = w.projects[0].tasks[0].view.clone().unwrap();
+                let view = w.projects[0].tasks[0].live.view.clone().unwrap();
                 view.read(cx).child_entries(cx)
             })
         };
         wait(cx, "its transcript in its tab", &mut |cx| entries(cx) == Some(2));
-        assert_eq!(workspace.update(cx, |w, cx| w.projects[0].tasks[0].view.as_ref().unwrap().read(cx).front_row(cx)), crate::task::FrontRow::Child(crate::task::child_key("c1")));
+        assert_eq!(workspace.update(cx, |w, cx| w.projects[0].tasks[0].live.view.as_ref().unwrap().read(cx).front_row(cx)), crate::task::FrontRow::Child(crate::task::child_key("c1")));
         // It grows: read on.
         let more = serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"one"}]}});
         let edit = serde_json::json!({"type":"assistant","message":{"id":"m2","model":"claude-haiku-5-5","usage":{"input_tokens":1500,"output_tokens":500},"content":[{"type":"tool_use","id":"e1","name":"Edit","input":{"file_path":repo.join("f.txt"),"old_string":"one","new_string":"two"}}]}});
@@ -772,17 +772,17 @@ mod tests {
         // What it changed and what it cost, as its transcript tells: in its tab.
         let shown = |cx: &mut gpui_kit::TestAppContext| {
             workspace.update(cx, |w, cx| {
-                let view = w.projects[0].tasks[0].view.clone().unwrap();
+                let view = w.projects[0].tasks[0].live.view.clone().unwrap();
                 view.read(cx).child_rows(cx).into_iter().next().map(|r| (r.files.clone(), r.cost()))
             })
         };
         assert_eq!(shown(cx), Some((vec![repo.join("f.txt").display().to_string()], Some("2k tokens".to_string()))), "a subscription's: tokens, not money");
         // Kept for a restart: opened again as it was.
-        let saved = workspace.update(cx, |w, cx| w.projects[0].tasks[0].view.as_ref().unwrap().read(cx).session(cx));
+        let saved = workspace.update(cx, |w, cx| w.projects[0].tasks[0].live.view.as_ref().unwrap().read(cx).session(cx));
         let tab = saved.tabs.iter().find(|t| t.kind == "child").expect("its tab saved");
         assert_eq!(tab.child.as_ref().map(|c| c.id.as_str()), Some("c1"));
         step(cx, &mut |w, window, cx| {
-            let view = w.projects[0].tasks[0].view.clone().unwrap();
+            let view = w.projects[0].tasks[0].live.view.clone().unwrap();
             view.update(cx, |t, cx| {
                 t.close_child_tabs(window, cx);
                 assert_eq!(t.child_entries(cx), None);
@@ -810,7 +810,7 @@ mod tests {
         step(cx, &mut |w, window, cx| w.on_hook(of("SubagentStop", "c2"), window, cx));
         cx.executor().advance_clock(super::TAKEN_UP + std::time::Duration::from_secs(1));
         wait(cx, "the turn over", &mut |cx| status(cx).is_some_and(|s| s.0 == AgentStatus::Done));
-        let said = workspace.update(cx, |w, cx| w.projects[0].tasks[0].view.as_ref().unwrap().read(cx).agent.said.as_ref().map(|s| s.whole.to_string()));
+        let said = workspace.update(cx, |w, cx| w.projects[0].tasks[0].live.view.as_ref().unwrap().read(cx).agent.said.as_ref().map(|s| s.whole.to_string()));
         assert_eq!(said.as_deref(), Some("Started the tests."));
         assert!(!workspace.update(cx, |w, _| w.children_polling), "none at work: no polling, and the next one starts it again");
         // Its stop heard before the turn's end that still lists it (two processes): not at work again, and the turn over.
@@ -905,13 +905,13 @@ mod tests {
         assert!(std::process::Command::new("git").args(["worktree", "add", "-q", "-b", "agent-c6"]).arg(&own).current_dir(&repo).status().unwrap().success());
         step(cx, &mut |w, window, cx| w.sync_worktrees(window, cx));
         wait(cx, "its worktree under the task", &mut |cx| {
-            workspace.update(cx, |w, _| w.projects[0].tasks.iter().any(|t| t.path == own && t.label() == "Try the other parser" && t.side.as_ref().is_some_and(|s| s.child.is_some())))
+            workspace.update(cx, |w, _| w.projects[0].tasks.iter().any(|t| t.path == own && t.label() == "Try the other parser" && t.live.side.as_ref().is_some_and(|s| s.child.is_some())))
         });
         step(cx, &mut |w, window, cx| w.switch(&own, window, cx));
         let side_tab = |cx: &mut gpui_kit::TestAppContext| {
             workspace.update(cx, |w, cx| {
                 let t = w.projects[0].tasks.iter().find(|t| t.path == own)?;
-                let view = t.view.as_ref()?.read(cx);
+                let view = t.live.view.as_ref()?.read(cx);
                 Some((view.child_entries(cx), view.front_row(cx), !t.sessions.is_empty()))
             })
         };
@@ -924,13 +924,13 @@ mod tests {
         step(cx, &mut |w, window, cx| w.stop(&repo, window, cx));
         workspace.update(cx, |w, _| {
             let t = &w.projects[0].tasks[0];
-            assert!(t.view.is_none() && t.children.is_empty(), "no subagents of a paused task");
-            assert!(t.children_gone.contains("c4"));
+            assert!(t.live.view.is_none() && t.live.children.is_empty(), "no subagents of a paused task");
+            assert!(t.live.children_gone.contains("c4"));
         });
         // What its dying agent still tells of them: none back.
         step(cx, &mut |w, window, cx| w.on_hook(of("PreToolUse", "c4"), window, cx));
         step(cx, &mut |w, window, cx| w.on_hook(of("SubagentStart", "c9"), window, cx));
-        workspace.update(cx, |w, _| assert!(w.projects[0].tasks[0].children.is_empty() && w.projects[0].tasks[0].waiting.is_empty(), "none back, nothing waited for"));
+        workspace.update(cx, |w, _| assert!(w.projects[0].tasks[0].live.children.is_empty() && w.projects[0].tasks[0].live.waiting.is_empty(), "none back, nothing waited for"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

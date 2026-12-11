@@ -59,7 +59,7 @@ impl Workspace {
         if !self.task_in_space(pi, ti) {
             return false;
         }
-        if self.projects[pi].tasks[ti].busy.as_deref() == Some(super::archive_ui::ARCHIVING) {
+        if self.projects[pi].tasks[ti].live.busy.as_deref() == Some(super::archive_ui::ARCHIVING) {
             return false;
         }
         let Some(presenting) = &self.presenting else { return true };

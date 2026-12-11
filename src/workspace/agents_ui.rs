@@ -132,7 +132,7 @@ impl Workspace {
     /// As `task_profile`, for a row the list has in hand.
     pub fn task_profile_at(&self, pi: usize, ti: usize, cx: &App) -> Option<agents::Profile> {
         let t = self.projects.get(pi)?.tasks.get(ti)?;
-        if let Some(launch) = t.view.as_ref().and_then(|v| v.read(cx).agent.launch.clone()) {
+        if let Some(launch) = t.live.view.as_ref().and_then(|v| v.read(cx).agent.launch.clone()) {
             return Some(launch.profile);
         }
         let last = t.sessions.last().map(|s| s.profile.clone()).unwrap_or_default();
@@ -186,7 +186,7 @@ impl Workspace {
     fn task_session(&self, path: &Path, cx: &App) -> Option<String> {
         let (pi, ti) = self.find(path)?;
         let t = &self.projects[pi].tasks[ti];
-        let launched = t.view.as_ref().and_then(|v| v.read(cx).agent.launch.as_ref().and_then(|l| l.session_id()));
+        let launched = t.live.view.as_ref().and_then(|v| v.read(cx).agent.launch.as_ref().and_then(|l| l.session_id()));
         launched.or_else(|| t.sessions.last().and_then(|s| s.id.clone()))
     }
 
@@ -200,7 +200,7 @@ impl Workspace {
         let Some((pi, ti)) = self.find(path) else { return };
         let t = &self.projects[pi].tasks[ti];
         let (title, prompt, base) = (t.label(), t.prompt.clone(), Some(t.base.clone()).filter(|b| !b.is_empty()));
-        let said = t.view.as_ref().and_then(|v| v.read(cx).agent.said.as_ref().map(|s| s.whole.to_string()));
+        let said = t.live.view.as_ref().and_then(|v| v.read(cx).agent.said.as_ref().map(|s| s.whole.to_string()));
         let who = t.session_ref();
         let unasked = !t.group.is_empty();
         let before_name = before.map_or_else(|| "another agent".to_string(), |p| p.name);
@@ -226,7 +226,7 @@ impl Workspace {
                 };
                 entry.sessions.push(state::AgentSession { profile: profile.id.clone(), id: session.clone(), started: state::now() });
                 let launch = agents::Launch { unasked, ..agents::Launch::new(profile.clone(), start, crate::hosts::split(&root).map(|(host, _)| host)) };
-                let view = match entry.view.clone() {
+                let view = match entry.live.view.clone() {
                     Some(view) => view,
                     None => {
                         // Not running: it starts with the new agent, in a new
@@ -385,14 +385,14 @@ mod tests {
         workspace.update(cx, |w, cx| {
             let t = &w.projects[0].work()[0];
             assert_eq!(t.sessions.iter().map(|s| s.id.clone().unwrap_or_default()).collect::<Vec<_>>(), [id.clone(), "after-clear".to_string()], "the session before the clear stays in the history");
-            let again = t.view.as_ref().unwrap().read(cx).agent.launch.as_ref().unwrap().again().command();
+            let again = t.live.view.as_ref().unwrap().read(cx).agent.launch.as_ref().unwrap().again().command();
             assert!(again.contains("--resume after-clear"), "{again}");
             assert_eq!(w.snapshot(cx).projects[0].tasks.iter().find(|t| !t.main).unwrap().sessions.last().and_then(|s| s.id.as_deref()), Some("after-clear"), "kept in the state");
         });
 
         // A's turn over, out of sight: its agent is stopped, its tab says so,
         // and coming into view it resumes the same session.
-        let view_a = workspace.update(cx, |w, _| w.projects[0].work()[0].view.clone().unwrap());
+        let view_a = workspace.update(cx, |w, _| w.projects[0].work()[0].live.view.clone().unwrap());
         let hear = |cx: &mut gpui_kit::TestAppContext, event: &str, call: Option<&str>| {
             let event = HookEvent { task: a.clone(), agent: None, event: event.into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, sub: Default::default(), worktree: None, call: call.map(str::to_string), plan: None };
             step(cx, &mut |w, window, cx| w.on_hook(event.clone(), window, cx));
@@ -420,13 +420,13 @@ mod tests {
         saved.left_active = Some(saved.tabs.len() - 1);
         step(cx, &mut |w, _, cx| {
             let entry = w.entry_mut(&a).unwrap();
-            if let Some(view) = entry.view.take() {
+            if let Some(view) = entry.live.view.take() {
                 view.update(cx, |t, cx| t.shut_down_at_quit(cx));
             }
             entry.session = saved.clone();
         });
         step(cx, &mut |w, window, cx| w.switch(&a, window, cx));
-        let view_a = workspace.update(cx, |w, _| w.projects[0].work()[0].view.clone().unwrap());
+        let view_a = workspace.update(cx, |w, _| w.projects[0].work()[0].live.view.clone().unwrap());
         cx.run_until_parked();
         assert!(asleep(cx, &view_a), "shown on a file, its agent sleeps on");
         step(cx, &mut |w, window, cx| {
@@ -454,11 +454,11 @@ mod tests {
         assert!(!asleep(cx, &view_a), "a timer keeps it running");
 
         // B tells nothing: it is seen to work while it writes, and to be done at the bell.
-        wait(cx, "B guessed at work", &mut |cx| workspace.update(cx, |w, cx| w.projects[0].work()[1].view.as_ref().unwrap().read(cx).agent.status == AgentStatus::Working));
+        wait(cx, "B guessed at work", &mut |cx| workspace.update(cx, |w, cx| w.projects[0].work()[1].live.view.as_ref().unwrap().read(cx).agent.status == AgentStatus::Working));
         std::fs::write(&finish, "").unwrap();
         wait(cx, "B guessed done", &mut |cx| {
             workspace.update(cx, |w, cx| {
-                let v = w.projects[0].work()[1].view.as_ref().unwrap().read(cx);
+                let v = w.projects[0].work()[1].live.view.as_ref().unwrap().read(cx);
                 v.agent.status == AgentStatus::Done && v.agent.guessed
             })
         });

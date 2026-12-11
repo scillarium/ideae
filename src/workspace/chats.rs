@@ -206,7 +206,7 @@ impl Workspace {
 
     /// Delete…: asked first. Archive keeps a chat; this does not.
     pub fn delete_chat_dialog(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((pi, ti)) = self.find(path).filter(|&(pi, ti)| self.projects[pi].chats && self.projects[pi].tasks[ti].busy.is_none()) else { return };
+        let Some((pi, ti)) = self.find(path).filter(|&(pi, ti)| self.projects[pi].chats && self.projects[pi].tasks[ti].live.busy.is_none()) else { return };
         let title = self.projects[pi].tasks[ti].label();
         let (this, path) = (cx.weak_entity(), path.to_path_buf());
         window.open_alert_dialog(cx, move |dialog, _, _| {
@@ -226,12 +226,12 @@ impl Workspace {
     /// The chat's agent ended, its folder moved to the system's trash, then
     /// git's record of it and its branch gone. No trash (Windows): it stays.
     pub fn delete_chat(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_chat(path) || self.find(path).is_some_and(|(pi, ti)| self.projects[pi].tasks[ti].busy.is_some()) {
+        if !self.is_chat(path) || self.find(path).is_some_and(|(pi, ti)| self.projects[pi].tasks[ti].live.busy.is_some()) {
             return;
         }
         self.stop(path, window, cx);
         let Some(entry) = self.entry_mut(path) else { return };
-        entry.busy = Some("deleting…".into());
+        entry.live.busy = Some("deleting…".into());
         let (branch, title) = (entry.branch.clone(), entry.label());
         cx.notify();
         let path = path.to_path_buf();
@@ -261,7 +261,7 @@ impl Workspace {
                     }
                     Err(e) => {
                         if let Some(entry) = this.entry_mut(&path) {
-                            entry.busy = None;
+                            entry.live.busy = None;
                         }
                         window.push_notification(Notification::error(e).title("The chat was not deleted"), cx);
                     }
@@ -279,7 +279,7 @@ impl Workspace {
         if !self.projects[pi].chats || entry.title != UNTITLED {
             return;
         }
-        let said = entry.view.as_ref().and_then(|v| v.read(cx).agent.said.as_ref().map(|s| s.whole.to_string()));
+        let said = entry.live.view.as_ref().and_then(|v| v.read(cx).agent.said.as_ref().map(|s| s.whole.to_string()));
         let asked = entry.prompt.clone();
         let Some(said) = said.filter(|_| self.naming_tasks.insert(path.to_path_buf())) else { return };
         let path = path.to_path_buf();
@@ -454,7 +454,7 @@ impl Workspace {
             branch: branch.clone(),
             title: title.clone(),
             last_active: state::now(),
-            busy: Some("creating…".into()),
+            live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
             prompt,
             created: state::now(),
             agent: profile.id.clone(),
@@ -489,7 +489,7 @@ impl Workspace {
                 match made {
                     Ok((told, copied, chat_branch)) => {
                         if let Some(entry) = this.entry_mut(&task) {
-                            entry.busy = None;
+                            entry.live.busy = None;
                         }
                         if let Some(told) = told {
                             window.push_notification(Notification::info(told).title("On a branch there was already").autohide(false), cx);
@@ -498,7 +498,7 @@ impl Workspace {
                         this.task_made(&task, window, cx);
                         let there = format!("a task of its own, in a worktree made for it, {}, on branch {}; you may change files here", task.display(), this.entry_mut(&task).map(|e| e.branch.clone()).unwrap_or_default());
                         let told = told_moved(&from, &name, &there, &copied, &files_dest(&task, &chat_branch));
-                        if let Some(view) = this.entry_mut(&task).and_then(|e| e.view.clone()) {
+                        if let Some(view) = this.entry_mut(&task).and_then(|e| e.live.view.clone()) {
                             view.update(cx, |t, cx| t.queue_prompt(told, true, window, cx));
                         }
                         this.chat_gone(&from, format!("{name}: {title}"), window, cx);

@@ -38,7 +38,7 @@ impl Workspace {
     /// The task's Push held: its reviewer asked, in view.
     pub(super) fn review_before_push(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(root) else { return };
-        let Some(view) = self.projects[pi].tasks[ti].view.clone() else { return };
+        let Some(view) = self.projects[pi].tasks[ti].live.view.clone() else { return };
         let (steps, check) = view.read_with(cx, |t, _| (t.steps_standing(), t.check_told()));
         let prompt = review_prompt(&steps, &self.projects[pi].values().base, &check);
         self.start_reviewer(root, prompt, "Review before push".to_string(), false, window, cx);
@@ -53,7 +53,7 @@ impl Workspace {
         let reviewer = self.projects[pi].values().reviewer.trim().to_string();
         let profile = if reviewer.is_empty() { self.find(root).and_then(|(pi, ti)| self.projects[pi].tasks[ti].sessions.last()).map(|s| s.profile.clone()).unwrap_or_default() } else { reviewer };
         let then: questions::AskedThen = Box::new(move |this: &mut Workspace, path: &Path, asked: Option<u32>, window: &mut Window, cx: &mut Context<Workspace>| {
-            let Some(view) = this.find(path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].view.clone()) else { return };
+            let Some(view) = this.find(path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].live.view.clone()) else { return };
             let before = view.update(cx, |t, cx| t.reviewer_asked(asked, cx));
             if let Some(before) = before.filter(|before| Some(*before) != asked) {
                 this.close_question(path, before, window, cx);

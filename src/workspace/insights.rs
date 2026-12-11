@@ -403,7 +403,7 @@ impl Workspace {
     pub(super) fn note_ci(&mut self, task: &Path, pr: Option<&crate::pr::Pr>) {
         use crate::pr::Checks;
         let Some(pr) = pr.filter(|pr| matches!(pr.checks, Checks::Passed | Checks::Failed)) else { return };
-        let before = self.entry_mut(task).and_then(|e| e.pr.clone());
+        let before = self.entry_mut(task).and_then(|e| e.live.pr.clone());
         if before.is_some_and(|b| b.checks == pr.checks && b.failed == pr.failed) {
             return;
         }

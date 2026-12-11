@@ -140,7 +140,7 @@ impl Render for Workspace {
         let rail = self.sidebar_is_rail() || window.viewport_size().width < RAIL_WINDOW;
         // The agent's head says what the list calls the task in view.
         if let Some((pi, ti)) = self.active.as_ref().and_then(|a| self.find(a)) {
-            if let Some(view) = self.projects[pi].tasks[ti].view.as_ref() {
+            if let Some(view) = self.projects[pi].tasks[ti].live.view.as_ref() {
                 let title = self.task_title(pi, ti, cx);
                 let view = view.read(cx);
                 if view.list_title.borrow().as_ref() != title.as_str() {

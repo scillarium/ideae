@@ -36,7 +36,7 @@ impl Workspace {
                     l.url = url.clone();
                 }
                 ticket.url = url;
-                if let Some(view) = &t.view {
+                if let Some(view) = &t.live.view {
                     let links = t.links.clone();
                     view.update(cx, |v, _| v.links = links);
                 }
@@ -61,7 +61,7 @@ impl Workspace {
             return cx.open_url(url);
         }
         self.switch(path, window, cx);
-        match self.find(path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].view.clone()) {
+        match self.find(path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].live.view.clone()) {
             Some(view) => view.update(cx, |t, cx| t.show_page(url, true, window, cx)),
             // Not open (its host away): the system's browser, not nothing.
             None => cx.open_url(url),
@@ -126,7 +126,7 @@ impl Workspace {
             }
         }
         let links = t.links.clone();
-        if let Some(view) = t.view.clone() {
+        if let Some(view) = t.live.view.clone() {
             view.update(cx, |v, _| v.links = links);
         }
         self.save_later(cx);
@@ -174,7 +174,7 @@ impl Workspace {
             path: placeholder.clone(),
             title: format!("#{number}"),
             last_active: crate::state::now(),
-            busy: Some(format!("fetching #{number}…").into()),
+            live: super::TaskLive { busy: Some(format!("fetching #{number}…").into()), ..Default::default() },
             created: crate::state::now(),
             agent: super::agents_ui::pick_profile(agents.first().map_or("", String::as_str)),
             links: vec![crate::state::TaskLink { what: "pr".into(), key: format!("#{number}"), url: url.clone(), ..Default::default() }],
@@ -209,13 +209,13 @@ impl Workspace {
                         t.branch = branch;
                         // Its number is in its link, shown under it.
                         t.title = if info.title.trim().is_empty() { format!("#{number}") } else { info.title.trim().to_string() };
-                        t.busy = None;
+                        t.live.busy = None;
                         t.prompt = prompt.clone();
-                        t.pr = Some(info.pr.clone());
+                        t.live.pr = Some(info.pr.clone());
                         t.set_pr_link(&info.pr);
                         this.switch(&dir, window, cx);
                         this.task_made(&dir, window, cx);
-                        if let Some(view) = this.entry_mut(&dir).and_then(|e| e.view.clone()) {
+                        if let Some(view) = this.entry_mut(&dir).and_then(|e| e.live.view.clone()) {
                             let send = crate::state::settings().send_new_prompt || given;
                             view.update(cx, |t, cx| t.queue_prompt(prompt, send, window, cx));
                         }
@@ -241,7 +241,7 @@ impl Workspace {
     pub(super) fn move_made_task(&mut self, placeholder: &std::path::Path, dir: &std::path::Path) -> Option<&mut super::TaskEntry> {
         self.find(placeholder)?;
         for p in &mut self.projects {
-            p.tasks.retain(|t| t.path != dir || t.view.is_some() || t.busy.is_some());
+            p.tasks.retain(|t| t.path != dir || t.live.view.is_some() || t.live.busy.is_some());
         }
         let (pi, ti) = self.find(placeholder)?;
         let t = &mut self.projects[pi].tasks[ti];
@@ -347,7 +347,7 @@ impl Workspace {
         let since = crate::local_time::at(now, 0, 0);
         let mut rows: Vec<(String, String)> = Vec::new();
         for p in self.projects.iter().enumerate().filter(|(pi, _)| self.in_space(*pi)).map(|(_, p)| p) {
-            for t in p.tasks.iter().filter(|t| !t.main && t.side.is_none() && (t.last_active >= since || t.done_at >= since)) {
+            for t in p.tasks.iter().filter(|t| !t.main && t.live.side.is_none() && (t.last_active >= since || t.done_at >= since)) {
                 rows.push((t.ticket().map(|l| l.key.clone()).unwrap_or_default(), standup_line(t)));
             }
         }
@@ -560,7 +560,7 @@ fn standup_line(t: &super::TaskEntry) -> String {
         Some(l) => format!("[{}]({}){}", l.key, l.url, title.strip_prefix(&l.key).unwrap_or(&format!(" {title}"))),
         None => title,
     };
-    match &t.pr {
+    match &t.live.pr {
         Some(pr) => format!("{title} · [{}]({})", pr.label(), pr.url),
         None => title,
     }

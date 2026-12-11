@@ -34,21 +34,8 @@ pub struct TaskEntry {
     pub last_active: u64,
     /// The tabs to open when the task starts again.
     session: TaskSession,
-    /// Running: its terminals, agent and editors. Kept while it is out of
-    /// view, so coming back finds everything as it was.
-    pub view: Option<Entity<TaskView>>,
-    /// A git operation on it is running (creating, deleting).
-    pub busy: Option<SharedString>,
-    /// When it was last in view, this run; its language servers sleep after
-    /// a while out of view.
-    pub left_view: Option<std::time::Instant>,
-    /// Its pull request, and when `gh` was last asked.
-    pub pr: Option<crate::pr::Pr>,
-    pub pr_checked: Option<std::time::Instant>,
     /// Ports of `.ideae.toml` services: base + 100 × this; 0 for main.
     pub port_slot: u32,
-    /// Locked worktree (`git worktree lock`) whose locker is gone.
-    pub locked: Option<String>,
     /// One of several tries at the same task (variants.rs): the group
     /// they share (empty for a task on its own), its number there, and
     /// what its agent alone was told on top of the prompt.
@@ -66,24 +53,6 @@ pub struct TaskEntry {
     pub seen_at: u64,
     /// The commit a variant was made from: what its diff is counted against.
     pub base: String,
-    /// Where its worktree is when not on its branch, which stays the task's
-    /// (`branch`): read from git, not saved.
-    pub head: Option<git::Head>,
-    /// A worktree an agent made for itself (side.rs), not a task of the user's.
-    pub side: Option<side::Side>,
-    /// Subagents its agents started, while they matter (children.rs): not saved.
-    pub children: Vec<children::ChildRow>,
-    /// Its agents whose turn ended with subagents at work in the background.
-    /// With what each said when its turn ended.
-    pub waiting: Vec<(crate::task::Who, Option<String>)>,
-    pub scanning_children: bool,
-    /// Subagents put away (done before a prompt of yours): not listed again from their files.
-    pub children_gone: std::collections::HashSet<String>,
-    /// Its listed subagents' transcripts, read as far as they were, by id.
-    pub child_readers: std::collections::HashMap<String, ideae_core::children::Reader>,
-    /// ideae's update_plan called by a subagent (its hook came first): the
-    /// calls' prints, not taken for the task's plan when they come.
-    pub child_plans: Vec<(String, std::time::Instant)>,
     /// The agent chosen when it was made, by profile id; empty for its
     /// project's or the default.
     pub agent: String,
@@ -117,6 +86,44 @@ pub struct TaskEntry {
     /// A chat's (a task of no project, chats.rs): the space it was started
     /// in, by id; none, and it is seen in All alone.
     pub chat_space: Option<String>,
+    /// What this run has of it and nothing saves: kept whole when another
+    /// window changes what is saved (`take_saved`).
+    pub live: TaskLive,
+}
+
+#[derive(Default)]
+pub struct TaskLive {
+    /// Running: its terminals, agent and editors. Kept while it is out of
+    /// view, so coming back finds everything as it was.
+    pub view: Option<Entity<TaskView>>,
+    /// A git operation on it is running (creating, deleting).
+    pub busy: Option<SharedString>,
+    /// When it was last in view, this run; its language servers sleep after
+    /// a while out of view.
+    pub left_view: Option<std::time::Instant>,
+    /// Its pull request, and when `gh` was last asked.
+    pub pr: Option<crate::pr::Pr>,
+    pub pr_checked: Option<std::time::Instant>,
+    /// Locked worktree (`git worktree lock`) whose locker is gone.
+    pub locked: Option<String>,
+    /// Where its worktree is when not on its branch, which stays the task's
+    /// (`branch`): read from git, not saved.
+    pub head: Option<git::Head>,
+    /// A worktree an agent made for itself (side.rs), not a task of the user's.
+    pub side: Option<side::Side>,
+    /// Subagents its agents started, while they matter (children.rs): not saved.
+    pub children: Vec<children::ChildRow>,
+    /// Its agents whose turn ended with subagents at work in the background.
+    /// With what each said when its turn ended.
+    pub waiting: Vec<(crate::task::Who, Option<String>)>,
+    pub scanning_children: bool,
+    /// Subagents put away (done before a prompt of yours): not listed again from their files.
+    pub children_gone: std::collections::HashSet<String>,
+    /// Its listed subagents' transcripts, read as far as they were, by id.
+    pub child_readers: std::collections::HashMap<String, ideae_core::children::Reader>,
+    /// ideae's update_plan called by a subagent (its hook came first): the
+    /// calls' prints, not taken for the task's plan when they come.
+    pub child_plans: Vec<(String, std::time::Instant)>,
 }
 
 impl TaskEntry {
@@ -136,12 +143,6 @@ impl TaskEntry {
                     }
                     session
                 },
-                view: None,
-                busy: None,
-                locked: None,
-                left_view: None,
-                pr: None,
-                pr_checked: None,
                 port_slot: t.port_slot,
                 group: t.group.clone(),
                 variant: t.variant,
@@ -151,14 +152,7 @@ impl TaskEntry {
                 done_at: t.done_at,
                 seen_at: t.seen_at,
                 base: t.base.clone(),
-                head: None,
-                side: None,
-                children: Vec::new(),
-                waiting: Vec::new(),
-                scanning_children: false,
-                children_gone: Default::default(),
-                child_readers: Default::default(),
-                child_plans: Vec::new(),
+                live: TaskLive::default(),
                 agent: t.agent.clone(),
                 choices: t.choices.clone(),
                 sessions: t.sessions.clone(),
@@ -185,26 +179,19 @@ impl TaskEntry {
         session.viewed = t.session.viewed.clone();
         session.bookmarks = t.session.bookmarks.clone();
         again.session = session;
-        again.view = self.view.take();
-        again.busy = self.busy.take();
-        again.left_view = self.left_view.take();
-        again.pr = self.pr.take();
-        again.pr_checked = self.pr_checked.take();
-        again.locked = self.locked.take();
-        again.head = self.head.take();
-        again.side = self.side.take();
+        again.live = std::mem::take(&mut self.live);
         *self = again;
     }
 
     /// Its agent, terminals and servers stopped (Pause), or not started in
     /// this run: no view, nothing under way.
     pub fn paused(&self) -> bool {
-        self.view.is_none() && self.busy.is_none()
+        self.live.view.is_none() && self.live.busy.is_none()
     }
 
     /// Its tabs shown in the sidebar: the open task's own, else as saved.
     pub fn kept(&self, cx: &App) -> Vec<state::Kept> {
-        match &self.view {
+        match &self.live.view {
             Some(view) => view.read(cx).kept().to_vec(),
             None => self.session.kept.clone(),
         }
@@ -269,7 +256,7 @@ impl TaskEntry {
     }
 
     pub fn label(&self) -> String {
-        match (&self.title, self.side.as_ref().and_then(|s| s.about.as_ref())) {
+        match (&self.title, self.live.side.as_ref().and_then(|s| s.about.as_ref())) {
             (title, _) if !title.is_empty() => title.clone(),
             // A subagent's branch is named after its id: what it was asked says more.
             (_, Some(about)) => about.clone(),
@@ -1428,7 +1415,7 @@ impl Workspace {
     /// The row of a task that could not be made, and none other of its path.
     pub(super) fn drop_unmade(&mut self, path: &Path) {
         for p in &mut self.projects {
-            if let Some(ti) = p.tasks.iter().rposition(|t| t.path == path && t.busy.is_some()) {
+            if let Some(ti) = p.tasks.iter().rposition(|t| t.path == path && t.live.busy.is_some()) {
                 p.tasks.remove(ti);
                 return;
             }
@@ -1447,12 +1434,12 @@ impl Workspace {
     }
 
     pub fn views(&self) -> Vec<Entity<TaskView>> {
-        self.projects.iter().flat_map(|p| &p.tasks).filter_map(|t| t.view.clone()).collect()
+        self.projects.iter().flat_map(|p| &p.tasks).filter_map(|t| t.live.view.clone()).collect()
     }
 
     pub fn active_view(&self) -> Option<Entity<TaskView>> {
         let (pi, ti) = self.find(self.active.as_ref()?)?;
-        self.projects[pi].tasks[ti].view.clone()
+        self.projects[pi].tasks[ti].live.view.clone()
     }
 
     /// The project of the task in view; a chat's is none (chats.rs).
@@ -1471,9 +1458,9 @@ impl Workspace {
             main: t.main,
             starred: t.starred,
             last_active: t.last_active,
-            open: t.view.is_some() || self.restoring.contains(&t.path),
+            open: t.live.view.is_some() || self.restoring.contains(&t.path),
             port_slot: t.port_slot,
-            session: match &t.view {
+            session: match &t.live.view {
                 Some(view) => view.read(cx).session(cx),
                 None => t.session.clone(),
             },
@@ -1568,7 +1555,7 @@ impl Workspace {
                         .tasks
                         .iter()
                         // One being archived is kept till it is: the app may quit before.
-                        .filter(|t| t.busy.is_none() || t.view.is_some() || !t.group.is_empty() || t.busy.as_deref() == Some(archive_ui::ARCHIVING))
+                        .filter(|t| t.live.busy.is_none() || t.live.view.is_some() || !t.group.is_empty() || t.live.busy.as_deref() == Some(archive_ui::ARCHIVING))
                         .map(|t| self.task_state(t, cx))
                         .collect(),
                 }
@@ -1580,7 +1567,7 @@ impl Workspace {
     /// Tasks the snapshot leaves out as they are busy (a remote one connecting,
     /// one being made): not gone, so the store keeps them as they were.
     fn kept_aside(&self) -> Vec<PathBuf> {
-        self.projects.iter().flat_map(|p| &p.tasks).filter(|t| t.busy.is_some() && t.view.is_none() && t.group.is_empty() && t.busy.as_deref() != Some(archive_ui::ARCHIVING)).map(|t| t.path.clone()).collect()
+        self.projects.iter().flat_map(|p| &p.tasks).filter(|t| t.live.busy.is_some() && t.live.view.is_none() && t.group.is_empty() && t.live.busy.as_deref() != Some(archive_ui::ARCHIVING)).map(|t| t.path.clone()).collect()
     }
 
     /// On disk when it returns: before the window or the app goes.
@@ -1609,15 +1596,15 @@ impl Workspace {
     /// Starts a task: its terminals, agent and watchers.
     fn load(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TaskView>> {
         self.restoring.retain(|p| p != path);
-        if self.entry_mut(path).is_some_and(|e| e.view.is_none()) && self.waits_for_host(path, false, window, cx) {
+        if self.entry_mut(path).is_some_and(|e| e.live.view.is_none()) && self.waits_for_host(path, false, window, cx) {
             return None;
         }
         let socket = self.hook_socket.clone();
         let entry = self.entry_mut(path)?;
-        if let Some(view) = &entry.view {
+        if let Some(view) = &entry.live.view {
             return Some(view.clone());
         }
-        if entry.busy.is_some() {
+        if entry.live.busy.is_some() {
             return None;
         }
         let launch = self.launch_for(path);
@@ -1630,7 +1617,7 @@ impl Workspace {
             }
         }
         let entry = self.entry_mut(path)?;
-        let (root, branch, session, pr, links, review) = (entry.path.clone(), entry.branch.clone(), entry.session.clone(), entry.pr.clone(), entry.links.clone(), entry.review);
+        let (root, branch, session, pr, links, review) = (entry.path.clone(), entry.branch.clone(), entry.session.clone(), entry.live.pr.clone(), entry.links.clone(), entry.review);
         let commit_key = self.find(path).and_then(|(pi, ti)| self.commit_key(pi, ti));
         let fill = self.usage.get(path).map_or(0., |(_, usage)| usage.fill());
         let main = self.entry_mut(path).is_some_and(|entry| entry.main);
@@ -1678,7 +1665,7 @@ impl Workspace {
             view.update(cx, |t, cx| t.lay_out_review(beside, window, cx));
         }
         let entry = self.entry_mut(path)?;
-        entry.view = Some(view.clone());
+        entry.live.view = Some(view.clone());
         self.show_side_child(path, &view, window, cx);
         let entry = self.entry_mut(path)?;
         // Come back while nobody looked: what a restore does on the spot.
@@ -1716,7 +1703,7 @@ impl Workspace {
             });
         }
         if let Some(old) = self.active.take().and_then(|a| self.entry_mut(&a)) {
-            old.left_view = Some(std::time::Instant::now());
+            old.live.left_view = Some(std::time::Instant::now());
         }
         cx.notify();
     }
@@ -1734,7 +1721,7 @@ impl Workspace {
         for path in looked {
             let Some(entry) = self.entry_mut(&path) else { continue };
             entry.seen_at = now;
-            if let Some(view) = entry.view.clone().filter(|_| window.is_window_active()) {
+            if let Some(view) = entry.live.view.clone().filter(|_| window.is_window_active()) {
                 view.update(cx, |t, cx| {
                     // Behind a question's or a file's tab, what its agent did is not looked at.
                     if t.unseen && (group || t.agent_in_sight(crate::task::Who::Main) || t.agentless()) {
@@ -1760,7 +1747,7 @@ impl Workspace {
     fn switch_as(&mut self, path: &Path, wake: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Another shown meanwhile: the one whose host is connecting stays out of view.
         self.host_shown = None;
-        if self.entry_mut(path).is_some_and(|e| e.view.is_none()) && self.waits_for_host(path, true, window, cx) {
+        if self.entry_mut(path).is_some_and(|e| e.live.view.is_none()) && self.waits_for_host(path, true, window, cx) {
             return;
         }
         self.active_group = None;
@@ -1772,7 +1759,7 @@ impl Workspace {
                 });
             }
             if let Some(old) = self.active.clone().and_then(|a| self.entry_mut(&a)) {
-                old.left_view = Some(std::time::Instant::now());
+                old.live.left_view = Some(std::time::Instant::now());
                 if window.is_window_active() {
                     old.seen_at = state::now();
                 }
@@ -1826,25 +1813,25 @@ impl Workspace {
             // the one question for its branches: else each falls due on a tick of its own.
             let mut stale = Vec::with_capacity(p.tasks.len());
             for t in &p.tasks {
-                let every = match &t.pr {
+                let every = match &t.live.pr {
                     Some(pr) if matches!(pr.state, PrState::Merged | PrState::Closed) => Duration::from_secs(3600),
-                    _ if t.view.is_some() => Duration::from_secs(120),
+                    _ if t.live.view.is_some() => Duration::from_secs(120),
                     _ => Duration::from_secs(600),
                 };
                 let active = self.active.as_deref() == Some(t.path.as_path());
-                let due = t.pr_checked.is_none_or(|at| at.elapsed() >= every || (now && active && at.elapsed() > Duration::from_secs(20)));
-                stale.push(!t.main && t.busy.is_none() && due && (!now || active));
+                let due = t.live.pr_checked.is_none_or(|at| at.elapsed() >= every || (now && active && at.elapsed() > Duration::from_secs(20)));
+                stale.push(!t.main && t.live.busy.is_none() && due && (!now || active));
             }
             if !stale.contains(&true) {
                 continue;
             }
             for (t, stale) in p.tasks.iter_mut().zip(stale) {
-                if t.main || t.busy.is_some() {
+                if t.main || t.live.busy.is_some() {
                     continue;
                 }
-                let settled = t.pr.as_ref().is_some_and(|pr| matches!(pr.state, PrState::Merged | PrState::Closed));
+                let settled = t.live.pr.as_ref().is_some_and(|pr| matches!(pr.state, PrState::Merged | PrState::Closed));
                 if stale || !settled {
-                    t.pr_checked = Some(std::time::Instant::now());
+                    t.live.pr_checked = Some(std::time::Instant::now());
                     due.push((p.path.clone(), t.path.clone(), t.branch.clone()));
                     // A review's branch is a colleague's: what they push since, fetched with it.
                     if t.review && stale {
@@ -1889,18 +1876,18 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 // Fetched: the branch bar tells what came (Review again).
                 for task in &reviewed_now {
-                    if let Some(view) = this.entry_mut(task).and_then(|e| e.view.clone()) {
+                    if let Some(view) = this.entry_mut(task).and_then(|e| e.live.view.clone()) {
                         view.read(cx).wake_refresh();
                     }
                 }
                 for (path, pr) in found {
                     this.note_ci(&path, pr.as_ref());
-                    if let Some(old) = this.find(&path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].pr.clone()) {
+                    if let Some(old) = this.find(&path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].live.pr.clone()) {
                         this.request_changed(&path, &old, pr.as_ref(), window, cx);
                     }
                     // A PR merged since: its branch may be left on origin.
                     let merged = |pr: &Option<crate::pr::Pr>| pr.as_ref().is_some_and(|pr| pr.state == PrState::Merged);
-                    if merged(&pr) && this.entry_mut(&path).is_some_and(|entry| !merged(&entry.pr)) {
+                    if merged(&pr) && this.entry_mut(&path).is_some_and(|entry| !merged(&entry.live.pr)) {
                         if let Some((pi, _)) = this.find(&path) {
                             this.projects[pi].merged_checked = None;
                         }
@@ -1910,7 +1897,7 @@ impl Workspace {
                         if let Some(pr) = &pr {
                             entry.set_pr_link(pr);
                         }
-                        if let Some(view) = &entry.view {
+                        if let Some(view) = &entry.live.view {
                             let links = entry.links.clone();
                             view.update(cx, |t, cx| {
                                 t.set_base_hint(hint);
@@ -1919,7 +1906,7 @@ impl Workspace {
                                 cx.notify();
                             });
                         }
-                        entry.pr = pr;
+                        entry.live.pr = pr;
                     }
                 }
                 cx.notify();
@@ -1945,7 +1932,7 @@ impl Workspace {
             .filter(|p| !crate::hosts::is_remote(&p.path))
             .filter(|p| self.fetched.get(&p.path).is_none_or(|at| now.duration_since(*at) >= every))
             .map(|p| {
-                let mut bases: Vec<String> = p.tasks.iter().filter(|t| !t.main).filter_map(|t| base_hint(t.pr.as_ref(), &p.values().base)).collect();
+                let mut bases: Vec<String> = p.tasks.iter().filter(|t| !t.main).filter_map(|t| base_hint(t.live.pr.as_ref(), &p.values().base)).collect();
                 bases.sort();
                 bases.dedup();
                 (p.path.clone(), bases)
@@ -1979,13 +1966,13 @@ impl Workspace {
             .projects
             .iter()
             .filter(|p| !crate::hosts::is_remote(&p.path) && p.tasks.iter().filter(|t| !t.main).count() > 1)
-            .flat_map(|p| p.tasks.iter().filter(|t| !t.main && t.busy.is_none()).map(|t| (t.path.clone(), p.path.clone(), base_hint(t.pr.as_ref(), &p.values().base))))
+            .flat_map(|p| p.tasks.iter().filter(|t| !t.main && t.live.busy.is_none()).map(|t| (t.path.clone(), p.path.clone(), base_hint(t.live.pr.as_ref(), &p.values().base))))
             .collect();
         // A loaded task has read its changes already: git is asked for the others.
         let mut known = Vec::new();
         let mut ask = Vec::new();
         for (path, project, hint) in due {
-            match self.find(&path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].view.clone()) {
+            match self.find(&path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].live.view.clone()) {
                 Some(view) if !now => known.extend(view.read(cx).touched(cx).map(|files| (files, path))),
                 loaded => ask.push((path, project, hint, loaded.is_some())),
             }
@@ -2063,7 +2050,7 @@ impl Workspace {
         }
         for p in &self.projects {
             for t in &p.tasks {
-                let (Some(view), Some(left)) = (&t.view, t.left_view) else { continue };
+                let (Some(view), Some(left)) = (&t.live.view, t.live.left_view) else { continue };
                 if self.active.as_deref() != Some(t.path.as_path()) && left.elapsed() >= Self::lsp_idle() {
                     if view.read(cx).has_language_servers() && !view.read(cx).asked_of_lately(Self::lsp_idle()) {
                         view.update(cx, |t, cx| t.put_language_servers_to_sleep(cx));
@@ -2084,7 +2071,7 @@ impl Workspace {
     /// Pauses a task: its agent, terminals and servers stop, its teardown
     /// runs; its worktree and tabs stay for the next start, a click away.
     pub fn close_task(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.find(path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].view.clone()) else {
+        let Some(view) = self.find(path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].live.view.clone()) else {
             return;
         };
         let files = view.read(cx).sql_at_risk(cx);
@@ -2126,7 +2113,7 @@ impl Workspace {
     pub(super) fn stop(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(path) else { return };
         let entry = &mut self.projects[pi].tasks[ti];
-        let Some(view) = entry.view.take() else { return };
+        let Some(view) = entry.live.view.take() else { return };
         entry.session = view.read(cx).session(cx);
         entry.session.pause_agent();
         // What runs for its group ends with it: a check in it, a judge reading it.
@@ -2142,13 +2129,13 @@ impl Workspace {
         }
         // Their subagents end with them: no rows left of them, none "at work".
         // Nor found again in their files when it goes on.
-        for row in entry.children.drain(..) {
-            entry.children_gone.insert(row.child.id);
+        for row in entry.live.children.drain(..) {
+            entry.live.children_gone.insert(row.child.id);
         }
         // Nor waited for: a turn of before does not end when it goes on.
-        entry.waiting.clear();
-        entry.child_readers.clear();
-        entry.child_plans.clear();
+        entry.live.waiting.clear();
+        entry.live.child_readers.clear();
+        entry.live.child_plans.clear();
         // Paused as any task is, the main thread too: the branch work starts
         // from is one click away, with its tabs.
         if !entry.main {
@@ -2162,7 +2149,7 @@ impl Workspace {
                 .iter()
                 .enumerate()
                 .flat_map(|(pi, p)| p.tasks.iter().enumerate().map(move |(ti, t)| (pi, ti, t)))
-                .filter(|(pi, ti, t)| t.view.is_some() && self.shows(*pi, *ti))
+                .filter(|(pi, ti, t)| t.live.view.is_some() && self.shows(*pi, *ti))
                 .map(|(_, _, t)| t)
                 .max_by_key(|t| t.last_active);
             if let Some(next) = next.map(|t| t.path.clone()) {
@@ -2265,7 +2252,7 @@ impl Workspace {
     pub fn toggle_review(&mut self, path: &Path, cx: &mut Context<Self>) {
         let Some(entry) = self.entry_mut(path) else { return };
         entry.review = !entry.review;
-        let (review, view) = (entry.review, entry.view.clone());
+        let (review, view) = (entry.review, entry.live.view.clone());
         if let Some(view) = view {
             view.update(cx, |t, cx| t.set_as_review(review, cx));
         }
@@ -2296,12 +2283,6 @@ impl Workspace {
                     starred: false,
                     last_active: 0,
                     session: TaskSession::default(),
-                    view: None,
-                    busy: None,
-                    locked: None,
-                    left_view: None,
-                    pr: None,
-                    pr_checked: None,
                     port_slot: 0,
                     ..Default::default()
                 },
@@ -2839,7 +2820,7 @@ impl Workspace {
                     return this.create_worktree_task(project, title, prompt, notes, agents, given, window, cx);
                 }
                 this.open_main(project, window, cx);
-                let view = this.entry_mut(&repo).and_then(|entry| entry.view.clone());
+                let view = this.entry_mut(&repo).and_then(|entry| entry.live.view.clone());
                 if let (false, Some(view)) = (prompt.is_empty(), view) {
                     view.update(cx, |t, cx| t.queue_prompt(prompt, given || state::settings().send_new_prompt, window, cx));
                 }
@@ -2897,7 +2878,7 @@ impl Workspace {
             links_read: true,
             title,
             last_active: state::now(),
-            busy: Some("creating…".into()),
+            live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
             prompt: prompt.clone(),
             created: state::now(),
             agent: agents_ui::pick_profile(agents.first().map_or("", String::as_str)),
@@ -2928,7 +2909,7 @@ impl Workspace {
                 match result {
                     Ok((_, told)) => {
                         if let Some(entry) = this.entry_mut(&path) {
-                            entry.busy = None;
+                            entry.live.busy = None;
                         }
                         // Not from the base: on origin's branch of its name, or one here.
                         if let Some(told) = told {
@@ -2944,7 +2925,7 @@ impl Workspace {
                         this.task_made(&path, window, cx);
                         this.check_ticket(&path, window, cx);
                         // To its own agent: the task in view is another when the switch did not happen.
-                        let view = this.entry_mut(&path).and_then(|entry| entry.view.clone());
+                        let view = this.entry_mut(&path).and_then(|entry| entry.live.view.clone());
                         if let (false, Some(view)) = (prompt.is_empty(), view) {
                             // Sent when Settings say so, and always when nobody is there to press Enter (IDEAE_NEW_TASK,
                             // an agent's task) or there is nothing to finish (a prompt the dialog filled).
@@ -3092,7 +3073,7 @@ impl Workspace {
 
     pub fn remove_project(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.projects.get(ix) else { return };
-        let running: Vec<PathBuf> = p.tasks.iter().filter(|t| t.view.is_some()).map(|t| t.path.clone()).collect();
+        let running: Vec<PathBuf> = p.tasks.iter().filter(|t| t.live.view.is_some()).map(|t| t.path.clone()).collect();
         let name = p.name.clone();
         let path = p.path.clone();
         let this = cx.weak_entity();
@@ -3223,11 +3204,11 @@ impl Workspace {
                                         if grew {
                                             t.branch = head.branch.clone();
                                         }
-                                        t.head = head.off(&t.branch).is_some().then_some(head);
+                                        t.live.head = head.off(&t.branch).is_some().then_some(head);
                                     }
                                     None => {
                                         t.branch = wt.branch.clone();
-                                        t.head = None;
+                                        t.live.head = None;
                                     }
                                 }
                                 // Renamed: how far its review was read goes with the name.
@@ -3235,12 +3216,12 @@ impl Workspace {
                                     let (path, new) = (t.path.clone(), t.branch.clone());
                                     cx.background_spawn(async move { git::rename_review_mark(&path, &was, &new) }).detach();
                                 }
-                                if let Some(view) = t.view.clone() {
-                                    let (own, off) = (t.branch.clone(), t.head.as_ref().and_then(|h| h.off(&t.branch)));
+                                if let Some(view) = t.live.view.clone() {
+                                    let (own, off) = (t.branch.clone(), t.live.head.as_ref().and_then(|h| h.off(&t.branch)));
                                     view.update(cx, |v, cx| v.set_own_branch(own, off, cx));
                                 }
-                                t.locked = wt.locked.clone();
-                                t.side = side.filter(|_| t.title.is_empty() && t.group.is_empty() && t.prompt.is_empty());
+                                t.live.locked = wt.locked.clone();
+                                t.live.side = side.filter(|_| t.title.is_empty() && t.group.is_empty() && t.prompt.is_empty());
                             }
                             None => p.tasks.push(TaskEntry {
                                 path: wt.path.clone(),
@@ -3250,14 +3231,8 @@ impl Workspace {
                                 starred: false,
                                 last_active: 0,
                                 session: TaskSession::default(),
-                                view: None,
-                                busy: None,
-                                locked: wt.locked.clone(),
-                                left_view: None,
-                                pr: None,
-                                pr_checked: None,
                                 port_slot: 0,
-                                side,
+                                live: TaskLive { locked: wt.locked.clone(), side, ..Default::default() },
                                 ..Default::default()
                             }),
                         }
@@ -3272,7 +3247,7 @@ impl Workspace {
                     // One of the last run not loaded yet is as good as loaded:
                     // dropped here, its terminals would be ended as nobody's.
                     p.tasks.retain(|t| {
-                        t.main || t.busy.is_some() || t.view.is_some() || restoring.contains(&t.path) || worktrees.iter().any(|w| w.path == t.path)
+                        t.main || t.live.busy.is_some() || t.live.view.is_some() || restoring.contains(&t.path) || worktrees.iter().any(|w| w.path == t.path)
                     });
                 }
                 this.dissolve_lonely_groups();
@@ -3318,7 +3293,7 @@ impl Workspace {
             let who = crate::task::Who::of_tag(event.agent.as_deref());
             let held = !asks
                 && matches!(event.event.as_str(), "PreToolUse" | "PostToolUse")
-                && self.entry_mut(&event.task).and_then(|e| e.view.clone()).is_some_and(|v| v.read(cx).agent_of(who).is_some_and(|a| matches!(a.status, agent::AgentStatus::NeedsInput(_))));
+                && self.entry_mut(&event.task).and_then(|e| e.live.view.clone()).is_some_and(|v| v.read(cx).agent_of(who).is_some_and(|a| matches!(a.status, agent::AgentStatus::NeedsInput(_))));
             self.child_heard(event, cx);
             if asks {
                 self.on_hook(own, window, cx);
@@ -3355,7 +3330,7 @@ impl Workspace {
         // Its plan, as it writes it: each step done has the worktree taken (task/steps.rs). The task's own
         // agent's alone: a question's list or a subagent's is its own errand.
         if let (None, None, None, Some((plan, text))) = (&event.agent, &event.sub.child, event.replayed, event.plan.as_deref().and_then(ideae_core::plan::of_report).filter(|(p, _)| !p.is_empty()))
-            && let Some(view) = self.entry_mut(&event.task).and_then(|e| e.view.clone())
+            && let Some(view) = self.entry_mut(&event.task).and_then(|e| e.live.view.clone())
         {
             let from = if event.event == "PostToolUse" { crate::task::steps::PlanFrom::Approved } else { crate::task::steps::PlanFrom::Kept("todo") };
             view.update(cx, |t, cx| {
@@ -3375,7 +3350,7 @@ impl Workspace {
         let Some(status) = event.status() else { return };
         let Some((pi, ti)) = self.find(&event.task) else { return };
         let entry = &self.projects[pi].tasks[ti];
-        let Some(view) = entry.view.clone() else { return };
+        let Some(view) = entry.live.view.clone() else { return };
         // Its end, of an agent put to sleep: it is not gone.
         if event.event == "SessionEnd" && view.read(cx).agent_slept() {
             return;
@@ -3506,7 +3481,7 @@ impl Workspace {
         if entry.main || !entry.group.is_empty() || crate::integrations::tickets::key_at_start(&key) != Some(key.as_str()) {
             return;
         }
-        let said = entry.view.as_ref().and_then(|v| v.read(cx).agent.said.as_ref().map(|s| s.whole.to_string()));
+        let said = entry.live.view.as_ref().and_then(|v| v.read(cx).agent.said.as_ref().map(|s| s.whole.to_string()));
         let Some(said) = said.filter(|_| self.naming_tasks.insert(path.to_path_buf())) else { return };
         let path = path.to_path_buf();
         cx.spawn_in(window, async move |this, cx| {
@@ -3534,7 +3509,7 @@ impl Workspace {
         if !ideae_core::store::records::learn_session(&mut entry.sessions, id, state::now()) {
             return;
         }
-        if let Some(view) = entry.view.clone() {
+        if let Some(view) = entry.live.view.clone() {
             view.update(cx, |t, _| t.agent.learned_session(id));
         }
     }
@@ -3564,7 +3539,7 @@ impl Workspace {
             .iter()
             .flat_map(|p| &p.tasks)
             .filter(|t| {
-                t.view.as_ref().is_some_and(|v| {
+                t.live.view.as_ref().is_some_and(|v| {
                     let v = v.read(cx);
                     v.agent.status == agent::AgentStatus::Working && v.agent.launch.as_ref().is_some_and(|l| l.profile.adapter().plan_in_transcript())
                 })
@@ -3594,7 +3569,7 @@ impl Workspace {
                 // only those open.
                 let now = state::now();
                 let aged = self.usage.get(&t.path).is_some_and(|(_, u)| u.recent_ages != 0 && now >= u.recent_ages);
-                if t.view.is_none() && !aged {
+                if t.live.view.is_none() && !aged {
                     return None;
                 }
                 if aged {
@@ -3609,7 +3584,7 @@ impl Workspace {
             .projects
             .iter()
             .flat_map(|p| &p.tasks)
-            .filter(|t| t.view.is_some() && only.is_none())
+            .filter(|t| t.live.view.is_some() && only.is_none())
             .flat_map(|t| t.questions.iter().filter(|q| q.closed == 0).map(move |q| (t, q)))
             .filter_map(|(t, q)| {
                 let profile = crate::agents::profile_of(&t.path, &q.profile)?;
@@ -3658,7 +3633,7 @@ impl Workspace {
                 this.last_in_space.retain(|_, path| listed.contains(path));
                 this.question_usage.retain(|(path, n), _| this.projects.iter().flat_map(|p| &p.tasks).any(|t| t.path == *path && t.questions.iter().any(|q| q.id == *n && q.closed == 0)));
                 for (path, n, written, fill, spent) in fills {
-                    if let Some(view) = this.find(&path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].view.clone()) {
+                    if let Some(view) = this.find(&path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].live.view.clone()) {
                         view.update(cx, |t, cx| {
                             t.set_question_fill(n, fill, cx);
                             // A reviewer's run counts with the task's reviews.
@@ -3699,7 +3674,7 @@ impl Workspace {
                         }
                     }
                     let fill = usage.fill();
-                    if let Some(view) = this.find(&path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].view.clone()) {
+                    if let Some(view) = this.find(&path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].live.view.clone()) {
                         view.update(cx, |t, cx| {
                             if t.context_fill != fill {
                                 t.context_fill = fill;
@@ -3794,7 +3769,7 @@ impl Workspace {
     fn keep_awake(&mut self, cx: &mut Context<Self>) {
         let (on, battery) = state::with_settings(|s| (s.keep_awake, s.keep_awake_on_battery));
         // Agents of this machine: another's keeps itself up (its daemon), this one need not.
-        let working = on && self.projects.iter().flat_map(|p| &p.tasks).any(|t| !crate::hosts::is_remote(&t.path) && t.view.as_ref().is_some_and(|v| v.read(cx).at_work()));
+        let working = on && self.projects.iter().flat_map(|p| &p.tasks).any(|t| !crate::hosts::is_remote(&t.path) && t.live.view.as_ref().is_some_and(|v| v.read(cx).at_work()));
         self.awake.want(working, !battery);
     }
 
@@ -3873,7 +3848,7 @@ impl Workspace {
         let (pi, ti) = self.find(path)?;
         let project_agent = self.projects[pi].values().agent.clone();
         let t = &mut self.projects[pi].tasks[ti];
-        if t.side.is_some() {
+        if t.live.side.is_some() {
             return None;
         }
         // The variants of a task: the same question in every one of them is what nobody sits through.
@@ -4032,7 +4007,7 @@ impl Workspace {
     /// No longer shown in the sidebar, from its row there.
     pub fn unkeep(&mut self, path: &Path, kept: &state::Kept, cx: &mut Context<Self>) {
         let Some(entry) = self.entry_mut(path) else { return };
-        match entry.view.clone() {
+        match entry.live.view.clone() {
             Some(view) => view.update(cx, |t, cx| t.unkeep(kept, cx)),
             None => {
                 entry.session.kept.retain(|k| k.path != kept.path || k.url != kept.url);
@@ -4050,7 +4025,7 @@ impl Workspace {
         // A group that is done is looked at as a whole; a variant that asks
         // something is answered in its own agent.
         let entry = &self.projects[pi].tasks[ti];
-        let asks = entry.view.as_ref().is_some_and(|v| matches!(v.read(cx).agent.status, agent::AgentStatus::NeedsInput(_)));
+        let asks = entry.live.view.as_ref().is_some_and(|v| matches!(v.read(cx).agent.status, agent::AgentStatus::NeedsInput(_)));
         if !entry.group.is_empty() && !asks {
             let group = entry.group.clone();
             return self.open_group(&group, window, cx);
@@ -4062,7 +4037,7 @@ impl Workspace {
     /// another task's is closed.
     pub fn show_resources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.active_view() else { return };
-        for other in self.projects.iter().flat_map(|p| &p.tasks).filter_map(|t| t.view.clone()).filter(|v| *v != view) {
+        for other in self.projects.iter().flat_map(|p| &p.tasks).filter_map(|t| t.live.view.clone()).filter(|v| *v != view) {
             other.update(cx, |t, cx| t.drop_resources(window, cx));
         }
         let (mon, me) = (self.sysmon.clone(), cx.weak_entity());
@@ -4074,7 +4049,7 @@ impl Workspace {
         let Some((pi, ti)) = self.find(path) else { return };
         let entry = &self.projects[pi].tasks[ti];
         // A task of the last run not opened yet is not paused: its agent starts as it opens.
-        let agentless = (entry.paused() && !self.coming_back(path)) || entry.view.as_ref().is_some_and(|v| v.read(cx).agentless());
+        let agentless = (entry.paused() && !self.coming_back(path)) || entry.live.view.as_ref().is_some_and(|v| v.read(cx).agentless());
         self.switch(path, window, cx);
         if agentless {
             return;
@@ -4666,7 +4641,7 @@ mod in_the_way_tests {
         let placeholder = crate::git::task_worktree_dir(&repo, "request-7.making-1");
         let path = crate::git::task_worktree_dir(&repo, "DEV-7");
         workspace.update(cx, |w, _| {
-            w.projects[0].tasks.push(TaskEntry { path: placeholder.clone(), title: "#7".into(), review: true, busy: Some("fetching #7…".into()), ..Default::default() })
+            w.projects[0].tasks.push(TaskEntry { path: placeholder.clone(), title: "#7".into(), review: true, live: super::TaskLive { busy: Some("fetching #7…".into()), ..Default::default() }, ..Default::default() })
         });
         // Its worktree made, and the list's look at git before the task hears of it.
         let made = std::process::Command::new("git").arg("-C").arg(&repo).args(["worktree", "add", "-q", "-b", "DEV-7"]).arg(&path).status().unwrap().success();
@@ -4679,7 +4654,7 @@ mod in_the_way_tests {
         workspace.update(cx, |w, _| {
             let t = w.move_made_task(&placeholder, &path).expect("the task being made");
             t.title = "Fix it".into();
-            t.busy = None;
+            t.live.busy = None;
         });
         assert_eq!(at_path(cx), [("Fix it".to_string(), true)], "one row, the made task's");
         // The mark taken off by hand, and put back.
@@ -4726,7 +4701,7 @@ mod in_the_way_tests {
             gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
         });
         let path = crate::git::task_worktree_dir(&repo, "DEV-7");
-        let rows = |cx: &mut TestAppContext| workspace.update(cx, |w, _| w.projects[0].tasks.iter().filter(|t| !t.main).map(|t| (t.title.clone(), t.busy.is_some())).collect::<Vec<_>>());
+        let rows = |cx: &mut TestAppContext| workspace.update(cx, |w, _| w.projects[0].tasks.iter().filter(|t| !t.main).map(|t| (t.title.clone(), t.live.busy.is_some())).collect::<Vec<_>>());
         // A real worktree: the list keeps no row of a task git has none of.
         let made = std::process::Command::new("git").arg("-C").arg(&repo).args(["worktree", "add", "-q", "-b", "DEV-7"]).arg(&path).status().unwrap().success();
         assert!(made);
@@ -4754,7 +4729,7 @@ mod in_the_way_tests {
         assert_eq!(rows(cx), [("DEV-7 paused".to_string(), false)], "failed: its own row gone, the other kept");
         // One made at its path anyway (by an older build) and failed: its row goes, not the other.
         workspace.update(cx, |w, _| {
-            w.projects[0].tasks.push(TaskEntry { path: path.clone(), branch: "DEV-7".into(), title: "DEV-7".into(), busy: Some("creating…".into()), ..Default::default() });
+            w.projects[0].tasks.push(TaskEntry { path: path.clone(), branch: "DEV-7".into(), title: "DEV-7".into(), live: super::TaskLive { busy: Some("creating…".into()), ..Default::default() }, ..Default::default() });
             w.drop_unmade(&path);
         });
         assert_eq!(rows(cx), [("DEV-7 paused".to_string(), false)]);
@@ -4832,7 +4807,7 @@ mod ticket_tests {
             step(cx, &mut |w, window, cx| w.create_task(0, key.clone(), String::new(), vec![String::new()], Vec::new(), window, cx));
             let mut path = None;
             wait(cx, "the task", &mut |cx| {
-                path = workspace.update(cx, |w, _| w.projects[0].tasks.iter().find(|t| t.title == key && t.busy.is_none() && t.view.is_some()).map(|t| t.path.clone()));
+                path = workspace.update(cx, |w, _| w.projects[0].tasks.iter().find(|t| t.title == key && t.live.busy.is_none() && t.live.view.is_some()).map(|t| t.path.clone()));
                 path.is_some()
             });
             path.unwrap()

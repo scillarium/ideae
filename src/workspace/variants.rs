@@ -21,7 +21,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
-use super::{TaskEntry, Workspace};
+use super::{TaskEntry, TaskLive, Workspace};
 use crate::{agent::AgentStatus, git, naming, state, task, task::Told};
 
 /// More would be more to read than it is worth.
@@ -419,8 +419,8 @@ impl Workspace {
     /// coming is not.
     pub fn group_settled(&self, group: &str, cx: &App) -> bool {
         self.projects.iter().flat_map(|p| &p.tasks).filter(|t| t.group == group).all(|t| {
-            t.busy.is_none()
-                && t.view.as_ref().is_none_or(|v| {
+            t.live.busy.is_none()
+                && t.live.view.as_ref().is_none_or(|v| {
                     let v = v.read(cx);
                     matches!(v.agent.status, AgentStatus::Done | AgentStatus::Exited) && !v.has_queued_message()
                 })
@@ -468,7 +468,7 @@ impl Workspace {
         }
         let came_from = self.active.take();
         if let Some(old) = came_from.as_ref().and_then(|a| self.entry_mut(a)) {
-            old.left_view = Some(std::time::Instant::now());
+            old.live.left_view = Some(std::time::Instant::now());
             old.seen_at = crate::state::now();
         }
         // The variant come from is the one in hand; else the one that was
@@ -479,7 +479,7 @@ impl Workspace {
         self.active_group = Some(group.to_string());
         for (pi, ti) in self.members(group) {
             self.projects[pi].tasks[ti].seen_at = crate::state::now();
-            if let Some(view) = &self.projects[pi].tasks[ti].view {
+            if let Some(view) = &self.projects[pi].tasks[ti].live.view {
                 view.update(cx, |t, _| t.unseen = false);
             }
         }
@@ -549,7 +549,7 @@ impl Workspace {
                 branch: branch.clone(),
                 title: title.clone(),
                 last_active: created,
-                busy: Some("creating…".into()),
+                live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
                 group: group.clone(),
                 variant,
                 agent: super::agents_ui::pick_profile(agents.get(variant as usize - 1).map_or("", String::as_str)),
@@ -602,7 +602,7 @@ impl Workspace {
                     match made {
                         Ok(_) => {
                             let Some(entry) = this.entry_mut(&path) else { continue };
-                            entry.busy = None;
+                            entry.live.busy = None;
                             entry.base = base.clone();
                             let text = full_prompt(&entry.prompt, &entry.note);
                             if let Some(view) = this.load(&path, window, cx) {
@@ -613,7 +613,7 @@ impl Workspace {
                         Err(e) => {
                             // The one being made, not another task at that path.
                             for p in &mut this.projects {
-                                p.tasks.retain(|t| !(t.path == path && t.branch == *branch && t.busy.is_some() && t.view.is_none()));
+                                p.tasks.retain(|t| !(t.path == path && t.branch == *branch && t.live.busy.is_some() && t.live.view.is_none()));
                             }
                             failed = Some(e);
                         }
@@ -639,7 +639,7 @@ impl Workspace {
             return;
         }
         let Some(entry) = self.entry_mut(path) else { return };
-        if entry.main || entry.busy.is_some() {
+        if entry.main || entry.live.busy.is_some() {
             return;
         }
         let (title, stored) = (entry.label(), entry.prompt.clone());
@@ -741,7 +741,7 @@ impl Workspace {
                 branch: branch.clone(),
                 title,
                 last_active: created,
-                busy: Some("creating…".into()),
+                live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
                 group: group.clone(),
                 variant,
                 note,
@@ -766,7 +766,7 @@ impl Workspace {
         self.group_changed(group);
         let (mut sent, mut waiting, mut down) = (0, 0, 0);
         for (pi, ti) in self.members(group) {
-            let told = match self.projects[pi].tasks[ti].view.clone() {
+            let told = match self.projects[pi].tasks[ti].live.view.clone() {
                 Some(view) => view.update(cx, |t, cx| t.message_agent(text.clone(), window, cx)),
                 None => Told::Not,
             };
@@ -837,7 +837,7 @@ impl Workspace {
             return;
         }
         // One still being made would be left behind, or started after it was removed.
-        if members.iter().any(|&(pi, ti)| self.projects[pi].tasks[ti].busy.is_some()) {
+        if members.iter().any(|&(pi, ti)| self.projects[pi].tasks[ti].live.busy.is_some()) {
             window.push_notification(Notification::info("Wait until every variant is made."), cx);
             return;
         }
@@ -853,7 +853,7 @@ impl Workspace {
 
     fn settle_group_asked(&mut self, group: &str, keep: Option<&Path>, pushed_ones: std::collections::HashSet<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let members = self.members(group);
-        if members.is_empty() || members.iter().any(|&(pi, ti)| self.projects[pi].tasks[ti].busy.is_some()) {
+        if members.is_empty() || members.iter().any(|&(pi, ti)| self.projects[pi].tasks[ti].live.busy.is_some()) {
             return;
         }
         let mut lines = Vec::new();
@@ -874,7 +874,7 @@ impl Workspace {
                 format!("{name} is pushed: it stays, as a task of its own.")
             } else {
                 removed += 1;
-                if t.view.as_ref().is_some_and(|v| v.read(cx).agent_busy()) {
+                if t.live.view.as_ref().is_some_and(|v| v.read(cx).agent_busy()) {
                     format!("{name} is still working: it is stopped and removed.")
                 } else {
                     format!("{name} is removed.")
@@ -928,7 +928,7 @@ impl Workspace {
         for (loser, _, _) in &gone {
             self.stop(loser, window, cx);
             if let Some(entry) = self.entry_mut(loser) {
-                entry.busy = Some("removing…".into());
+                entry.live.busy = Some("removing…".into());
             }
         }
         self.active_group = None;
@@ -970,7 +970,7 @@ impl Workspace {
                         Err(e) => {
                             // It stays in the list, a task of its own, with all it has.
                             if let Some(entry) = this.entry_mut(loser) {
-                                entry.busy = None;
+                                entry.live.busy = None;
                                 entry.group.clear();
                                 entry.variant = 0;
                             }
@@ -1001,7 +1001,7 @@ impl Workspace {
     pub fn serve_group(&mut self, group: &str, start: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut started = 0;
         for (pi, ti) in self.members(group) {
-            let Some(view) = self.projects[pi].tasks[ti].view.clone() else { continue };
+            let Some(view) = self.projects[pi].tasks[ti].live.view.clone() else { continue };
             view.update(cx, |t, cx| match start {
                 true => started += t.start_services(window, cx),
                 false => t.stop_services(window, cx),
@@ -1024,7 +1024,7 @@ impl Workspace {
         for &(pi, ti) in &members {
             let t = &self.projects[pi].tasks[ti];
             if letter(t.variant) == pick {
-                picked = t.view.clone();
+                picked = t.live.view.clone();
             } else {
                 others.push_str(&format!("\nVariant {} is in {}", letter(t.variant), t.path.display()));
             }
@@ -1138,8 +1138,8 @@ impl Workspace {
         let paths: Vec<(PathBuf, Vec<(String, String)>)> = members
             .iter()
             .map(|&(pi, ti)| &self.projects[pi].tasks[ti])
-            .filter(|t| t.busy.is_none() && t.path.exists())
-            .map(|t| (t.path.clone(), t.view.as_ref().map(|v| v.read(cx).service_env()).unwrap_or_default()))
+            .filter(|t| t.live.busy.is_none() && t.path.exists())
+            .map(|t| (t.path.clone(), t.live.view.as_ref().map(|v| v.read(cx).service_env()).unwrap_or_default()))
             .collect();
         for (path, _) in &paths {
             self.checks.insert(path.clone(), Run::new(&command, RunState::Waiting));
@@ -1227,7 +1227,7 @@ impl Workspace {
         let variants: Vec<Judged> = members
             .iter()
             .map(|&(pi, ti)| &self.projects[pi].tasks[ti])
-            .filter(|t| t.busy.is_none() && t.path.exists())
+            .filter(|t| t.live.busy.is_none() && t.path.exists())
             .map(|t| Judged {
                 letter: letter(t.variant),
                 path: t.path.clone(),
@@ -1238,7 +1238,7 @@ impl Workspace {
                     .get(&t.path)
                     .filter(|run| matches!(run.state, RunState::Passed | RunState::Failed(_)))
                     .map(|run| (run.what.clone(), run.outcome(), run.log.clone())),
-                site: t.view.as_ref().filter(|v| !v.read(cx).running_services(cx).is_empty()).and_then(|v| v.read(cx).site()),
+                site: t.live.view.as_ref().filter(|v| !v.read(cx).running_services(cx).is_empty()).and_then(|v| v.read(cx).site()),
                 who: t.session_ref(),
             })
             .collect();
@@ -1366,9 +1366,9 @@ impl Workspace {
             .members(&group)
             .into_iter()
             .map(|(pi, ti)| &self.projects[pi].tasks[ti])
-            .filter(|t| t.busy.is_none())
+            .filter(|t| t.live.busy.is_none())
             .map(|t| {
-                let mark = t.view.as_ref().map(|view| view.read(cx).worktree_mark()).filter(|mark| *mark != 0 && !exact);
+                let mark = t.live.view.as_ref().map(|view| view.read(cx).worktree_mark()).filter(|mark| *mark != 0 && !exact);
                 (t.path.clone(), t.base.clone(), t.session_ref(), self.variant_info.get(&t.path).cloned(), mark)
             })
             .collect();
@@ -1403,10 +1403,10 @@ impl Workspace {
     /// A variant's state in a word or two, its color, and what it asks.
     fn variant_state(&self, t: &TaskEntry, cx: &App) -> (String, Hsla, Option<String>) {
         let muted = cx.theme().muted_foreground;
-        if let Some(busy) = &t.busy {
+        if let Some(busy) = &t.live.busy {
             return (busy.to_string(), muted, None);
         }
-        let Some(view) = &t.view else { return ("closed".into(), muted, None) };
+        let Some(view) = &t.live.view else { return ("closed".into(), muted, None) };
         let v = view.read(cx);
         let color = task::status_glyph(&v.agent.status, cx).map_or(muted, |g| g.1);
         match &v.agent.status {
@@ -1430,8 +1430,8 @@ impl Workspace {
             .into_iter()
             .map(|(pi, ti)| {
                 let t = &self.projects[pi].tasks[ti];
-                match &t.view {
-                    _ if t.busy.is_some() => ("…", muted),
+                match &t.live.view {
+                    _ if t.live.busy.is_some() => ("…", muted),
                     Some(view) => task::status_glyph(&view.read(cx).agent.status, cx).unwrap_or(("·", muted)),
                     None => ("·", muted),
                 }
@@ -1445,10 +1445,10 @@ impl Workspace {
         let mut done = 0;
         for &(pi, ti) in &members {
             let t = &self.projects[pi].tasks[ti];
-            let Some(view) = &t.view else { continue };
+            let Some(view) = &t.live.view else { continue };
             match &view.read(cx).agent.status {
                 // No word from it for a while: it asks something before it starts, to trust the folder say.
-                AgentStatus::Unknown if t.busy.is_none() && t.created > 0 && state::now().saturating_sub(t.created) > 12 => {
+                AgentStatus::Unknown if t.live.busy.is_none() && t.created > 0 && state::now().saturating_sub(t.created) > 12 => {
                     return (format!("{} waits for you: open its agent", letter(t.variant)), true);
                 }
                 AgentStatus::NeedsInput(question) => return (format!("{} asks: {question}", letter(t.variant)), true),
@@ -1481,7 +1481,7 @@ impl Workspace {
         for (pi, ti) in self.members(&group) {
             let t = &self.projects[pi].tasks[ti];
             let (path, here) = (t.path.clone(), t.path == current.path);
-            let glyph = match &t.view {
+            let glyph = match &t.live.view {
                 Some(view) => task::status_glyph(&view.read(cx).agent.status, cx),
                 None => None,
             };
@@ -1623,7 +1623,7 @@ impl Workspace {
             let t = &self.projects[pi].tasks[ti];
             let info = self.variant_info.get(&t.path).cloned().unwrap_or_default();
             let (state_text, color, question) = self.variant_state(t, cx);
-            let (finished, queued) = match &t.view {
+            let (finished, queued) = match &t.live.view {
                 Some(view) => {
                     let v = view.read(cx);
                     (!v.agent_busy(), v.has_queued_message())
@@ -1640,7 +1640,7 @@ impl Workspace {
             if info.files > 0 {
                 facts.push(format!("+{} −{} in {} file{}", info.additions, info.deletions, info.files, if info.files == 1 { "" } else { "s" }));
             }
-            for (name, port) in t.view.as_ref().map(|v| v.read(cx).running_services(cx)).unwrap_or_default() {
+            for (name, port) in t.live.view.as_ref().map(|v| v.read(cx).running_services(cx)).unwrap_or_default() {
                 facts.push(match port {
                     Some(port) => format!("▶ {name} :{port}"),
                     None => format!("▶ {name}"),
@@ -1655,9 +1655,9 @@ impl Workspace {
             let toggle = t.path.clone();
             let (agent, changes, keep) = (t.path.clone(), t.path.clone(), t.path.clone());
             // Its site, once something serves it.
-            let site = t.view.as_ref().filter(|v| !v.read(cx).running_services(cx).is_empty()).and_then(|v| v.read(cx).site());
+            let site = t.live.view.as_ref().filter(|v| !v.read(cx).running_services(cx).is_empty()).and_then(|v| v.read(cx).site());
             let visit = t.path.clone();
-            let ready = t.busy.is_none();
+            let ready = t.live.busy.is_none();
             let card = t.path.clone();
             let in_hand = card_in_hand.as_ref() == Some(&t.path);
             cards = cards.child(
@@ -1817,7 +1817,7 @@ impl Workspace {
         let (discard, run, ask) = (group.to_string(), group.to_string(), group.to_string());
         let (halt, auto_of) = (group.to_string(), group.to_string());
         let (serve, unserve, tell) = (group.to_string(), group.to_string(), group.to_string());
-        let views: Vec<_> = members.iter().filter_map(|&(pi, ti)| self.projects[pi].tasks[ti].view.clone()).collect();
+        let views: Vec<_> = members.iter().filter_map(|&(pi, ti)| self.projects[pi].tasks[ti].live.view.clone()).collect();
         let servable = views.iter().any(|v| v.read(cx).has_services());
         let serving = views.iter().any(|v| !v.read(cx).running_services(cx).is_empty());
         let checking = self.check.as_ref().is_some_and(|check| check.group == group) || self.check_queue.iter().any(|(queued, _, _)| queued == group);
@@ -2269,7 +2269,7 @@ pub(crate) mod tests {
         let (group, paths) = workspace.update(cx, |w, _| {
             let tasks = &w.projects[0].work();
             assert_eq!(tasks.len(), 2, "two variants");
-            assert!(tasks.iter().all(|t| t.busy.is_none() && t.view.is_some() && t.path.exists()), "made and started");
+            assert!(tasks.iter().all(|t| t.live.busy.is_none() && t.live.view.is_some() && t.path.exists()), "made and started");
             assert!(tasks[0].base == tasks[1].base && !tasks[0].base.is_empty(), "from one commit");
             assert_eq!(w.active_group.as_deref(), Some(tasks[0].group.as_str()), "the group is in view");
             (tasks[0].group.clone(), [tasks[0].path.clone(), tasks[1].path.clone()])
@@ -2279,13 +2279,13 @@ pub(crate) mod tests {
         // A site in each: the variants serve it on ports of their own.
         step(cx, &mut |w, window, cx| w.serve_group(&group, true, window, cx));
         workspace.update(cx, |w, cx| {
-            let sites: Vec<Option<String>> = w.projects[0].work().iter().map(|t| t.view.as_ref().unwrap().read(cx).site()).collect();
+            let sites: Vec<Option<String>> = w.projects[0].work().iter().map(|t| t.live.view.as_ref().unwrap().read(cx).site()).collect();
             assert_eq!(sites, [Some("http://localhost:43200/".to_string()), Some("http://localhost:43300/".to_string())]);
-            assert!(w.projects[0].work().iter().all(|t| t.view.as_ref().unwrap().read(cx).running_services(cx).len() == 1), "served in each");
+            assert!(w.projects[0].work().iter().all(|t| t.live.view.as_ref().unwrap().read(cx).running_services(cx).len() == 1), "served in each");
         });
         step(cx, &mut |w, window, cx| w.serve_group(&group, false, window, cx));
         workspace.update(cx, |w, cx| {
-            assert!(w.projects[0].work().iter().all(|t| t.view.as_ref().unwrap().read(cx).running_services(cx).is_empty()), "and stopped");
+            assert!(w.projects[0].work().iter().all(|t| t.live.view.as_ref().unwrap().read(cx).running_services(cx).is_empty()), "and stopped");
         });
 
         // The agents work: A changes a line and makes the file, B only makes the file.
@@ -2453,13 +2453,13 @@ pub(crate) mod tests {
         // What the rail says of a task whose agent does not run.
         workspace.update(cx, |w, cx| {
             let (pi, ti) = w.find(&paths[0]).unwrap();
-            let view = w.projects[pi].tasks[ti].view.take();
+            let view = w.projects[pi].tasks[ti].live.view.take();
             w.projects[pi].tasks[ti].starred = true;
             // On the rail itself: what goes on in a line, the figures in another.
             assert_eq!(w.rail_doing(pi, ti, cx), None, "paused is the sign before its name: no line of its own");
             assert_eq!(w.rail_figures(pi, ti, cx).into_iter().map(|(figure, _)| figure).collect::<Vec<_>>(), ["★"]);
             w.projects[pi].tasks[ti].starred = false;
-            w.projects[pi].tasks[ti].view = view;
+            w.projects[pi].tasks[ti].live.view = view;
         });
         workspace.update(cx, |w, cx| {
             (w.sidebar_rail, w.sidebar_peek) = (false, false);
@@ -2566,8 +2566,8 @@ pub(crate) mod tests {
         let third = workspace.update(cx, |w, _| {
             let tasks = &w.projects[0].work();
             assert_eq!(tasks.len(), 2, "the kept one and the new one");
-            assert!(tasks[0].path == paths[1] && tasks[0].variant == 1 && tasks[0].view.is_some(), "the kept one is there, running");
-            assert!(tasks[1].branch == format!("{group}-c") && tasks[1].busy.is_none() && tasks[1].path.exists(), "the new one is {}", tasks[1].branch);
+            assert!(tasks[0].path == paths[1] && tasks[0].variant == 1 && tasks[0].live.view.is_some(), "the kept one is there, running");
+            assert!(tasks[1].branch == format!("{group}-c") && tasks[1].live.busy.is_none() && tasks[1].path.exists(), "the new one is {}", tasks[1].branch);
             tasks[1].path.clone()
         });
 
@@ -2639,7 +2639,7 @@ pub(crate) mod tests {
             // Before anything else runs: as the first frame finds it.
             opened.1.update(cx, |w, cx| {
                 assert_eq!(w.active.as_deref(), Some(other.as_path()));
-                let loaded: Vec<bool> = w.projects[0].tasks.iter().map(|t| t.view.is_some()).collect();
+                let loaded: Vec<bool> = w.projects[0].tasks.iter().map(|t| t.live.view.is_some()).collect();
                 assert_eq!((loaded, w.restoring.clone()), (vec![false, true], vec![repo.clone()]), "the one in view, the other to come");
                 assert!(w.snapshot(cx).projects[0].tasks.iter().all(|t| t.open), "a save now keeps both open");
             });
@@ -2647,12 +2647,12 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         workspace.update(cx, |w, _| {
-            assert!(w.restoring.is_empty() && w.projects[0].tasks.iter().all(|t| t.view.is_some()), "both back");
+            assert!(w.restoring.is_empty() && w.projects[0].tasks.iter().all(|t| t.live.view.is_some()), "both back");
             assert_eq!(w.active.as_deref(), Some(other.as_path()));
         });
         // The keyboard is still with the task in view, not with the file of the one that came after.
         cx.update_window(handle.into(), |_, window, cx| {
-            let views: Vec<_> = workspace.read(cx).projects[0].tasks.iter().map(|t| t.view.clone().unwrap()).collect();
+            let views: Vec<_> = workspace.read(cx).projects[0].tasks.iter().map(|t| t.live.view.clone().unwrap()).collect();
             let focused: Vec<bool> = views.iter().map(|view| view.read(cx).front_tab_has_focus(window, cx)).collect();
             assert_eq!(focused, [false, true], "the main checkout restored later, the task in view");
         })
@@ -2662,7 +2662,7 @@ pub(crate) mod tests {
         let hook = |event: &str, replayed: Option<u64>| crate::agent::HookEvent { task: repo.clone(), agent: None, event: event.into(), message: None, kind: None, file: None, said: None, replayed, session: None, guessed: false, sub: Default::default(), worktree: None, call: None, plan: None };
         let unseen_after = |cx: &mut TestAppContext, event: crate::agent::HookEvent| {
             cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.on_hook(event, window, cx))).unwrap();
-            workspace.update(cx, |w, cx| w.projects[0].tasks[0].view.as_ref().unwrap().read(cx).unseen)
+            workspace.update(cx, |w, cx| w.projects[0].tasks[0].live.view.as_ref().unwrap().read(cx).unseen)
         };
         assert!(!unseen_after(cx, hook("Stop", Some(90))), "a turn that ended before the last look");
         unseen_after(cx, hook("UserPromptSubmit", None));

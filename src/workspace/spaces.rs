@@ -160,7 +160,7 @@ impl Workspace {
             .filter(|&(pi, ti, _)| !self.task_in_space(pi, ti))
             .map(|(_, _, task)| task)
             .filter(|task| {
-                task.view.as_ref().is_some_and(|view| {
+                task.live.view.as_ref().is_some_and(|view| {
                     let view = view.read(cx);
                     matches!(view.agent.status, AgentStatus::NeedsInput(_)) || view.unseen
                 })
@@ -194,7 +194,7 @@ impl Workspace {
                 .iter()
                 .enumerate()
                 .flat_map(|(pi, project)| project.tasks.iter().enumerate().map(move |(ti, task)| (pi, ti, task)))
-                .filter(|(pi, ti, task)| task.view.is_some() && self.shows(*pi, *ti))
+                .filter(|(pi, ti, task)| task.live.view.is_some() && self.shows(*pi, *ti))
                 .max_by_key(|(_, _, task)| task.last_active)
                 .map(|(_, _, task)| task.path.clone());
             match remembered.or(latest) {
