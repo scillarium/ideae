@@ -73,7 +73,7 @@ impl TaskView {
             c.review = review;
             cx.notify();
         });
-        self.viewed = viewed;
+        self.seen.viewed = viewed;
         self.bookmarks = super::slashed_keys(bookmarks);
         let files: Vec<Entity<FileView>> = self.tabs.iter().filter_map(|t| if let TabKind::File(file) = &t.kind { Some(file.clone()) } else { None }).collect();
         for file in files {

@@ -159,7 +159,7 @@ fn a_plan_comes_from_every_agent_and_its_steps_are_kept(cx: &mut gpui_kit::TestA
     .unwrap();
     // By step chosen again in Changes' toolbar is the plan now's.
     task.update(cx, |t, cx| t.steps_of_now(cx));
-    assert!(task.read_with(cx, |t, _| t.step_plan.is_none() && t.shown_steps().1.is_empty()));
+    assert!(task.read_with(cx, |t, _| t.steps_view.step_plan.is_none() && t.shown_steps().1.is_empty()));
 
     // OpenCode's list left unfinished, ideae's update_plan in other words is still taken: it is asked for.
     let (docs, tests) = ("Document the greeting", "Test the docs' example");
@@ -175,7 +175,7 @@ fn a_plan_comes_from_every_agent_and_its_steps_are_kept(cx: &mut gpui_kit::TestA
         t.plan_changed(vec![(docs.into(), "completed".into()), (tests.into(), "in_progress".into())], crate::task::steps::PlanFrom::Kept("todo"), cx);
         t.plan_changed(vec![(docs.into(), "completed".into()), (tests.into(), "completed".into())], crate::task::steps::PlanFrom::Kept("todo"), cx);
     });
-    wait(cx, "the steps' snapshots taken", &|cx| task.read_with(cx, |t, _| t.steps_taking.is_none()));
+    wait(cx, "the steps' snapshots taken", &|cx| task.read_with(cx, |t, _| t.steps_view.steps_taking.is_none()));
     task.update(cx, |t, cx| t.plan_changed(codex.clone(), crate::task::steps::PlanFrom::Kept("codex"), cx));
     assert_eq!(texts(cx), [docs, tests], "the same plan of Codex's, read again");
     assert_eq!(task.read_with(cx, |t, _| t.steps.done.iter().map(|s| s.text.clone()).collect::<Vec<_>>()), [docs]);

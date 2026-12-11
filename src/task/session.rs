@@ -87,10 +87,10 @@ impl TaskView {
             right_below_active: index(self.active[3]),
             focus_right: self.current.right,
             focus_below: self.current.below,
-            expanded: self.expanded.iter().map(|e| e.to_string()).collect(),
+            expanded: self.files_tree.expanded.iter().map(|e| e.to_string()).collect(),
             review: self.changes.read(cx).review.clone(),
-            viewed: self.viewed.clone(),
-            branch_viewed: self.branch_viewed.clone(),
+            viewed: self.seen.viewed.clone(),
+            branch_viewed: self.seen.branch_viewed.clone(),
             bookmarks: self.all_bookmarks(cx),
             base: self.picked_base(),
             kept: self.kept.clone(),
@@ -223,9 +223,9 @@ impl TaskView {
         self.normalize();
         // In front and still running in the daemon: there, not its place.
         self.attach_questions_in_front(window, cx);
-        self.expanded = session.expanded.iter().map(|e| SharedString::from(e.clone())).collect();
-        self.viewed = session.viewed.clone();
-        self.branch_viewed = session.branch_viewed.clone();
+        self.files_tree.expanded = session.expanded.iter().map(|e| SharedString::from(e.clone())).collect();
+        self.seen.viewed = session.viewed.clone();
+        self.seen.branch_viewed = session.branch_viewed.clone();
         if let Some(base) = session.base.clone() {
             self.restore_base(base, cx);
         }
@@ -363,7 +363,7 @@ impl TaskView {
     /// language server; `replace` drops the server's providers first.
     pub(super) fn use_search_definitions(&self, path: &PathBuf, editor: &Entity<EditorState>, replace: bool, cx: &mut Context<Self>) {
         let search = UsagesAtDeclaration::wrap(
-            Rc::new(SearchDefinitionProvider { root: self.root.clone(), files: self.shared_files.clone() }),
+            Rc::new(SearchDefinitionProvider { root: self.root.clone(), files: self.files_tree.shared_files.clone() }),
             path,
         );
         let task_weak = cx.weak_entity();

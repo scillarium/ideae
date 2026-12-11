@@ -57,7 +57,7 @@ fn a_branch_is_read_by_commit(cx: &mut TestAppContext) {
         }
         panic!("waited in vain for {what}");
     };
-    let subjects = |cx: &mut TestAppContext| task.read_with(cx, |t, _| t.branch_commits.list.iter().map(|c| c.subject.clone()).collect::<Vec<_>>());
+    let subjects = |cx: &mut TestAppContext| task.read_with(cx, |t, _| t.steps_view.branch_commits.list.iter().map(|c| c.subject.clone()).collect::<Vec<_>>());
     wait(cx, "the branch's commits", &|cx| subjects(cx).len() == 2);
     assert_eq!(subjects(cx), ["Add a", "Add b"], "its own alone, oldest first");
     let changes = task.read_with(cx, |t, _| t.changes.clone());
@@ -75,8 +75,8 @@ fn a_branch_is_read_by_commit(cx: &mut TestAppContext) {
     })
     .unwrap();
     wait(cx, "a.txt viewed in it", &|cx| task.read_with(cx, |t, _| t.viewed_in(DiffScope::Commit, "a.txt")));
-    let first = task.read_with(cx, |t, _| t.branch_commits.list[0].hash.clone());
-    assert!(task.read_with(cx, |t, _| t.branch_commits.done.contains(&first)), "all its files viewed: the commit is");
+    let first = task.read_with(cx, |t, _| t.steps_view.branch_commits.list[0].hash.clone());
+    assert!(task.read_with(cx, |t, _| t.steps_view.branch_commits.done.contains(&first)), "all its files viewed: the commit is");
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("commit-viewed").is_some(), "said in its head");
@@ -84,7 +84,7 @@ fn a_branch_is_read_by_commit(cx: &mut TestAppContext) {
     })
     .unwrap();
     wait(cx, "the second commit's diff", &|cx| shown(cx) == ["b.txt"]);
-    let body = task.read_with(cx, |t, _| t.branch_commits.body.as_ref().map(|(_, lines)| lines.join("\n")));
+    let body = task.read_with(cx, |t, _| t.steps_view.branch_commits.body.as_ref().map(|(_, lines)| lines.join("\n")));
     assert_eq!(body.as_deref(), Some("Why b: ünïcode reasons"), "its message past the subject");
     let note = cx.update(|cx| {
         let range = gpui_kit::component::diff::DiffLineRange::new("b.txt", gpui_kit::component::diff::DiffSide::Modified, 1, 1);
@@ -118,7 +118,7 @@ fn a_branch_is_read_by_commit(cx: &mut TestAppContext) {
     .unwrap();
     let history = task.read_with(cx, |t, _| t.history.clone());
     wait(cx, "History's line over the base", &|cx| history.read_with(cx, |h, _| h.edge) == Some(3));
-    let second = task.read_with(cx, |t, _| t.branch_commits.list[1].hash.clone());
+    let second = task.read_with(cx, |t, _| t.steps_view.branch_commits.list[1].hash.clone());
     cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.review_commit(&second, window, cx))).unwrap();
     wait(cx, "the second commit in Changes", &|cx| shown(cx) == ["b.txt"]);
 
@@ -174,7 +174,7 @@ fn a_branch_s_files_are_marked_viewed_in_its_diff(cx: &mut TestAppContext) {
         }
         panic!("waited in vain for {what}");
     };
-    let branch_key = |cx: &mut TestAppContext| task.read_with(cx, |t, _| t.branch_keys.get("f.txt").copied());
+    let branch_key = |cx: &mut TestAppContext| task.read_with(cx, |t, _| t.diffs.branch_keys.get("f.txt").copied());
     wait(cx, "the branch's diff", &|cx| branch_key(cx).is_some());
     let changes = task.read_with(cx, |t, _| t.changes.clone());
     cx.update(|cx| changes.update(cx, |c, cx| c.set_scope(DiffScope::Branch, cx)));
@@ -186,7 +186,7 @@ fn a_branch_s_files_are_marked_viewed_in_its_diff(cx: &mut TestAppContext) {
     .unwrap();
     let viewed = |cx: &mut TestAppContext, scope: DiffScope| task.read_with(cx, |t, _| t.viewed_in(scope, "f.txt"));
     wait(cx, "f.txt viewed in the branch", &|cx| viewed(cx, DiffScope::Branch));
-    assert!(!viewed(cx, DiffScope::Uncommitted) && task.read_with(cx, |t, _| t.viewed.is_empty()), "apart from the uncommitted changes");
+    assert!(!viewed(cx, DiffScope::Uncommitted) && task.read_with(cx, |t, _| t.seen.viewed.is_empty()), "apart from the uncommitted changes");
 
     let before = branch_key(cx);
     sh("cd repo; echo three >> f.txt; git commit -qam more");

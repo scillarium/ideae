@@ -334,7 +334,7 @@ impl TaskView {
                     ))
                 } else if let TabKind::File(file) = &tab.kind {
                     // As in the Files panel: the icon of its kind, and its name in the color of what git knows of it.
-                    let mark = self.rel(&file.read(cx).path).and_then(|path| self.tree_marks.get(&path).copied());
+                    let mark = self.rel(&file.read(cx).path).and_then(|path| self.files_tree.tree_marks.get(&path).copied());
                     let name = match mark {
                         Some(_) => marked_label(label, mark, false, cx),
                         None => StyledText::new(label),

@@ -11,7 +11,7 @@ impl TaskView {
             Button::new("pr-feedback")
                 .xsmall()
                 .ghost()
-                .disabled(self.busy.is_some())
+                .disabled(self.job.busy.is_some())
                 .label(format!("PR #{}: {n} comment{} → agent", pr.number, if n == 1 { "" } else { "s" }))
                 .tooltip("Put the unresolved review threads and change requests into the agent's prompt")
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -23,24 +23,24 @@ impl TaskView {
     }
 
     pub(super) fn send_pr_feedback(&mut self, pr: crate::pr::Pr, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+        if self.job.busy.is_some() {
             return;
         }
-        self.busy = Some("PR feedback");
+        self.job.busy = Some("PR feedback");
         cx.notify();
         let root = self.root.clone();
         cx.spawn_in(window, async move |this, cx| {
             let job_pr = pr.clone();
             let feedback = cx.background_spawn(crate::procs::on_thread(move || { crate::pr::feedback(&root, &job_pr) })).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = None;
+                this.job.busy = None;
                 match feedback {
                     Some(f) if f.len() > 0 => {
                         this.paste_to_agent(f.message(&pr), window, cx);
-                        this.action = Some((true, format!("{} review point(s) in the agent's prompt", f.len())));
+                        this.job.action = Some((true, format!("{} review point(s) in the agent's prompt", f.len())));
                     }
-                    Some(_) => this.action = Some((true, "No open review comments".into())),
-                    None => this.action = Some((false, "PR feedback: gh could not read the review".into())),
+                    Some(_) => this.job.action = Some((true, "No open review comments".into())),
+                    None => this.job.action = Some((false, "PR feedback: gh could not read the review".into())),
                 }
                 cx.notify();
             });
@@ -185,7 +185,7 @@ impl TaskView {
         let number = self.pr_threads.shown.number;
         // Renamed since the request's last commit: a thread on the old name is on the new one.
         let renamed: Rc<std::collections::BTreeMap<String, String>> = Rc::new(
-            self.uncommitted_diff
+            self.diffs.uncommitted_diff
                 .iter()
                 .filter_map(|f| f.original_path().filter(|old| *old != f.path()).map(|old| (old.to_string(), f.path().to_string())))
                 .filter(|(old, _)| feedback.threads.iter().any(|t| t.path == *old))
@@ -336,7 +336,7 @@ impl TaskView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let replied = text.is_some();
-                this.action = Some(match &done {
+                this.job.action = Some(match &done {
                     Ok(()) if replied => (true, "Replied on the request".into()),
                     Ok(()) => (true, "Thread resolved".into()),
                     Err(e) if replied => (false, format!("The reply was not posted: {e}")),
@@ -672,7 +672,7 @@ impl TaskView {
 
     /// What Changes' toolbar shows of the task.
     pub(super) fn changes_told(&self) -> super::changes::OfTask {
-        super::changes::OfTask { request_open: self.request_open(), steps: self.shown_steps().1.len(), commits: self.branch_commits.list.len() }
+        super::changes::OfTask { request_open: self.request_open(), steps: self.shown_steps().1.len(), commits: self.steps_view.branch_commits.list.len() }
     }
 
     /// Review…'s end: the comments in Changes (yours and the agent's
@@ -749,7 +749,7 @@ impl TaskView {
     fn post_review_now(&mut self, event: crate::integrations::ReviewEvent, body: String, posted: Rc<Vec<crate::state::ReviewNote>>, cx: &mut Context<Self>) {
         let Some(pr) = self.pr.clone() else { return };
         let root = self.root.clone();
-        self.action = Some((true, format!("Posting the review ({})…", event.label())));
+        self.job.action = Some((true, format!("Posting the review ({})…", event.label())));
         cx.notify();
         let notes: Vec<crate::pr::ToPost> = posted
             .iter()
@@ -765,7 +765,7 @@ impl TaskView {
         cx.spawn(async move |this, cx| {
             let done = cx.background_spawn(crate::procs::on_thread(move || crate::pr::post_review(&root, &pr, event, &body, &notes))).await;
             let _ = this.update(cx, |this, cx| {
-                this.action = Some(match &done {
+                this.job.action = Some(match &done {
                     Ok((_, 0)) if posted.is_empty() => (true, format!("Review posted: {}", event.label())),
                     Ok((_, on_lines)) => (true, format!("Review posted: {}, {on_lines} of {} comments on their lines", event.label(), posted.len())),
                     Err(e) if e.posted.is_empty() => (false, format!("The review was not posted: {}", e.why)),

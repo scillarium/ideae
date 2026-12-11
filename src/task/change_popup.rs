@@ -49,7 +49,7 @@ impl FileView {
         let task = self.task.upgrade()?;
         let task = task.read(cx);
         let path = self.path.strip_prefix(&self.root).ok()?.to_string_lossy().replace('\\', "/");
-        let hunk = task.uncommitted_hunks.iter().find(|h| {
+        let hunk = task.diffs.uncommitted_hunks.iter().find(|h| {
             let (first, _) = super::changes::change_lines(h);
             let at = if h.modified { run.new.start } else { run.old.start };
             h.path == path

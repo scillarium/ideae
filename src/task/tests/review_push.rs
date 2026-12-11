@@ -54,7 +54,7 @@ fn a_push_from_a_review_asks_first(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert_eq!(origin_main(), before, "nothing pushed");
-    assert!(task.read_with(cx, |t, _| t.busy.is_none()));
+    assert!(task.read_with(cx, |t, _| t.job.busy.is_none()));
     task.update(cx, |t, cx| t.shut_down(cx));
     cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
     let _ = std::fs::remove_dir_all(&dir);
@@ -96,7 +96,7 @@ fn a_rebase_ends_a_discard_s_undo(cx: &mut TestAppContext) {
     let done = |cx: &mut TestAppContext| {
         for _ in 0..200 {
             cx.run_until_parked();
-            if task.read_with(cx, |t, _| t.busy.is_none()) {
+            if task.read_with(cx, |t, _| t.job.busy.is_none()) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
@@ -106,10 +106,10 @@ fn a_rebase_ends_a_discard_s_undo(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.confirm_discard("f.txt".into(), window, cx))).unwrap();
     done(cx);
     assert_eq!(std::fs::read_to_string(repo.join("f.txt")).unwrap(), "one\n");
-    assert!(task.read_with(cx, |t, _| t.discard_undo.is_some()), "Undo offered");
+    assert!(task.read_with(cx, |t, _| t.job.discard_undo.is_some()), "Undo offered");
     cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.rebase_onto_base("main".into(), window, cx))).unwrap();
     done(cx);
-    assert!(task.read_with(cx, |t, _| t.discard_undo.is_none()), "no Undo after the rebase");
+    assert!(task.read_with(cx, |t, _| t.job.discard_undo.is_none()), "no Undo after the rebase");
     task.update(cx, |t, cx| t.shut_down(cx));
     cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
     let _ = std::fs::remove_dir_all(&dir);
@@ -409,7 +409,7 @@ fn a_viewed_file_s_mark_is_of_its_own_color(cx: &mut TestAppContext) {
     task.update(cx, |t, cx| t.set_all_viewed(super::DiffScope::Uncommitted, false, cx));
     cx.run_until_parked();
     assert_eq!(marks(cx), [(false, false), (false, false)], "none viewed, each open");
-    assert!(task.read_with(cx, |t, _| t.viewed.is_empty()), "no mark kept");
+    assert!(task.read_with(cx, |t, _| t.seen.viewed.is_empty()), "no mark kept");
     task.update(cx, |t, cx| t.shut_down(cx));
     cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
     cx.run_until_parked();
@@ -515,7 +515,7 @@ fn a_review_s_language_servers_start_before_a_file(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
     let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
     let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while task.read_with(cx, |t, _| t.tree_files.is_empty() || t.light.is_some()) {
+    while task.read_with(cx, |t, _| t.files_tree.tree_files.is_empty() || t.light.is_some()) {
         assert!(std::time::Instant::now() < until, "git not read in 60 s");
         cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -674,10 +674,10 @@ fn what_came_since_a_review_is_shown_apart(cx: &mut TestAppContext) {
     .unwrap();
     let head = |sh_dir: &std::path::Path| String::from_utf8(std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(sh_dir).output().unwrap().stdout).unwrap().trim().to_string();
     let read_to = head(&repo);
-    wait(cx, "marked", &|cx| task.read_with(cx, |t, _| t.read_to.as_deref() == Some(read_to.as_str())));
+    wait(cx, "marked", &|cx| task.read_with(cx, |t, _| t.diffs.read_to.as_deref() == Some(read_to.as_str())));
     sh("cd repo; echo new > new.txt; git add new.txt; git commit -qm more");
     task.read_with(cx, |t, _| { let _ = t.refresh_tx.try_send(()); });
-    wait(cx, "what came since", &|cx| task.read_with(cx, |t, _| t.since_diff.len() == 1));
+    wait(cx, "what came since", &|cx| task.read_with(cx, |t, _| t.diffs.since_diff.len() == 1));
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("scope-since", cx);

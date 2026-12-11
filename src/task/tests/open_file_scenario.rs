@@ -77,8 +77,8 @@ fn an_open_file_is_saved_and_follows_the_disk(cx: &mut TestAppContext) {
     file.update(cx, |f, _| assert!(!f.dirty && f.saving.is_none() && f.error.is_none() && f.disk_mtime == super::mtime(&path)));
     refreshed(cx);
     task.update(cx, |t, _| {
-        assert_eq!(t.files.len(), 1, "one changed file");
-        assert_eq!((t.uncommitted_diff.len(), t.uncommitted_lines.get("f.txt")), (1, Some(&1)));
+        assert_eq!(t.diffs.files.len(), 1, "one changed file");
+        assert_eq!((t.diffs.uncommitted_diff.len(), t.diffs.uncommitted_lines.get("f.txt")), (1, Some(&1)));
     });
     // The Changes panel draws it: a list of rows of which those in view are laid out.
     cx.update_window(handle.into(), |_, window, cx| {
@@ -213,13 +213,13 @@ fn an_open_file_is_saved_and_follows_the_disk(cx: &mut TestAppContext) {
     let shown = |cx: &mut TestAppContext| task.update(cx, |t, cx| t.changes.read(cx).diff.read(cx).files().len());
     cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.show_tab(|k| matches!(k, TabKind::Changes), window, cx))).unwrap();
     refreshed(cx);
-    task.update(cx, |t, _| assert!(!t.diff_stale));
+    task.update(cx, |t, _| assert!(!t.diffs.diff_stale));
     assert_eq!(shown(cx), 1, "the one changed file");
     // Another file's tab, opened after it and so to its right, comes in front.
     std::fs::write(repo.join("new.txt"), "new\n").unwrap();
     cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.open_file(repo.join("new.txt"), 0, window, cx))).unwrap();
     refreshed(cx);
-    task.update(cx, |t, _| assert!(t.diff_stale && t.files.len() == 2, "read, and not laid out behind the file's tab"));
+    task.update(cx, |t, _| assert!(t.diffs.diff_stale && t.diffs.files.len() == 2, "read, and not laid out behind the file's tab"));
     assert_eq!(shown(cx), 1);
     cx.update_window(handle.into(), |_, window, cx| {
         task.update(cx, |t, cx| {
@@ -228,7 +228,7 @@ fn an_open_file_is_saved_and_follows_the_disk(cx: &mut TestAppContext) {
         })
     })
     .unwrap();
-    task.update(cx, |t, _| assert!(!t.diff_stale, "in front again, with the diff of now"));
+    task.update(cx, |t, _| assert!(!t.diffs.diff_stale, "in front again, with the diff of now"));
     assert_eq!(shown(cx), 2);
 
     // Out of view its changes are counted, no diff made of them; in view again, the diff of now.
@@ -239,10 +239,10 @@ fn an_open_file_is_saved_and_follows_the_disk(cx: &mut TestAppContext) {
         cx.executor().advance_clock(Duration::from_millis(150));
         cx.run_until_parked();
     }
-    task.update(cx, |t, _| assert!(t.light.is_some() && t.change_count() == 3 && t.files.len() == 2, "counted, the diff of before kept"));
+    task.update(cx, |t, _| assert!(t.light.is_some() && t.change_count() == 3 && t.diffs.files.len() == 2, "counted, the diff of before kept"));
     cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.set_visible(true, window, cx))).unwrap();
     refreshed(cx);
-    task.update(cx, |t, _| assert!(t.light.is_none() && t.files.len() == 3 && t.change_count() == 3 && !t.diff_stale));
+    task.update(cx, |t, _| assert!(t.light.is_none() && t.diffs.files.len() == 3 && t.change_count() == 3 && !t.diffs.diff_stale));
     assert_eq!(shown(cx), 3);
     std::fs::remove_file(repo.join("hidden.txt")).unwrap();
     refreshed(cx);
@@ -657,7 +657,7 @@ fn an_open_file_s_task_commits_with_its_key(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.set_commit_key(Some("DEV-1".into()), window, cx))).unwrap();
     assert_eq!(typed(cx), "DEV-1 ");
     cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.commit(window, cx))).unwrap();
-    assert_eq!(task.update(cx, |t, _| t.action.clone()), Some((false, "Write a commit message first".into())), "the key alone is no message");
+    assert_eq!(task.update(cx, |t, _| t.job.action.clone()), Some((false, "Write a commit message first".into())), "the key alone is no message");
     cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.toggle_amend(window, cx))).unwrap();
     cx.run_until_parked();
     assert_eq!(typed(cx).trim(), "DEV-1 First\n\nIts body", "Amend: the last message, not the key");

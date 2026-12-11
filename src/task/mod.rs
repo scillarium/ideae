@@ -61,12 +61,12 @@ impl TaskView {
 
     /// The changed files shown, by name.
     pub(crate) fn changed_names(&self) -> Vec<String> {
-        self.files.iter().map(|f| f.path.to_string()).collect()
+        self.diffs.files.iter().map(|f| f.path.to_string()).collect()
     }
 
     /// A refresh has read its files: what it watches is known.
     pub(crate) fn refreshed_once(&self) -> bool {
-        !self.tree_files.is_empty()
+        !self.files_tree.tree_files.is_empty()
     }
 
     /// The text of the open file at `path`.
@@ -487,13 +487,7 @@ pub struct TaskView {
     question_touched: Rc<HashMap<SharedString, u32>>,
     /// The paths of `files`, for the tree's marks.
     changed_paths: Rc<HashSet<SharedString>>,
-    /// Changed files you marked viewed, with their diff's hash then: a new
-    /// change to one unmarks it.
-    viewed: BTreeMap<String, u64>,
-    /// The same of the branch's diff, its hashes those of `branch_keys`.
-    branch_viewed: BTreeMap<String, u64>,
-    /// The same of the diff since the review, for as long as the window is open.
-    since_viewed: BTreeMap<String, u64>,
+    seen: changes::Viewed,
     /// The bookmarks of files not open, by their path in the worktree.
     bookmarks: BTreeMap<String, Vec<u32>>,
     /// Tabs shown in the sidebar under the task (kept.rs), which of their files are gone, and one to show once the tabs of before are open.
@@ -509,22 +503,7 @@ pub struct TaskView {
     pub reviewer: reviewer::Reviewer,
     /// What its reviews said and cost, kept with its session.
     pub reviews: crate::state::Reviews,
-    /// The step Changes shows By step, its diff (steps.rs).
-    pub(super) step_shown: steps::StepShown,
-    /// Which plan By step reads: an earlier one (its place in `steps.past`), or the plan now.
-    pub(crate) step_plan: Option<usize>,
-    /// The earlier plan unfolded in the Plan panel.
-    pub(super) past_open: Option<usize>,
-    /// The last snapshot of a step asked for: the next waits for it, so
-    /// steps are kept in the order they were done (a remote one's are slow).
-    pub(crate) steps_taking: Option<futures::future::Shared<Task<()>>>,
-    /// How many times the steps started over: a snapshot asked before is not the new plan's.
-    pub(super) steps_era: u64,
-    /// The branch's own commits, and the one Changes shows By commit (by_commit.rs).
-    pub(super) branch_commits: by_commit::BranchCommits,
-    /// Counts the branch's diffs read: one moved base and another see it change.
-    pub(super) branch_gen: u64,
-    pub(super) commit_shown: steps::StepShown,
+    pub(crate) steps_view: steps::StepsView,
     /// Since when `.ideae/out/` was last looked at for what the agent made
     /// (seconds since the epoch): files newer than this are its results.
     results_since: u64,
@@ -549,14 +528,7 @@ pub struct TaskView {
     pub commit_key: Option<String>,
     /// Its share of the ports of `.ideae.toml`'s services, and those services.
     pub port_slot: u32,
-    services: Vec<crate::services::Service>,
-    /// Why `.ideae.toml` could not be read, and what the project seems to
-    /// run, for the Run panel; read when it is shown.
-    services_error: Option<String>,
-    services_found: Vec<crate::services::Found>,
-    /// Ports the task's processes listen on, while the Run panel shows.
-    listening: Vec<crate::services::Listening>,
-    _listening_poll: Option<Task<()>>,
+    run_panel: services::RunPanel,
     /// The project's setup and check, as they went in this task.
     auto: auto::Auto,
     hook_socket: Option<String>,
@@ -581,44 +553,8 @@ pub struct TaskView {
     focus: FocusHandle,
     changes: Entity<ChangesView>,
     history: Entity<HistoryView>,
-    files: Vec<ChangedFile>,
-    /// Parsed diffs of both scopes; the Changes tab shows one of them.
-    uncommitted_diff: Vec<DiffFile>,
-    branch_diff: Vec<DiffFile>,
-    /// What came since the review was read to (`git::since_review`): the
-    /// commit marked, the commit its diff is from (the mark with what the
-    /// branch took in from its base since), and the diff with its lines, keys
-    /// and single changes.
-    read_to: Option<String>,
-    since_from: Option<String>,
-    since_diff: Vec<DiffFile>,
-    since_lines: Rc<HashMap<String, u32>>,
-    since_keys: Rc<HashMap<String, u64>>,
-    since_hunks: Rc<Vec<git::Hunk>>,
-    /// Read again at the next refresh, whatever else changed: marked anew.
-    since_asked: bool,
-    /// Review again's: Changes turns to Since review once that is read.
-    turn_to_since: bool,
-    /// The first changed line of each file, per scope, for "open".
-    uncommitted_lines: Rc<HashMap<String, u32>>,
-    branch_lines: Rc<HashMap<String, u32>>,
-    /// Each file's part of the patch, hashed: what tells the diff view which
-    /// files are as they were.
-    uncommitted_keys: Rc<HashMap<String, u64>>,
-    branch_keys: Rc<HashMap<String, u64>>,
-    /// The files the branch changed since its base, lock files aside.
-    branch_paths: Rc<BTreeSet<String>>,
-    /// The single changes of each, to take back or stage one alone.
-    uncommitted_hunks: Rc<Vec<git::Hunk>>,
-    /// Files with conflict markers left in them, and whether committing
-    /// them as they are was asked for a second time.
-    conflict_marked: Vec<(String, u32)>,
-    markers_accepted: bool,
-    /// Work put away in the repository, the latest first.
-    stashes: Vec<git::Stash>,
-    branch_hunks: Rc<Vec<git::Hunk>>,
-    /// The Changes tab shows an older diff than the one read last.
-    diff_stale: bool,
+    diffs: refresh::Diffs,
+    job: git_ui::Job,
     /// Out of view, changed since its patches were made: the changes counted,
     /// in place of the patches, until it is in view again.
     light: Option<git::Light>,
@@ -633,7 +569,7 @@ pub struct TaskView {
     side_peek: Option<RightPane>,
     side_peek_wait: Task<()>,
     peek_focus: FocusHandle,
-    pub(crate) structure_panel: structure::Panel,
+    structure_panel: structure::Panel,
     /// Keyboard focus of the side panel (Alt+1/3), and the row the arrows are on.
     side_focus: FocusHandle,
     side_selected: usize,
@@ -646,38 +582,12 @@ pub struct TaskView {
     db_scroll: UniformListScrollHandle,
     /// Whether the side panel holds the keyboard, set each render.
     side_has_focus: std::cell::Cell<bool>,
-    /// The file the Files panel last went to by itself.
-    tree_followed: Option<usize>,
+    files_tree: file_tree::Tree,
     tree: Entity<TreeState>,
-    /// The file list the tree was built from, and the folders open in it.
-    tree_files: Arc<Vec<String>>,
-    /// The tree is of an older list: it is built when the Files panel shows.
-    tree_stale: bool,
-    /// The same list for definition lookups running off the UI thread.
-    shared_files: Arc<std::sync::RwLock<Arc<Vec<String>>>>,
     /// The project's `.http` files, for the HTTP panel.
     http_files: Rc<Vec<SharedString>>,
     /// The requests this task sent, the last first.
     http_sent: Rc<Vec<http::SentLine>>,
-    expanded: HashSet<SharedString>,
-    /// The tree's colors: what git says of each changed file and folder.
-    tree_marks: Rc<HashMap<String, Mark>>,
-    /// What `.gitignore` keeps out, as git status names it.
-    tree_ignored: Rc<Vec<String>>,
-    /// The ignored folders open in the tree, as read from disk.
-    ignored_listed: HashMap<SharedString, Listing>,
-    ignored_reading: HashSet<SharedString>,
-    /// Deleted, and still known to git: left out of the tree.
-    tree_gone: Rc<HashSet<String>>,
-    /// Presenting with ignored files hidden: none in the tree.
-    tree_hides_ignored: bool,
-    /// Folders made from the tree that git does not list yet, being empty.
-    made_folders: Rc<Vec<String>>,
-    /// The files of the diff folded for being viewed, with the version of
-    /// them that was; none for one unfolded when it changed after.
-    folded_viewed: HashMap<String, Option<u64>>,
-    /// Folders folded in the Changes tree, as "staged:dir" / "changes:dir".
-    folded_changes: HashSet<String>,
     /// Out of view long enough (or never shown): no language servers run;
     /// they start when the task comes into view.
     pub lsp_asleep: bool,
@@ -697,15 +607,6 @@ pub struct TaskView {
     lsp_warm_pending: bool,
     file_states: HashMap<String, git::FileState>,
     commit_input: Entity<gpui_kit::component::input::TextareaState>,
-    /// The next commit replaces the last one, which is not pushed; with the
-    /// message put in the box for it, if one was.
-    amend: Option<String>,
-    /// The git/gh action running, and the outcome of the last one.
-    busy: Option<&'static str>,
-    /// The file the last Discard threw away, for Undo.
-    /// It is taken where the discard runs, off the UI thread.
-    discard_undo: Option<Arc<std::sync::Mutex<Option<git::FileSnapshot>>>>,
-    action: Option<(bool, String)>,
     /// In a narrow window the side panel is over the task, shown on asking.
     narrow: bool,
     side_over: bool,
@@ -716,10 +617,6 @@ pub struct TaskView {
     /// What the task is called in the list, told by the workspace as it draws the task: the agent's head says
     /// that, not what the agent's terminal calls itself.
     pub list_title: std::cell::RefCell<SharedString>,
-    /// The last result told by a notification, for when the Changes panel,
-    /// which shows it, is not in view: a Fetch from the branch bar is not
-    /// to go unanswered.
-    told_action: Option<(bool, String)>,
     /// Wakes the refresh loop: file events, actions, the fallback tick.
     refresh_tx: async_channel::Sender<()>,
     /// The branch "Branch vs …" compares with, when picked by hand; shared
@@ -736,14 +633,7 @@ pub struct TaskView {
     lsp: Arc<crate::lsp_share::TaskServers>,
     /// Since when no open file uses a server.
     lsp_unused: HashMap<(&'static str, PathBuf), std::time::Instant>,
-    /// Where you were before each jump, for Back and Forward.
-    nav_back: Vec<NavPoint>,
-    nav_forward: Vec<NavPoint>,
-    navigating: bool,
-    /// Where you typed, the newest last, for Last edit location; how many of
-    /// them its presses since the last edit have gone back over.
-    edits: Vec<NavPoint>,
-    edits_back: usize,
+    nav: nav::Nav,
     visible: bool,
     /// Pages of the task's Chrome no tab opened, to show as tabs.
     _new_pages: Option<Task<()>>,
@@ -886,9 +776,7 @@ impl TaskView {
             links,
             review: false,
             commit_key: None,
-            viewed: BTreeMap::new(),
-            branch_viewed: BTreeMap::new(),
-            since_viewed: BTreeMap::new(),
+            seen: Default::default(),
             bookmarks: BTreeMap::new(),
             kept: Vec::new(),
             results_since: ideae_core::cut::now(),
@@ -897,24 +785,16 @@ impl TaskView {
             steps: Default::default(),
             reviewer: Default::default(),
             reviews: Default::default(),
-            step_shown: Default::default(),
-            step_plan: None,
-            steps_taking: None,
-            steps_era: 0,
-            past_open: None,
-            branch_commits: Default::default(),
-            branch_gen: 0,
-            commit_shown: Default::default(),
+            steps_view: Default::default(),
             kept_gone: HashSet::new(),
             kept_wanted: None,
             _kept_check: Task::ready(()),
             port_slot,
-            services,
-            services_error: None,
-            services_found: Vec::new(),
+            run_panel: services::RunPanel {
+                services,
+                ..Default::default()
+            },
             auto: Default::default(),
-            listening: Vec::new(),
-            _listening_poll: None,
             hook_socket,
             terminal_seq: 1,
             unseen: false,
@@ -928,28 +808,11 @@ impl TaskView {
             focus: cx.focus_handle(),
             changes,
             history,
-            files: Vec::new(),
-            uncommitted_diff: Vec::new(),
-            branch_diff: Vec::new(),
-            read_to: None,
-            since_from: None,
-            since_diff: Vec::new(),
-            since_lines: Rc::default(),
-            since_keys: Rc::default(),
-            since_hunks: Rc::default(),
-            since_asked: true,
-            turn_to_since: false,
-            uncommitted_lines: Rc::default(),
-            branch_lines: Rc::default(),
-            uncommitted_keys: Rc::default(),
-            branch_keys: Rc::default(),
-            branch_paths: Rc::default(),
-            uncommitted_hunks: Rc::default(),
-            conflict_marked: Vec::new(),
-            markers_accepted: false,
-            stashes: Vec::new(),
-            branch_hunks: Rc::default(),
-            diff_stale: false,
+            diffs: refresh::Diffs {
+                since_asked: true,
+                ..Default::default()
+            },
+            job: Default::default(),
             light: None,
             worktree_mark: 0,
             branch_info: git::BranchInfo::default(),
@@ -968,34 +831,16 @@ impl TaskView {
             http_scroll: ScrollHandle::new(),
             db_scroll: UniformListScrollHandle::new(),
             side_has_focus: Default::default(),
-            tree_followed: None,
+            files_tree: Default::default(),
             tree,
-            tree_files: Arc::default(),
-            tree_stale: false,
-            shared_files: Arc::default(),
             http_files: Rc::default(),
             http_sent: Rc::default(),
-            expanded: HashSet::new(),
-            tree_marks: Rc::default(),
-            tree_ignored: Rc::default(),
-            ignored_listed: HashMap::new(),
-            ignored_reading: HashSet::new(),
-            tree_gone: Rc::default(),
-            tree_hides_ignored: false,
-            made_folders: Rc::default(),
-            folded_viewed: HashMap::new(),
-            folded_changes: HashSet::new(),
             lsp_asleep: false,
             agent_slept: false,
             agent_sleep_probe: None,
             lsp_off: false,
             file_states: HashMap::new(),
             commit_input,
-            amend: None,
-            busy: None,
-            discard_undo: None,
-            action: None,
-            told_action: None,
             context_fill: 0.,
             list_title: Default::default(),
             narrow: false,
@@ -1009,11 +854,7 @@ impl TaskView {
             lsp_unused: HashMap::new(),
             lsp_asked: None,
             lsp_warm_pending: false,
-            nav_back: Vec::new(),
-            nav_forward: Vec::new(),
-            navigating: false,
-            edits: Vec::new(),
-            edits_back: 0,
+            nav: Default::default(),
             visible: false,
             _new_pages: None,
             _user_pages: HashMap::new(),
@@ -1081,13 +922,13 @@ impl TaskView {
     /// its language servers (or, where they find none, its files) declare;
     /// none of that for a task on another machine, where they are not read.
     pub(crate) fn search_sources(&self) -> (PathBuf, Arc<Vec<String>>, Option<crate::finder::SymbolSource>) {
-        let files = self.tree_files.clone();
+        let files = self.files_tree.tree_files.clone();
         let symbols = (!crate::hosts::is_remote(&self.root)).then(|| symbol_source(self.root.clone(), self.lsp.clients(), files.clone()));
         (self.root.clone(), files, symbols)
     }
 
     pub fn open_finder(&mut self, kind: crate::finder::FinderKind, window: &mut Window, cx: &mut Context<Self>) {
-        let files = self.tree_files.clone();
+        let files = self.files_tree.tree_files.clone();
         if kind == crate::finder::FinderKind::Symbols {
             let symbols = symbol_source(self.root.clone(), self.lsp.clients(), files);
             return crate::finder::Finder::open_symbols(self.root.clone(), symbols, cx.weak_entity(), window, cx);
@@ -1335,7 +1176,7 @@ impl TaskView {
         // or a partial path: the end of a project file's path, if none is there.
         let needle = path.to_string_lossy().trim_start_matches("./").trim_end_matches('/').to_string();
         let suffix = format!("/{needle}");
-        let in_tree = self.tree_files.iter().filter(|f| **f == needle || f.ends_with(&suffix)).min_by_key(|f| f.len()).map(|f| self.root.join(f));
+        let in_tree = self.files_tree.tree_files.iter().filter(|f| **f == needle || f.ends_with(&suffix)).min_by_key(|f| f.len()).map(|f| self.root.join(f));
         // A folder opens in the system's file manager, a remote task's is not here to show.
         let local = !crate::hosts::is_remote(&self.root);
         cx.spawn_in(window, async move |this, cx| {
@@ -1368,7 +1209,7 @@ impl TaskView {
     /// one named after the class (then the member by its outline), or the
     /// class's declaration found by ripgrep.
     fn open_symbol(&mut self, symbol: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (root, files, symbol) = (self.root.clone(), self.shared_files.clone(), symbol.to_string());
+        let (root, files, symbol) = (self.root.clone(), self.files_tree.shared_files.clone(), symbol.to_string());
         cx.spawn_in(window, async move |this, cx| {
             // It searches the project: not on the UI thread.
             let places = cx
@@ -1640,11 +1481,11 @@ impl TaskView {
         if let Some(touched) = self.light.as_ref().and_then(|light| light.touched.as_ref()) {
             return Some((**touched).clone());
         }
-        self.changes.read(cx).base.as_ref().map(|_| (*self.branch_paths).clone())
+        self.changes.read(cx).base.as_ref().map(|_| (*self.diffs.branch_paths).clone())
     }
 
     pub fn change_count(&self) -> usize {
-        self.light.as_ref().map_or(self.files.len(), |light| light.count)
+        self.light.as_ref().map_or(self.diffs.files.len(), |light| light.count)
     }
 
     /// Another value when its worktree changed since: what is read of it
@@ -1705,7 +1546,7 @@ impl TaskView {
             self.show_diff_if_seen(cx);
             self.fill_tree(cx);
             self.focus_active(window, cx);
-            if self.panel_shown(RightPane::Run) && self._listening_poll.is_none() {
+            if self.panel_shown(RightPane::Run) && self.run_panel._listening_poll.is_none() {
                 self.refresh_services(cx);
                 self.watch_listening(cx);
             }
@@ -1825,7 +1666,7 @@ impl TaskView {
             changes.set_hunks(Rc::default(), cx);
             changes.first_lines = Rc::default();
         });
-        self.diff_stale = true;
+        self.diffs.diff_stale = true;
     }
 
     pub fn show_view(&mut self, which: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1875,7 +1716,7 @@ impl TaskView {
 
     fn side_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let len = match self.keyed {
-            RightPane::Changes => self.files.len(),
+            RightPane::Changes => self.diffs.files.len(),
             RightPane::Structure => self.structure_items(cx).len(),
             RightPane::Tabs => self.listed_tabs().len(),
             RightPane::Files | RightPane::Run | RightPane::Database | RightPane::Http | RightPane::Plan => return,
@@ -1887,7 +1728,7 @@ impl TaskView {
                 let ix = self.side_selected.min(len - 1);
                 match self.keyed {
                     RightPane::Changes => {
-                        let path = self.files[ix].path.clone();
+                        let path = self.diffs.files[ix].path.clone();
                         self.show_changed_file(path, window, cx);
                     }
                     RightPane::Tabs => {
@@ -1908,7 +1749,7 @@ impl TaskView {
                 return;
             }
             "f4" if len > 0 && self.keyed == RightPane::Changes => {
-                let file = &self.files[self.side_selected.min(len - 1)];
+                let file = &self.diffs.files[self.side_selected.min(len - 1)];
                 if !matches!(file.status, DiffFileStatus::Deleted) {
                     let (path, line) = (self.root.join(file.path.as_ref()), file.first_line.saturating_sub(1));
                     self.open_file(path, line, window, cx);
@@ -1991,7 +1832,7 @@ impl Render for TaskView {
         let in_view = self.file_in_view();
         self.structure_panel.structure_file = in_view;
         // Told apart from the Structure file, which a tab coming to the front has set already.
-        if std::mem::replace(&mut self.tree_followed, in_view) != in_view && in_view.is_some() && self.panel_shown(RightPane::Files) && crate::state::with_settings(|s| s.tree_follows) {
+        if std::mem::replace(&mut self.files_tree.tree_followed, in_view) != in_view && in_view.is_some() && self.panel_shown(RightPane::Files) && crate::state::with_settings(|s| s.tree_follows) {
             // Not while drawing: the tree is another view.
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |this, cx| this.locate_in_tree(cx));
@@ -2004,10 +1845,10 @@ impl Render for TaskView {
             self.narrow = narrow;
             self.side_over = false;
         }
-        if self.action != self.told_action {
-            self.told_action = self.action.clone();
+        if self.job.action != self.job.told_action {
+            self.job.told_action = self.job.action.clone();
             let seen = self.panel_shown(RightPane::Changes) && self.zoomed.is_none();
-            if let Some((ok, message)) = self.action.clone().filter(|_| !seen && self.visible) {
+            if let Some((ok, message)) = self.job.action.clone().filter(|_| !seen && self.visible) {
                 let note = if ok { Notification::info(message) } else { Notification::error(message) };
                 window.push_notification(note.title("Git"), cx);
             }

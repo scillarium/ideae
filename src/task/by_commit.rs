@@ -35,8 +35,8 @@ impl TaskView {
     /// another than they were read at.
     pub(super) fn sync_commits(&mut self, cx: &mut Context<Self>) {
         // Whitespace left out or put back: the commit shown is read again.
-        if self.branch_commits.whitespace != git::ignore_whitespace() && self.commit_shown.ix.is_some() {
-            self.commit_shown.ix = None;
+        if self.steps_view.branch_commits.whitespace != git::ignore_whitespace() && self.steps_view.commit_shown.ix.is_some() {
+            self.steps_view.commit_shown.ix = None;
             let (scope, ix) = { let c = self.changes.read(cx); (c.scope, c.commit) };
             if scope == DiffScope::Commit {
                 self.load_commit(ix, cx);
@@ -44,11 +44,11 @@ impl TaskView {
         }
         let head = self.branch_info.last_hash.clone();
         let base = self.changes.read(cx).base.clone().unwrap_or_default();
-        let key = (base.clone(), head, self.branch_gen);
-        if key.1.is_empty() || self.branch_commits.key == key {
+        let key = (base.clone(), head, self.steps_view.branch_gen);
+        if key.1.is_empty() || self.steps_view.branch_commits.key == key {
             return;
         }
-        self.branch_commits.key = key.clone();
+        self.steps_view.branch_commits.key = key.clone();
         let root = self.root.clone();
         cx.spawn(async move |this, cx| {
             let list = cx
@@ -63,7 +63,7 @@ impl TaskView {
                 })
                 .await;
             let _ = this.update(cx, |t, cx| {
-                if t.branch_commits.key != key {
+                if t.steps_view.branch_commits.key != key {
                     return;
                 }
                 t.set_commits(list, cx);
@@ -74,17 +74,17 @@ impl TaskView {
 
     fn set_commits(&mut self, list: Vec<git::Commit>, cx: &mut Context<Self>) {
         let own: HashSet<String> = list.iter().map(|c| c.hash.clone()).collect();
-        self.branch_commits.viewed.retain(|hash, _| own.contains(hash));
-        self.branch_commits.done.retain(|hash| own.contains(hash));
+        self.steps_view.branch_commits.viewed.retain(|hash, _| own.contains(hash));
+        self.steps_view.branch_commits.done.retain(|hash| own.contains(hash));
         // Cut, the list does not reach the base: History has no line to draw.
-        self.branch_commits.cut = list.len() >= MOST;
-        let edge = if self.branch_commits.cut { HashSet::new() } else { own };
+        self.steps_view.branch_commits.cut = list.len() >= MOST;
+        let edge = if self.steps_view.branch_commits.cut { HashSet::new() } else { own };
         self.history.update(cx, |h, cx| h.set_own(edge, cx));
         // The one shown stays shown where it is now; gone (a rebase), the one at its place.
-        let shown = self.commit_shown.tree.clone();
+        let shown = self.steps_view.commit_shown.tree.clone();
         let at = list.iter().position(|c| c.hash == shown);
         let last = list.len().saturating_sub(1);
-        self.branch_commits.list = Rc::new(list);
+        self.steps_view.branch_commits.list = Rc::new(list);
         let (scope, ix) = self.changes.update(cx, |c, cx| {
             c.commit = at.unwrap_or(c.commit).min(last);
             cx.notify();
@@ -98,7 +98,7 @@ impl TaskView {
 
     /// Changes, By commit, at the commit `hash` of the branch's own.
     pub fn review_commit(&mut self, hash: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = self.branch_commits.list.iter().position(|c| c.hash.starts_with(hash) || hash.starts_with(c.hash.as_str())) else { return };
+        let Some(ix) = self.steps_view.branch_commits.list.iter().position(|c| c.hash.starts_with(hash) || hash.starts_with(c.hash.as_str())) else { return };
         self.show_tab(|k| matches!(k, TabKind::Changes), window, cx);
         self.changes.update(cx, |c, _| c.commit = ix);
         self.turn_changes_to(DiffScope::Commit, cx);
@@ -108,14 +108,14 @@ impl TaskView {
     /// A commit's diff and message read off the UI thread, then shown when
     /// Changes is By commit; read again only when it is another commit.
     pub(super) fn load_commit(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(hash) = self.branch_commits.list.get(ix).map(|c| c.hash.clone()) else {
-            if self.commit_shown.ix.is_some() {
-                self.commit_shown = steps::StepShown::default();
+        let Some(hash) = self.steps_view.branch_commits.list.get(ix).map(|c| c.hash.clone()) else {
+            if self.steps_view.commit_shown.ix.is_some() {
+                self.steps_view.commit_shown = steps::StepShown::default();
                 self.refresh_scope(DiffScope::Commit, cx);
             }
             return;
         };
-        if self.commit_shown.ix == Some(ix) && self.commit_shown.tree == hash {
+        if self.steps_view.commit_shown.ix == Some(ix) && self.steps_view.commit_shown.tree == hash {
             return self.refresh_scope(DiffScope::Commit, cx);
         }
         let (root, whitespace) = (self.root.clone(), git::ignore_whitespace());
@@ -129,19 +129,19 @@ impl TaskView {
                 .await;
             let _ = this.update(cx, |t, cx| {
                 // Another commit asked for meanwhile.
-                if t.changes.read(cx).commit != ix || t.branch_commits.list.get(ix).is_none_or(|c| c.hash != hash) {
+                if t.changes.read(cx).commit != ix || t.steps_view.branch_commits.list.get(ix).is_none_or(|c| c.hash != hash) {
                     return;
                 }
-                let before = std::mem::take(&mut t.commit_shown);
+                let before = std::mem::take(&mut t.steps_view.commit_shown);
                 // Not one gone with a rebase: its marks would stay for nothing.
-                if !before.tree.is_empty() && t.branch_commits.list.iter().any(|c| c.hash == before.tree) {
-                    t.branch_commits.viewed.insert(before.tree, before.viewed);
+                if !before.tree.is_empty() && t.steps_view.branch_commits.list.iter().any(|c| c.hash == before.tree) {
+                    t.steps_view.branch_commits.viewed.insert(before.tree, before.viewed);
                 }
-                let viewed = t.branch_commits.viewed.remove(&hash).unwrap_or_default();
-                t.folded_viewed.clear();
-                t.branch_commits.whitespace = whitespace;
-                t.branch_commits.body = Some((hash.clone(), Rc::new(body)));
-                t.commit_shown = steps::StepShown::of_parsed(ix, hash, parsed, viewed);
+                let viewed = t.steps_view.branch_commits.viewed.remove(&hash).unwrap_or_default();
+                t.seen.folded_viewed.clear();
+                t.steps_view.branch_commits.whitespace = whitespace;
+                t.steps_view.branch_commits.body = Some((hash.clone(), Rc::new(body)));
+                t.steps_view.commit_shown = steps::StepShown::of_parsed(ix, hash, parsed, viewed);
                 t.note_commit_viewed();
                 t.refresh_scope(DiffScope::Commit, cx);
                 cx.notify();
@@ -152,15 +152,15 @@ impl TaskView {
 
     /// Whether every file of the commit shown is viewed, kept by its hash.
     pub(super) fn note_commit_viewed(&mut self) {
-        let shown = &self.commit_shown;
+        let shown = &self.steps_view.commit_shown;
         if shown.tree.is_empty() {
             return;
         }
         let all = !shown.keys.is_empty() && shown.keys.iter().all(|(path, hash)| shown.viewed.get(path) == Some(hash));
         if all {
-            self.branch_commits.done.insert(shown.tree.clone());
+            self.steps_view.branch_commits.done.insert(shown.tree.clone());
         } else {
-            self.branch_commits.done.remove(&shown.tree);
+            self.steps_view.branch_commits.done.remove(&shown.tree);
         }
     }
 }
@@ -173,14 +173,14 @@ impl ChangesView {
         let task = self.task.upgrade()?;
         let (list, body, viewed) = {
             let t = task.read(cx);
-            let shown = &t.commit_shown;
+            let shown = &t.steps_view.commit_shown;
             let viewed = shown.keys.iter().filter(|(path, hash)| shown.viewed.get(*path) == Some(*hash)).count();
-            (t.branch_commits.list.clone(), t.branch_commits.body.clone(), (shown.tree.clone(), viewed, shown.keys.len()))
+            (t.steps_view.branch_commits.list.clone(), t.steps_view.branch_commits.body.clone(), (shown.tree.clone(), viewed, shown.keys.len()))
         };
         let n = list.len();
         let ix = self.commit.min(n.checked_sub(1)?);
         let commit = &list[ix];
-        let of = if task.read(cx).branch_commits.cut { format!("the newest {n}") } else { n.to_string() };
+        let of = if task.read(cx).steps_view.branch_commits.cut { format!("the newest {n}") } else { n.to_string() };
         let said = format!("Commit {} of {of}: {}", ix + 1, commit.subject);
         let go = |to: usize| move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| this.go_to_commit(to, cx);
         let pick = self.render_commit_pick(list.clone(), ix, cx).into_any_element();
@@ -257,7 +257,7 @@ impl ChangesView {
     pub(super) fn step_piece(&mut self, next: bool, cx: &mut Context<Self>) {
         let Some(task) = self.task.upgrade() else { return };
         let (mut at, n) = match self.scope {
-            DiffScope::Commit => (self.commit, task.read(cx).branch_commits.list.len()),
+            DiffScope::Commit => (self.commit, task.read(cx).steps_view.branch_commits.list.len()),
             DiffScope::Step => (self.step, task.read(cx).shown_steps().1.len()),
             _ => return,
         };
@@ -296,7 +296,7 @@ impl ChangesView {
             .trigger(Button::new("pick-commit-button").xsmall().ghost().label("▾").tooltip("Every commit of the branch"))
             .content(move |_, _, cx| {
                 let popover = cx.entity().downgrade();
-                let done = task.upgrade().map(|t| t.read(cx).branch_commits.done.clone()).unwrap_or_default();
+                let done = task.upgrade().map(|t| t.read(cx).steps_view.branch_commits.done.clone()).unwrap_or_default();
                 let items = list.iter().enumerate().map(|(k, c)| {
                     let viewed = if done.contains(&c.hash) { "  ✓ viewed" } else { "" };
                     CommandItem::new().label(format!("{}  {}  {}  · {}{viewed}", k + 1, c.short, c.subject, c.date)).checked(k == current)
@@ -318,6 +318,6 @@ impl ChangesView {
         }
         let task = self.task.upgrade()?;
         let t = task.read(cx);
-        t.branch_commits.list.get(self.commit).filter(|c| c.hash == t.commit_shown.tree).cloned()
+        t.steps_view.branch_commits.list.get(self.commit).filter(|c| c.hash == t.steps_view.commit_shown.tree).cloned()
     }
 }

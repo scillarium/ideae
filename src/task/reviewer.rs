@@ -302,7 +302,7 @@ impl TaskView {
         if matches!(self.message_agent(text, window, cx), Told::Now | Told::Later) {
             self.reviewer.rounds = round;
             self.reviewer.fixing = true;
-            self.action = Some((true, format!("The reviewer's findings went to the agent ({round} of {most})")));
+            self.job.action = Some((true, format!("The reviewer's findings went to the agent ({round} of {most})")));
         }
     }
 

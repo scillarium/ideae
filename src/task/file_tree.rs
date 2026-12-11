@@ -253,29 +253,29 @@ fn list(folder: &std::path::Path) -> Vec<(SharedString, bool)> {
 impl TaskView {
     /// Whether the tree row `id` is an ignored folder or in one.
     pub(super) fn in_ignored(&self, id: &str) -> bool {
-        self.tree_ignored.iter().any(|ignored| ignored.ends_with('/') && id.starts_with(ignored.as_str()))
+        self.files_tree.tree_ignored.iter().any(|ignored| ignored.ends_with('/') && id.starts_with(ignored.as_str()))
     }
 
     pub(super) fn apply_ignored(&mut self, ignored: Vec<String>, cx: &mut Context<Self>) {
-        if *self.tree_ignored == ignored {
+        if *self.files_tree.tree_ignored == ignored {
             return;
         }
-        self.tree_ignored = Rc::new(ignored);
-        let ignored = self.tree_ignored.clone();
-        self.ignored_listed.retain(|id, _| ignored.iter().any(|folder| folder.ends_with('/') && id.starts_with(folder.as_str())));
-        self.tree_stale = true;
+        self.files_tree.tree_ignored = Rc::new(ignored);
+        let ignored = self.files_tree.tree_ignored.clone();
+        self.files_tree.ignored_listed.retain(|id, _| ignored.iter().any(|folder| folder.ends_with('/') && id.starts_with(folder.as_str())));
+        self.files_tree.tree_stale = true;
         self.fill_tree(cx);
         cx.notify();
     }
 
     /// Whether the files gone from disk are others: the tree is to be built again.
     pub(super) fn mark_tree(&mut self) -> bool {
-        self.tree_marks = Rc::new(tree_marks(&self.file_states, &self.tree_files));
+        self.files_tree.tree_marks = Rc::new(tree_marks(&self.file_states, &self.files_tree.tree_files));
         let gone: HashSet<String> = self.file_states.iter().filter(|(_, state)| state.change == git::Change::Deleted).map(|(path, _)| path.clone()).collect();
-        if *self.tree_gone == gone {
+        if *self.files_tree.tree_gone == gone {
             return false;
         }
-        self.tree_gone = Rc::new(gone);
+        self.files_tree.tree_gone = Rc::new(gone);
         true
     }
 
@@ -283,17 +283,17 @@ impl TaskView {
     /// their names (`.env.local`) tell enough.
     pub(super) fn hide_ignored_in_tree(&mut self, cx: &mut Context<Self>) {
         let hide = crate::workspace::present::on() && crate::state::with_settings(|s| s.present_veil);
-        if hide != self.tree_hides_ignored {
-            self.tree_hides_ignored = hide;
-            self.ignored_listed.clear();
-            self.tree_stale = true;
+        if hide != self.files_tree.tree_hides_ignored {
+            self.files_tree.tree_hides_ignored = hide;
+            self.files_tree.ignored_listed.clear();
+            self.files_tree.tree_stale = true;
             self.fill_tree(cx);
             cx.notify();
         }
     }
 
     pub(super) fn tree_expanded(&mut self, id: &SharedString, cx: &mut Context<Self>) {
-        self.expanded.insert(id.clone());
+        self.files_tree.expanded.insert(id.clone());
         // Read again on every opening: a build writes there all the time.
         if self.in_ignored(id) {
             self.list_ignored(id.clone(), cx);
@@ -301,30 +301,30 @@ impl TaskView {
     }
 
     pub(super) fn tree_collapsed(&mut self, id: &SharedString) {
-        self.expanded.remove(id);
+        self.files_tree.expanded.remove(id);
         // Closed, what it showed is let go of: read again when opened.
-        self.ignored_listed.retain(|listed, _| !listed.starts_with(id.as_ref()));
+        self.files_tree.ignored_listed.retain(|listed, _| !listed.starts_with(id.as_ref()));
     }
 
     /// Reads an ignored folder off the UI thread, and shows it.
     pub(super) fn list_ignored(&mut self, id: SharedString, cx: &mut Context<Self>) {
-        if !self.ignored_reading.insert(id.clone()) {
+        if !self.files_tree.ignored_reading.insert(id.clone()) {
             return;
         }
         let folder = self.root.join(id.as_ref());
         cx.spawn(async move |this, cx| {
             let entries = cx.background_spawn(async move { list(&folder) }).await;
             let _ = this.update(cx, |this, cx| {
-                this.ignored_reading.remove(&id);
+                this.files_tree.ignored_reading.remove(&id);
                 // Closed or no longer ignored meanwhile: not wanted any more.
-                if !this.expanded.contains(&id) || !this.in_ignored(&id) {
+                if !this.files_tree.expanded.contains(&id) || !this.in_ignored(&id) {
                     return;
                 }
-                if this.ignored_listed.get(&id).is_some_and(|seen| **seen == entries) {
+                if this.files_tree.ignored_listed.get(&id).is_some_and(|seen| **seen == entries) {
                     return;
                 }
-                this.ignored_listed.insert(id, Rc::new(entries));
-                this.tree_stale = true;
+                this.files_tree.ignored_listed.insert(id, Rc::new(entries));
+                this.files_tree.tree_stale = true;
                 this.fill_tree(cx);
             });
         })
@@ -335,18 +335,18 @@ impl TaskView {
     /// holds every path again, several times over, in every open task.
     pub(super) fn fill_tree(&mut self, cx: &mut Context<Self>) {
         let shown = self.visible && self.panel_shown(RightPane::Files);
-        if self.tree_stale && shown {
-            self.tree_stale = false;
-            let ignored: &[String] = if self.tree_hides_ignored { &[] } else { &self.tree_ignored };
-            let (items, unread) = build_tree(&self.tree_files, &self.tree_gone, ignored, &self.made_folders, &self.ignored_listed, &self.expanded);
+        if self.files_tree.tree_stale && shown {
+            self.files_tree.tree_stale = false;
+            let ignored: &[String] = if self.files_tree.tree_hides_ignored { &[] } else { &self.files_tree.tree_ignored };
+            let (items, unread) = build_tree(&self.files_tree.tree_files, &self.files_tree.tree_gone, ignored, &self.files_tree.made_folders, &self.files_tree.ignored_listed, &self.files_tree.expanded);
             self.tree.update(cx, |t, cx| t.set_items(items, cx));
             for id in unread {
                 self.list_ignored(id, cx);
             }
-        } else if !self.tree_stale && !shown {
+        } else if !self.files_tree.tree_stale && !shown {
             // Let go of when not shown: every path again, in every task that showed it once.
-            self.tree_stale = true;
-            self.ignored_listed.clear();
+            self.files_tree.tree_stale = true;
+            self.files_tree.ignored_listed.clear();
             self.tree.update(cx, |t, cx| t.set_items(Vec::new(), cx));
         }
     }
@@ -354,8 +354,8 @@ impl TaskView {
     pub(super) fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.weak_entity();
         let root = self.root.clone();
-        let marks = self.tree_marks.clone();
-        let ignored = if self.tree_hides_ignored { Rc::default() } else { self.tree_ignored.clone() };
+        let marks = self.files_tree.tree_marks.clone();
+        let ignored = if self.files_tree.tree_hides_ignored { Rc::default() } else { self.files_tree.tree_ignored.clone() };
         let touched = self.agent_touched.clone();
         let asked = self.question_touched.clone();
         let editing = self.agent_editing.clone();
@@ -665,19 +665,19 @@ impl TaskView {
         let Ok(relative) = path.strip_prefix(&self.root).map(|p| p.to_string_lossy().replace('\\', "/")) else { return };
         // Every folder on the way is opened, so that it is seen.
         for (slash, _) in relative.match_indices('/') {
-            self.expanded.insert(format!("{}/", &relative[..slash]).into());
+            self.files_tree.expanded.insert(format!("{}/", &relative[..slash]).into());
         }
         if dir {
-            self.expanded.insert(format!("{relative}/").into());
-            let mut made = (*self.made_folders).clone();
+            self.files_tree.expanded.insert(format!("{relative}/").into());
+            let mut made = (*self.files_tree.made_folders).clone();
             made.push(relative.clone());
-            self.made_folders = Rc::new(made);
+            self.files_tree.made_folders = Rc::new(made);
         }
         let parent = format!("{}/", folder_of(&relative));
         if self.in_ignored(&parent) {
             self.list_ignored(parent.into(), cx);
         }
-        self.tree_stale = true;
+        self.files_tree.tree_stale = true;
         self.fill_tree(cx);
         let _ = self.refresh_tx.try_send(());
         if !dir {
@@ -753,9 +753,9 @@ impl TaskView {
                 path.strip_prefix(&format!("{old}/")).map(|rest| format!("{new}/{rest}"))
             }
         };
-        self.expanded = self.expanded.iter().map(|id| follow(id.trim_end_matches('/')).map_or(id.clone(), |moved| format!("{moved}/").into())).collect();
-        self.made_folders = Rc::new(self.made_folders.iter().map(|folder| follow(folder).unwrap_or_else(|| folder.clone())).collect());
-        self.tree_stale = true;
+        self.files_tree.expanded = self.files_tree.expanded.iter().map(|id| follow(id.trim_end_matches('/')).map_or(id.clone(), |moved| format!("{moved}/").into())).collect();
+        self.files_tree.made_folders = Rc::new(self.files_tree.made_folders.iter().map(|folder| follow(folder).unwrap_or_else(|| folder.clone())).collect());
+        self.files_tree.tree_stale = true;
         self.fill_tree(cx);
         let _ = self.refresh_tx.try_send(());
         let _ = window;
@@ -893,15 +893,42 @@ impl TaskView {
         }
         if let Ok(relative) = path.strip_prefix(&self.root).map(|p| p.to_string_lossy().replace('\\', "/")) {
             let under = format!("{relative}/");
-            if self.made_folders.iter().any(|f| *f == relative || f.starts_with(&under)) {
-                self.made_folders = Rc::new(self.made_folders.iter().filter(|f| **f != relative && !f.starts_with(&under)).cloned().collect());
-                self.tree_stale = true;
+            if self.files_tree.made_folders.iter().any(|f| *f == relative || f.starts_with(&under)) {
+                self.files_tree.made_folders = Rc::new(self.files_tree.made_folders.iter().filter(|f| **f != relative && !f.starts_with(&under)).cloned().collect());
+                self.files_tree.tree_stale = true;
                 self.fill_tree(cx);
             }
         }
         let _ = self.refresh_tx.try_send(());
         cx.notify();
     }
+}
+
+/// What the Files panel shows: the files, their marks, what is open in it, ignored folders read.
+#[derive(Default)]
+pub(super) struct Tree {
+    /// The file the Files panel last went to by itself.
+    pub(super) tree_followed: Option<usize>,
+    /// The file list the tree was built from, and the folders open in it.
+    pub(super) tree_files: Arc<Vec<String>>,
+    /// The tree is of an older list: it is built when the Files panel shows.
+    pub(super) tree_stale: bool,
+    /// The same list for definition lookups running off the UI thread.
+    pub(super) shared_files: Arc<std::sync::RwLock<Arc<Vec<String>>>>,
+    pub(super) expanded: HashSet<SharedString>,
+    /// The tree's colors: what git says of each changed file and folder.
+    pub(super) tree_marks: Rc<HashMap<String, Mark>>,
+    /// What `.gitignore` keeps out, as git status names it.
+    pub(super) tree_ignored: Rc<Vec<String>>,
+    /// The ignored folders open in the tree, as read from disk.
+    pub(super) ignored_listed: HashMap<SharedString, Listing>,
+    pub(super) ignored_reading: HashSet<SharedString>,
+    /// Deleted, and still known to git: left out of the tree.
+    pub(super) tree_gone: Rc<HashSet<String>>,
+    /// Presenting with ignored files hidden: none in the tree.
+    pub(super) tree_hides_ignored: bool,
+    /// Folders made from the tree that git does not list yet, being empty.
+    pub(super) made_folders: Rc<Vec<String>>,
 }
 
 #[cfg(test)]

@@ -65,7 +65,7 @@ pub(super) fn ignore_submenu(view: WeakEntity<TaskView>, path: String, folder: b
 
 impl TaskView {
     pub(super) fn staged_paths(&self) -> Vec<String> {
-        self.files.iter().filter(|f| self.state_of(&f.path).staged).map(|f| f.path.to_string()).collect()
+        self.diffs.files.iter().filter(|f| self.state_of(&f.path).staged).map(|f| f.path.to_string()).collect()
     }
 
     pub(super) fn state_of(&self, path: &str) -> git::FileState {
@@ -75,8 +75,8 @@ impl TaskView {
     pub(super) fn render_commit_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let staged = self.staged_paths().len();
         let b = &self.branch_info;
-        let busy = self.busy.is_some();
-        let amend = self.amend.is_some();
+        let busy = self.job.busy.is_some();
+        let amend = self.job.amend.is_some();
         let (push_label, push_tip) = if !b.has_origin {
             ("Push".to_string(), "No remote named origin")
         } else if b.upstream.is_none() {
@@ -94,7 +94,7 @@ impl TaskView {
             .p_2()
             .border_t_1()
             .border_color(cx.theme().border)
-            .children(self.conflict_marked.iter().map(|(path, line)| {
+            .children(self.diffs.conflict_marked.iter().map(|(path, line)| {
                 let (open, line) = (self.root.join(path), line.saturating_sub(1));
                 div()
                     .id(SharedString::from(format!("marked-{path}")))
@@ -104,17 +104,17 @@ impl TaskView {
                     .child(format!("⚠ conflict left in {path}:{}", line + 1))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_file(open.clone(), line, window, cx)))
             }))
-            .when_some(self.busy, |this, label| {
+            .when_some(self.job.busy, |this, label| {
                 this.child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("{label}…")))
             })
-            .when_some(self.action.clone().filter(|_| !busy), |this, (ok, message)| {
+            .when_some(self.job.action.clone().filter(|_| !busy), |this, (ok, message)| {
                 this.child(
                     h_flex()
                         .gap_1()
                         .items_start()
                         // All of it: what git says first is seldom why.
                         .child(div().flex_1().min_w_0().child(crate::copying::message("git-action-message", message.trim().to_string(), if ok { crate::theme::signals(cx).good } else { crate::theme::signals(cx).bad }, cx)))
-                        .when(self.discard_undo.is_some(), |row| {
+                        .when(self.job.discard_undo.is_some(), |row| {
                             row.child(
                                 Button::new("undo-discard")
                                     .xsmall()
@@ -129,8 +129,8 @@ impl TaskView {
                                 .ghost()
                                 .label("×")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.action = None;
-                                    this.discard_undo = None;
+                                    this.job.action = None;
+                                    this.job.discard_undo = None;
                                     cx.notify();
                                 })),
                         ),
@@ -239,8 +239,8 @@ impl TaskView {
     }
 
     pub(super) fn render_change_lists(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let staged: Vec<usize> = (0..self.files.len()).filter(|&i| self.state_of(&self.files[i].path).staged).collect();
-        let unstaged: Vec<usize> = (0..self.files.len()).filter(|&i| self.state_of(&self.files[i].path).unstaged).collect();
+        let staged: Vec<usize> = (0..self.diffs.files.len()).filter(|&i| self.state_of(&self.diffs.files[i].path).staged).collect();
+        let unstaged: Vec<usize> = (0..self.diffs.files.len()).filter(|&i| self.state_of(&self.diffs.files[i].path).unstaged).collect();
         let section = |id: &'static str, title: String, all_label: &'static str, stage: bool, cx: &mut Context<Self>| {
             h_flex()
                 .justify_between()
@@ -269,10 +269,10 @@ impl TaskView {
                         ChangeRow::Head { staged: false, title } => section("stage-all", title.clone(), "Stage all", true, cx).into_any_element(),
                         ChangeRow::Tests(count) => div().px_3().pb_1().child(tests_heading(*count, cx.theme().muted_foreground)).into_any_element(),
                         ChangeRow::Nothing => div().px_3().text_sm().text_color(cx.theme().muted_foreground).child("No uncommitted changes").into_any_element(),
-                        ChangeRow::StashHead => div().px_3().text_xs().text_color(cx.theme().muted_foreground).child(format!("STASHES ({})", this.stashes.len())).into_any_element(),
-                        ChangeRow::File { ix, depth, in_staged } if *ix < this.files.len() => this.render_change_row(*ix, *depth, *in_staged, cx),
+                        ChangeRow::StashHead => div().px_3().text_xs().text_color(cx.theme().muted_foreground).child(format!("STASHES ({})", this.job.stashes.len())).into_any_element(),
+                        ChangeRow::File { ix, depth, in_staged } if *ix < this.diffs.files.len() => this.render_change_row(*ix, *depth, *in_staged, cx),
                         ChangeRow::Dir { path, label, depth, in_staged, folded } => this.render_change_dir(path, label, *depth, *in_staged, *folded, cx),
-                        ChangeRow::Stash(i) if *i < this.stashes.len() => this.render_stash_row(*i, cx),
+                        ChangeRow::Stash(i) if *i < this.job.stashes.len() => this.render_stash_row(*i, cx),
                         _ => div().into_any_element(),
                     };
                     // As high as one another: the list places them by that.
@@ -292,7 +292,7 @@ impl TaskView {
     /// Stages every change, or takes every one out of the index.
     pub(super) fn stage_all(&mut self, stage: bool, window: &mut Window, cx: &mut Context<Self>) {
         let paths: Vec<String> = self
-            .files
+            .diffs.files
             .iter()
             .filter(|f| {
                 let state = self.state_of(&f.path);
@@ -314,7 +314,7 @@ impl TaskView {
             }
             self.change_tree_rows(&mut rows, staged, true);
         }
-        if self.files.is_empty() {
+        if self.diffs.files.is_empty() {
             rows.push(ChangeRow::Nothing);
         } else if !unstaged.is_empty() {
             if both {
@@ -322,15 +322,15 @@ impl TaskView {
             }
             self.change_tree_rows(&mut rows, unstaged, false);
         }
-        if !self.stashes.is_empty() {
+        if !self.job.stashes.is_empty() {
             rows.push(ChangeRow::StashHead);
-            rows.extend((0..self.stashes.len()).map(ChangeRow::Stash));
+            rows.extend((0..self.job.stashes.len()).map(ChangeRow::Stash));
         }
         rows
     }
 
     fn render_stash_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
-        let stash = &self.stashes[i];
+        let stash = &self.job.stashes[i];
         let muted = cx.theme().muted_foreground;
         {
                 let group = SharedString::from(format!("stash-{i}"));
@@ -384,7 +384,7 @@ impl TaskView {
     /// What a stash holds, as a diff in a tab.
     pub(super) fn show_stash(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.root.clone();
-        let what = self.stashes.iter().find(|s| s.name == name).map(|s| s.what.clone()).unwrap_or_default();
+        let what = self.job.stashes.iter().find(|s| s.name == name).map(|s| s.what.clone()).unwrap_or_default();
         let (label, title) = (name.clone(), format!("{name} · {what}"));
         let source: DiffSource = std::sync::Arc::new(move || (title.clone(), git::stash_patch(&root, &name)));
         self.show_diff_tab(label, source, window, cx);
@@ -411,12 +411,12 @@ impl TaskView {
     /// The files of a section as rows of a folder tree, what is under a folded folder left out.
     fn change_tree_rows(&self, rows: &mut Vec<ChangeRow>, files: &[usize], in_staged: bool) {
         let section = if in_staged { "staged" } else { "changes" };
-        let paths: Vec<Shown> = files.iter().map(|&ix| (ix, self.files[ix].path.as_ref(), self.files[ix].test)).collect();
+        let paths: Vec<Shown> = files.iter().map(|&ix| (ix, self.diffs.files[ix].path.as_ref(), self.diffs.files[ix].test)).collect();
         let mut hidden_under: Option<String> = None;
         for node in changes_shown(&paths) {
             let path = match &node {
                 ChangeNode::Dir { path, .. } => path.as_str(),
-                ChangeNode::File { ix, .. } => self.files[*ix].path.as_ref(),
+                ChangeNode::File { ix, .. } => self.diffs.files[*ix].path.as_ref(),
                 ChangeNode::Tests { .. } => "",
             };
             if let Some(prefix) = &hidden_under {
@@ -429,7 +429,7 @@ impl TaskView {
                 ChangeNode::File { ix, depth } => rows.push(ChangeRow::File { ix, depth, in_staged }),
                 ChangeNode::Tests { count } => rows.push(ChangeRow::Tests(count)),
                 ChangeNode::Dir { path, label, depth } => {
-                    let folded = self.folded_changes.contains(&format!("{section}:{path}"));
+                    let folded = self.seen.folded_changes.contains(&format!("{section}:{path}"));
                     if folded {
                         hidden_under = Some(format!("{path}/"));
                     }
@@ -470,7 +470,7 @@ impl TaskView {
                                             cx.stop_propagation();
                                             // Looked up on the click, not for every folder on every frame.
                                             let dir_files = this
-                                                .files
+                                                .diffs.files
                                                 .iter()
                                                 .filter(|f| f.path.starts_with(under.as_str()) && {
                                                     let state = this.state_of(&f.path);
@@ -483,8 +483,8 @@ impl TaskView {
                                 ),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.folded_changes.remove(&key) {
-                                    this.folded_changes.insert(key.clone());
+                                if !this.seen.folded_changes.remove(&key) {
+                                    this.seen.folded_changes.insert(key.clone());
                                 }
                                 cx.notify();
                             }))
@@ -506,16 +506,16 @@ impl TaskView {
             if viewed.is_some() {
                 marked.insert(path.clone());
             }
-            let done = self.folded_viewed.get(path.as_ref()).copied();
+            let done = self.seen.folded_viewed.get(path.as_ref()).copied();
             match (viewed, done) {
                 (Some(hash), Some(Some(folded))) if hash == folded => {}
                 (Some(hash), _) => {
                     fold.push((path.clone(), true));
-                    self.folded_viewed.insert(path.to_string(), Some(hash));
+                    self.seen.folded_viewed.insert(path.to_string(), Some(hash));
                 }
                 (None, Some(Some(_))) => {
                     fold.push((path.clone(), false));
-                    self.folded_viewed.insert(path.to_string(), None);
+                    self.seen.folded_viewed.insert(path.to_string(), None);
                 }
                 _ => {}
             }
@@ -530,38 +530,38 @@ impl TaskView {
     }
 
     pub(super) fn is_viewed(&self, ix: usize) -> bool {
-        let file = &self.files[ix];
-        self.viewed.get(file.path.as_ref()) == Some(&file.hash)
+        let file = &self.diffs.files[ix];
+        self.seen.viewed.get(file.path.as_ref()) == Some(&file.hash)
     }
 
     /// The hash of a file's diff in `scope`: a mark holds while it is the same.
     fn scope_hash(&self, scope: DiffScope, path: &str) -> Option<u64> {
         match scope {
-            DiffScope::Uncommitted => self.files.iter().find(|f| f.path.as_ref() == path).map(|f| f.hash),
-            DiffScope::Branch => self.branch_keys.get(path).copied(),
-            DiffScope::Step => self.step_shown.keys.get(path).copied(),
-            DiffScope::Commit => self.commit_shown.keys.get(path).copied(),
-            DiffScope::Since => self.since_keys.get(path).copied(),
+            DiffScope::Uncommitted => self.diffs.files.iter().find(|f| f.path.as_ref() == path).map(|f| f.hash),
+            DiffScope::Branch => self.diffs.branch_keys.get(path).copied(),
+            DiffScope::Step => self.steps_view.step_shown.keys.get(path).copied(),
+            DiffScope::Commit => self.steps_view.commit_shown.keys.get(path).copied(),
+            DiffScope::Since => self.diffs.since_keys.get(path).copied(),
         }
     }
 
     fn marks(&self, scope: DiffScope) -> &BTreeMap<String, u64> {
         match scope {
-            DiffScope::Uncommitted => &self.viewed,
-            DiffScope::Branch => &self.branch_viewed,
-            DiffScope::Step => &self.step_shown.viewed,
-            DiffScope::Commit => &self.commit_shown.viewed,
-            DiffScope::Since => &self.since_viewed,
+            DiffScope::Uncommitted => &self.seen.viewed,
+            DiffScope::Branch => &self.seen.branch_viewed,
+            DiffScope::Step => &self.steps_view.step_shown.viewed,
+            DiffScope::Commit => &self.steps_view.commit_shown.viewed,
+            DiffScope::Since => &self.seen.since_viewed,
         }
     }
 
     fn marks_mut(&mut self, scope: DiffScope) -> &mut BTreeMap<String, u64> {
         match scope {
-            DiffScope::Uncommitted => &mut self.viewed,
-            DiffScope::Branch => &mut self.branch_viewed,
-            DiffScope::Step => &mut self.step_shown.viewed,
-            DiffScope::Commit => &mut self.commit_shown.viewed,
-            DiffScope::Since => &mut self.since_viewed,
+            DiffScope::Uncommitted => &mut self.seen.viewed,
+            DiffScope::Branch => &mut self.seen.branch_viewed,
+            DiffScope::Step => &mut self.steps_view.step_shown.viewed,
+            DiffScope::Commit => &mut self.steps_view.commit_shown.viewed,
+            DiffScope::Since => &mut self.seen.since_viewed,
         }
     }
 
@@ -612,7 +612,7 @@ impl TaskView {
     }
 
     pub(super) fn render_change_row(&self, ix: usize, depth: usize, in_staged: bool, cx: &mut Context<Self>) -> AnyElement {
-        let file = &self.files[ix];
+        let file = &self.diffs.files[ix];
         let path = file.path.clone();
         let stage_path = file.path.to_string();
         let open_path = self.root.join(file.path.as_ref());
@@ -782,7 +782,7 @@ impl TaskView {
     /// Takes one change of a file back; what the file was is kept for Undo
     /// until the next git action, as when the whole file is discarded.
     pub(super) fn revert_hunk(&mut self, hunk: git::Hunk, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+        if self.job.busy.is_some() {
             return;
         }
         let kept: Arc<std::sync::Mutex<Option<git::FileSnapshot>>> = Arc::default();
@@ -797,7 +797,7 @@ impl TaskView {
             window,
             cx,
         );
-        self.discard_undo = Some(kept);
+        self.job.discard_undo = Some(kept);
     }
 
     pub(super) fn stage_hunk(&mut self, hunk: git::Hunk, stage: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -816,7 +816,7 @@ impl TaskView {
     /// Discards at once; what was there is kept for Undo until the next
     /// git action.
     pub(super) fn confirm_discard(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+        if self.job.busy.is_some() {
             return;
         }
         let kept: Arc<std::sync::Mutex<Option<git::FileSnapshot>>> = Arc::default();
@@ -831,11 +831,11 @@ impl TaskView {
             window,
             cx,
         );
-        self.discard_undo = Some(kept);
+        self.job.discard_undo = Some(kept);
     }
 
     pub(super) fn undo_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(snapshot) = self.discard_undo.take().and_then(|kept| kept.lock().unwrap().take()) else { return };
+        let Some(snapshot) = self.job.discard_undo.take().and_then(|kept| kept.lock().unwrap().take()) else { return };
         self.run_action("Undo", move |root| git::restore(&root, &snapshot), false, window, cx);
     }
 
@@ -855,19 +855,19 @@ impl TaskView {
 
     /// Write: Claude writes the message for what would be committed.
     pub(super) fn suggest_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+        if self.job.busy.is_some() {
             return;
         }
         self.save_all_now(cx);
-        self.busy = Some("Writing the message");
-        self.action = None;
+        self.job.busy = Some("Writing the message");
+        self.job.action = None;
         cx.notify();
         let root = self.root.clone();
         let staged_only = !self.staged_paths().is_empty();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(crate::procs::on_thread(move || { git::suggest_message(&root, staged_only) })).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = None;
+                this.job.busy = None;
                 match result {
                     Ok(message) => {
                         let message = match &this.commit_key {
@@ -876,7 +876,7 @@ impl TaskView {
                         };
                         this.commit_input.update(cx, |i, cx| i.set_value(message, window, cx))
                     }
-                    Err(e) => this.action = Some((false, format!("Message: {e}"))),
+                    Err(e) => this.job.action = Some((false, format!("Message: {e}"))),
                 }
                 cx.notify();
             });
@@ -892,14 +892,14 @@ impl TaskView {
     /// Amend on puts the last commit's message in an empty box; off, takes
     /// it out again if it is still as put.
     pub(super) fn toggle_amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(filled) = self.amend.take() {
+        if let Some(filled) = self.job.amend.take() {
             if !filled.is_empty() && self.commit_input.read(cx).value().trim() == filled.trim() {
                 let start = self.commit_start();
                 self.commit_input.update(cx, |input, cx| input.set_value(start, window, cx));
             }
             return cx.notify();
         }
-        self.amend = Some(String::new());
+        self.job.amend = Some(String::new());
         cx.notify();
         if !self.commit_box_blank(cx) {
             return;
@@ -908,9 +908,9 @@ impl TaskView {
         cx.spawn_in(window, async move |this, cx| {
             let message = cx.background_spawn(async move { git::last_message(&root) }).await.unwrap_or_default();
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.amend.as_ref().is_some_and(String::is_empty) && this.commit_box_blank(cx) {
+                if this.job.amend.as_ref().is_some_and(String::is_empty) && this.commit_box_blank(cx) {
                     this.commit_input.update(cx, |input, cx| input.set_value(message.clone(), window, cx));
-                    this.amend = Some(message);
+                    this.job.amend = Some(message);
                     cx.notify();
                 }
             });
@@ -922,7 +922,7 @@ impl TaskView {
     /// or the menu bar; where it has nothing to do, it says so.
     pub fn git_command(&mut self, what: GitCommand, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(why) = self.git_blocked(what) {
-            self.action = Some((false, why));
+            self.job.action = Some((false, why));
             return cx.notify();
         }
         let b = &self.branch_info;
@@ -953,7 +953,7 @@ impl TaskView {
                         window,
                         cx,
                     );
-                    self.action = Some((false, format!("Pull: {} file(s) would conflict, nothing changed{told}", files.len())));
+                    self.job.action = Some((false, format!("Pull: {} file(s) would conflict, nothing changed{told}", files.len())));
                     return cx.notify();
                 }
                 self.run_action("Pull", |root| git::pull_safe(&root), false, window, cx)
@@ -973,7 +973,7 @@ impl TaskView {
 
     /// Why it cannot be done now: what greys its button and its menu item.
     pub fn git_blocked(&self, what: GitCommand) -> Option<String> {
-        match self.busy {
+        match self.job.busy {
             Some(busy) => Some(format!("{busy} is still running")),
             None => self.git_nothing(what).map(String::from),
         }
@@ -981,14 +981,14 @@ impl TaskView {
 
     /// For the buttons and the menu bar: nothing is written.
     pub fn git_can(&self, what: GitCommand) -> bool {
-        !self.chat && self.busy.is_none() && self.git_nothing(what).is_none()
+        !self.chat && self.job.busy.is_none() && self.git_nothing(what).is_none()
     }
 
     /// The newest stash made on this task's branch: the list is the whole
     /// repository's, every worktree adds to it.
     fn own_stash(&self) -> Option<&git::Stash> {
         let head = &self.branch_info.head;
-        self.stashes.iter().find(|s| {
+        self.job.stashes.iter().find(|s| {
             let on = s.what.strip_prefix("WIP on ").or_else(|| s.what.strip_prefix("On "));
             on.and_then(|rest| rest.split_once(':')).is_some_and(|(branch, _)| branch == head)
         })
@@ -998,8 +998,8 @@ impl TaskView {
         let b = &self.branch_info;
         let why = match what {
             // Amend changes the last commit's message alone, as the commit box's button does.
-            GitCommand::Commit if self.files.is_empty() && self.amend.is_none() => "Nothing has changed",
-            GitCommand::WriteMessage | GitCommand::Stash if self.files.is_empty() => "Nothing has changed",
+            GitCommand::Commit if self.diffs.files.is_empty() && self.job.amend.is_none() => "Nothing has changed",
+            GitCommand::WriteMessage | GitCommand::Stash if self.diffs.files.is_empty() => "Nothing has changed",
             GitCommand::Push | GitCommand::PullRequest if !b.has_origin => "No remote named origin",
             GitCommand::Push if b.upstream.is_some() && b.ahead == 0 => "Nothing to push",
             GitCommand::Pull if b.upstream.is_none() => "The branch has no upstream",
@@ -1013,18 +1013,18 @@ impl TaskView {
     pub(super) fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let message = self.commit_input.read(cx).value().trim().to_string();
         if self.commit_box_blank(cx) {
-            self.action = Some((false, "Write a commit message first".into()));
+            self.job.action = Some((false, "Write a commit message first".into()));
             let input = self.commit_input.clone();
             window.defer(cx, move |window, cx| input.read(cx).focus_handle(cx).focus(window, cx));
             cx.notify();
             return;
         }
-        if !self.conflict_marked.is_empty() && !std::mem::replace(&mut self.markers_accepted, true) {
-            self.action = Some((false, "Conflict markers are left in the files above. Commit again to commit them as they are.".into()));
+        if !self.diffs.conflict_marked.is_empty() && !std::mem::replace(&mut self.diffs.markers_accepted, true) {
+            self.job.action = Some((false, "Conflict markers are left in the files above. Commit again to commit them as they are.".into()));
             cx.notify();
             return;
         }
-        let amend = self.amend.is_some() && self.can_amend();
+        let amend = self.job.amend.is_some() && self.can_amend();
         self.run_action(if amend { "Amend" } else { "Commit" }, move |root| git::commit(&root, &message, amend), false, window, cx);
     }
 
@@ -1032,7 +1032,7 @@ impl TaskView {
     /// pull them first or overwrite them. In a review, asks first: the
     /// branch is a colleague's.
     pub(super) fn push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+        if self.job.busy.is_some() {
             return;
         }
         if self.review {
@@ -1080,12 +1080,12 @@ impl TaskView {
             let result = cx.background_spawn(crate::procs::on_thread(move || git::push_or_tell(&root, upstream))).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(out) => this.action = Some((true, out.lines().next().filter(|l| !l.is_empty()).unwrap_or("Push: done").to_string())),
+                    Ok(out) => this.job.action = Some((true, out.lines().next().filter(|l| !l.is_empty()).unwrap_or("Push: done").to_string())),
                     Err(Ok(diverged)) => {
-                        this.action = Some((false, format!("Push: {} has commits this branch has not", diverged.target.tracking())));
+                        this.job.action = Some((false, format!("Push: {} has commits this branch has not", diverged.target.tracking())));
                         this.diverged_dialog(diverged, window, cx);
                     }
-                    Err(Err(error)) => this.action = Some((false, format!("Push: {error}"))),
+                    Err(Err(error)) => this.job.action = Some((false, format!("Push: {error}"))),
                 }
                 this.end_git_job(cx);
             });
@@ -1097,13 +1097,13 @@ impl TaskView {
     /// agent's input given a review of what they change: there to send as
     /// it is or edit, not sent.
     pub(super) fn review_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+        if self.job.busy.is_some() {
             return;
         }
         // Its review goes to the agent's input: with none running it would be
         // lost, and the commits brought in with nothing said of them.
         if self.agent_of(Who::Main).is_none_or(|a| a.launch.is_none()) {
-            self.action = Some((false, "Review again: start the agent first".into()));
+            self.job.action = Some((false, "Review again: start the agent first".into()));
             cx.notify();
             return;
         }
@@ -1125,7 +1125,7 @@ impl TaskView {
             let _ = this.update_in(cx, |this, window, cx| {
                 match brought {
                     Ok((old, new, has_mark)) if old != new => {
-                        this.action = Some((true, format!("Review again: {old}..{new}")));
+                        this.job.action = Some((true, format!("Review again: {old}..{new}")));
                         let mut told = format!("The branch has new commits since the last review ({old}..{new}): review what they change, `git diff {old}..{new}`, as before: each finding tried before you keep it, those that hold put on their lines with report_findings. Do not push.");
                         // Your findings not yet posted or dropped: whether the new commits deal with them, not found again.
                         let open: Vec<String> = this
@@ -1145,11 +1145,11 @@ impl TaskView {
                         }
                         this.queue_prompt(told, false, window, cx);
                         // Yours to read too: Changes turns to what came since, once it is read.
-                        this.since_asked = true;
-                        this.turn_to_since = has_mark;
+                        this.diffs.since_asked = true;
+                        this.diffs.turn_to_since = has_mark;
                     }
-                    Ok(_) => this.action = Some((true, "Review again: nothing new".into())),
-                    Err(e) => this.action = Some((false, format!("Review again: {e}"))),
+                    Ok(_) => this.job.action = Some((true, "Review again: nothing new".into())),
+                    Err(e) => this.job.action = Some((false, format!("Review again: {e}"))),
                 }
                 this.end_git_job(cx);
             });
@@ -1165,11 +1165,11 @@ impl TaskView {
         cx.spawn(async move |this, cx| {
             let marked = cx.background_spawn(crate::procs::on_thread(move || git::mark_reviewed(&root, &at, false))).await;
             let _ = this.update(cx, |this, cx| {
-                this.action = Some(match marked {
+                this.job.action = Some(match marked {
                     Ok(()) => (true, "Marked reviewed: Since review shows what comes after this".into()),
                     Err(e) => (false, format!("Mark reviewed: {e}")),
                 });
-                this.since_asked = true;
+                this.diffs.since_asked = true;
                 let _ = this.refresh_tx.try_send(());
                 cx.notify();
             });
@@ -1340,7 +1340,7 @@ impl TaskView {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(crate::procs::on_thread(move || job(root))).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.action = Some(match result {
+                this.job.action = Some(match result {
                     Ok(out) => (true, out),
                     Err(git::RebaseError::Failed(e)) => (false, format!("{label}: {e}")),
                     Err(git::RebaseError::Conflicts(files)) => {
@@ -1395,7 +1395,7 @@ impl TaskView {
                         if label == "Commit" || label == "Amend" {
                             let start = this.commit_start();
                             this.commit_input.update(cx, |input, cx| input.set_value(start, window, cx));
-                            this.amend = None;
+                            this.job.amend = None;
                         }
                         // The message of the commit taken back, to make it again: unless another is being written.
                         if let (true, Some((_, message))) = (label == "Undo commit", out.split_once('\n')) {
@@ -1409,9 +1409,9 @@ impl TaskView {
                             cx.emit(TaskEvent::Worktrees);
                         }
                         let summary = out.lines().next().unwrap_or_default().to_string();
-                        this.action = Some((true, if summary.is_empty() { format!("{label}: done") } else { summary }));
+                        this.job.action = Some((true, if summary.is_empty() { format!("{label}: done") } else { summary }));
                     }
-                    Err(error) => this.action = Some((false, format!("{label}: {error}"))),
+                    Err(error) => this.job.action = Some((false, format!("{label}: {error}"))),
                 }
                 this.end_git_job(cx);
             });
@@ -1425,22 +1425,22 @@ impl TaskView {
     /// after a discard), the last result gone, and a discard's Undo too:
     /// what it kept may no longer be what the tree had.
     fn begin_git_job(&mut self, label: &'static str, save: bool, cx: &mut Context<Self>) -> Option<PathBuf> {
-        if self.busy.is_some() {
+        if self.job.busy.is_some() {
             return None;
         }
         if save {
             self.save_all_now(cx);
         }
-        self.busy = Some(label);
-        self.action = None;
-        self.discard_undo = None;
+        self.job.busy = Some(label);
+        self.job.action = None;
+        self.job.discard_undo = None;
         cx.notify();
         Some(self.root.clone())
     }
 
     /// Its end, its result told in `action`: the panels read the tree again.
     fn end_git_job(&mut self, cx: &mut Context<Self>) {
-        self.busy = None;
+        self.job.busy = None;
         let _ = self.refresh_tx.try_send(());
         cx.notify();
     }
@@ -1491,4 +1491,24 @@ fn stage_sign(id: ElementId, in_staged: bool, tooltip: &'static str, cx: &App) -
         .hover(|sign| sign.bg(cx.theme().secondary))
         .child(if in_staged { "−" } else { "+" })
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx))
+}
+
+/// The git action under way and what it said, the commit box's amend, the stashes.
+#[derive(Default)]
+pub(super) struct Job {
+    /// Work put away in the repository, the latest first.
+    pub(super) stashes: Vec<git::Stash>,
+    /// The next commit replaces the last one, which is not pushed; with the
+    /// message put in the box for it, if one was.
+    pub(super) amend: Option<String>,
+    /// The git/gh action running, and the outcome of the last one.
+    pub(super) busy: Option<&'static str>,
+    /// The file the last Discard threw away, for Undo.
+    /// It is taken where the discard runs, off the UI thread.
+    pub(super) discard_undo: Option<Arc<std::sync::Mutex<Option<git::FileSnapshot>>>>,
+    pub(super) action: Option<(bool, String)>,
+    /// The last result told by a notification, for when the Changes panel,
+    /// which shows it, is not in view: a Fetch from the branch bar is not
+    /// to go unanswered.
+    pub(super) told_action: Option<(bool, String)>,
 }

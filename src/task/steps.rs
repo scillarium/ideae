@@ -194,18 +194,18 @@ impl TaskView {
         let done = newly_done(&self.steps.plan, &plan);
         self.steps.plan = plan;
         cx.notify();
-        if done.is_empty() && !self.steps.base.is_empty() && self.steps_taking.is_none() {
+        if done.is_empty() && !self.steps.base.is_empty() && self.steps_view.steps_taking.is_none() {
             return;
         }
-        let (root, branch, era) = (self.root.clone(), self.steps_branch(), self.steps_era);
-        let before = self.steps_taking.take();
+        let (root, branch, era) = (self.root.clone(), self.steps_branch(), self.steps_view.steps_era);
+        let before = self.steps_view.steps_taking.take();
         let taking = cx.spawn(async move |this, cx| {
             let _kept = kept;
             // One after another, applied in the order they were asked: a step's tree never lands before the one before.
             if let Some(before) = before {
                 before.await;
             }
-            if this.read_with(cx, |t, _| t.steps_era != era || (done.is_empty() && !t.steps.base.is_empty())).unwrap_or(true) {
+            if this.read_with(cx, |t, _| t.steps_view.steps_era != era || (done.is_empty() && !t.steps.base.is_empty())).unwrap_or(true) {
                 return;
             }
             let taken = cx
@@ -217,7 +217,7 @@ impl TaskView {
                 .await;
             let _ = this.update(cx, |t, cx| {
                 let (Some(tree), (head, head_tree), mixed) = taken else { return };
-                if t.steps_era != era {
+                if t.steps_view.steps_era != era {
                     return;
                 }
                 let first = t.steps.base.is_empty();
@@ -251,13 +251,13 @@ impl TaskView {
             });
         });
         let taking = futures::FutureExt::shared(taking);
-        self.steps_taking = Some(taking.clone());
+        self.steps_view.steps_taking = Some(taking.clone());
         // Done, it is no longer waited for.
         cx.spawn(async move |this, cx| {
             taking.clone().await;
             let _ = this.update(cx, |t, _| {
-                if t.steps_taking.as_ref().is_some_and(|now| now.ptr_eq(&taking)) {
-                    t.steps_taking = None;
+                if t.steps_view.steps_taking.as_ref().is_some_and(|now| now.ptr_eq(&taking)) {
+                    t.steps_view.steps_taking = None;
                 }
             });
         })
@@ -307,14 +307,14 @@ impl TaskView {
     /// (its steps done still read By step); `keep_plan`: the same plan goes
     /// on (its branch moved under it).
     fn steps_over(&mut self, keep_plan: bool) {
-        self.steps_era += 1;
+        self.steps_view.steps_era += 1;
         let was = std::mem::take(&mut self.steps);
         let mut past = was.past;
         if !was.done.is_empty() || (!keep_plan && !was.plan.is_empty()) {
             past.push(PastPlan { plan: was.plan.clone(), base: was.base, done: was.done, file: was.file.clone(), ended: crate::state::now() });
             if past.len() > PAST_KEPT {
                 past.remove(0);
-                self.step_plan = self.step_plan.and_then(|p| p.checked_sub(1));
+                self.steps_view.step_plan = self.steps_view.step_plan.and_then(|p| p.checked_sub(1));
             }
         }
         self.steps = Steps { reviewed: was.reviewed, past, heard: was.heard, ..Steps::default() };
@@ -326,14 +326,14 @@ impl TaskView {
     /// By step chosen in Changes' toolbar: the plan now's steps, not an
     /// earlier plan's read last.
     pub(crate) fn steps_of_now(&mut self, cx: &mut Context<Self>) {
-        if self.step_plan.take().is_some() {
+        if self.steps_view.step_plan.take().is_some() {
             self.steps_changed(cx);
         }
     }
 
     /// The steps By step reads: an earlier plan's, or those of the plan now.
     pub(crate) fn shown_steps(&self) -> (&str, &[StepDone]) {
-        match self.step_plan.and_then(|p| self.steps.past.get(p)) {
+        match self.steps_view.step_plan.and_then(|p| self.steps.past.get(p)) {
             Some(past) => (&past.base, &past.done),
             None => (&self.steps.base, &self.steps.done),
         }
@@ -354,7 +354,7 @@ impl TaskView {
     /// the one it is at as it is now (none, after a new plan).
     fn steps_changed(&mut self, cx: &mut Context<Self>) {
         // An earlier plan read By step stays as it is.
-        if self.step_plan.is_some() {
+        if self.steps_view.step_plan.is_some() {
             return cx.notify();
         }
         let last = self.steps.done.len().saturating_sub(1);
@@ -387,7 +387,7 @@ impl TaskView {
     /// Changes, By step, at a step done of the plan `plan` of before, or
     /// of the plan now.
     pub fn show_step_of(&mut self, plan: Option<usize>, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.step_plan = plan.filter(|p| *p < self.steps.past.len());
+        self.steps_view.step_plan = plan.filter(|p| *p < self.steps.past.len());
         if ix >= self.shown_steps().1.len() {
             return;
         }
@@ -403,13 +403,13 @@ impl TaskView {
         let (base, done) = self.shown_steps();
         let (Some(step), Some(from)) = (done.get(ix), before(base, done, ix)) else {
             // No such step (a new plan, its steps committed): nothing to show.
-            if self.step_shown.ix.is_some() {
-                self.step_shown = StepShown::default();
+            if self.steps_view.step_shown.ix.is_some() {
+                self.steps_view.step_shown = StepShown::default();
                 self.refresh_scope(DiffScope::Step, cx);
             }
             return;
         };
-        if self.step_shown.ix == Some(ix) && self.step_shown.tree == step.tree {
+        if self.steps_view.step_shown.ix == Some(ix) && self.steps_view.step_shown.tree == step.tree {
             return self.refresh_scope(DiffScope::Step, cx);
         }
         let (root, to) = (self.root.clone(), step.tree.clone());
@@ -421,11 +421,11 @@ impl TaskView {
                 if t.changes.read(cx).step != ix {
                     return;
                 }
-                let viewed = std::mem::take(&mut t.step_shown.viewed);
-                t.step_shown = StepShown::of_parsed(ix, tree, parsed, viewed);
+                let viewed = std::mem::take(&mut t.steps_view.step_shown.viewed);
+                t.steps_view.step_shown = StepShown::of_parsed(ix, tree, parsed, viewed);
                 // A file viewed in a step stays viewed there while its diff is the same.
-                let keys = t.step_shown.keys.clone();
-                t.step_shown.viewed.retain(|path, hash| keys.get(path) == Some(hash));
+                let keys = t.steps_view.step_shown.keys.clone();
+                t.steps_view.step_shown.viewed.retain(|path, hash| keys.get(path) == Some(hash));
                 t.refresh_scope(DiffScope::Step, cx);
                 cx.notify();
             });
@@ -436,7 +436,7 @@ impl TaskView {
     /// The steps done made commits of their own, at your word: the files
     /// they would add told first.
     pub fn commit_steps_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() || self.steps.done.is_empty() {
+        if self.job.busy.is_some() || self.steps.done.is_empty() {
             return;
         }
         let (root, steps) = (self.root.clone(), self.steps.clone());
@@ -697,7 +697,7 @@ impl TaskView {
         if !self.steps.past.is_empty() {
             panel = panel.child(head(format!("EARLIER PLANS · {}", self.steps.past.len())));
             for (p, past) in self.steps.past.iter().enumerate().rev() {
-                let open = self.past_open == Some(p);
+                let open = self.steps_view.past_open == Some(p);
                 let finished = past.plan.iter().filter(|(_, s)| s == "completed").count();
                 let name = past.plan.first().map_or_else(|| past.done.first().map(|s| s.text.clone()).unwrap_or_default(), |(t, _)| t.clone());
                 panel = panel.child(
@@ -710,7 +710,7 @@ impl TaskView {
                         .cursor_pointer()
                         .hover(|row| row.bg(cx.theme().list_hover))
                         .on_click(cx.listener(move |t, _, _, cx| {
-                            t.past_open = if t.past_open == Some(p) { None } else { Some(p) };
+                            t.steps_view.past_open = if t.steps_view.past_open == Some(p) { None } else { Some(p) };
                             cx.notify();
                         }))
                         .child(div().flex_none().w(px(12.)).text_color(muted).child(if open { "▾" } else { "▸" }))
@@ -861,7 +861,7 @@ impl ChangesView {
         let n = steps.len();
         let ix = self.step.min(n.checked_sub(1)?);
         let step = &steps[ix];
-        let earlier = if task.step_plan.is_some() { "An earlier plan · " } else { "" };
+        let earlier = if task.steps_view.step_plan.is_some() { "An earlier plan · " } else { "" };
         let said = format!("{earlier}Step {} of {n}: {}{}", ix + 1, step.text, if step.mixed { " (your edits too)" } else { "" });
         let go = |to: usize| {
             move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
@@ -891,6 +891,27 @@ impl ChangesView {
                 .into_any_element(),
         )
     }
+}
+
+/// Steps and commits as Changes shows them: the one shown, the plan's step, the past open.
+#[derive(Default)]
+pub(crate) struct StepsView {
+    /// The step Changes shows By step, its diff (steps.rs).
+    pub(super) step_shown: steps::StepShown,
+    /// Which plan By step reads: an earlier one (its place in `steps.past`), or the plan now.
+    pub(crate) step_plan: Option<usize>,
+    /// The earlier plan unfolded in the Plan panel.
+    pub(super) past_open: Option<usize>,
+    /// The last snapshot of a step asked for: the next waits for it, so
+    /// steps are kept in the order they were done (a remote one's are slow).
+    pub(crate) steps_taking: Option<futures::future::Shared<Task<()>>>,
+    /// How many times the steps started over: a snapshot asked before is not the new plan's.
+    pub(super) steps_era: u64,
+    /// The branch's own commits, and the one Changes shows By commit (by_commit.rs).
+    pub(super) branch_commits: by_commit::BranchCommits,
+    /// Counts the branch's diffs read: one moved base and another see it change.
+    pub(super) branch_gen: u64,
+    pub(super) commit_shown: steps::StepShown,
 }
 
 #[cfg(test)]

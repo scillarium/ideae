@@ -1205,7 +1205,7 @@ impl ChatView {
         text.split_whitespace()
             .filter_map(|word| word.strip_prefix('@'))
             .map(|path| path.trim_end_matches([',', '.', ';', ':', ')']))
-            .filter(|path| task.tree_files.iter().any(|f| f == path))
+            .filter(|path| task.files_tree.tree_files.iter().any(|f| f == path))
             .map(|path| task.root.join(path))
             .collect()
     }
@@ -1215,7 +1215,7 @@ impl ChatView {
         let Some(task) = self.task.upgrade() else { return };
         let (root, files) = {
             let t = task.read(cx);
-            (t.root.clone(), t.tree_files.clone())
+            (t.root.clone(), t.files_tree.tree_files.clone())
         };
         let items: Vec<crate::finder::Hit> = files
             .iter()

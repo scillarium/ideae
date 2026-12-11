@@ -55,7 +55,7 @@ impl TaskView {
         let label = self.tab_label(tab);
         let (icon, name): (AnyElement, StyledText) = match &tab.kind {
             TabKind::File(file) => {
-                let mark = self.rel(&file.read(cx).path).and_then(|path| self.tree_marks.get(&path).copied());
+                let mark = self.rel(&file.read(cx).path).and_then(|path| self.files_tree.tree_marks.get(&path).copied());
                 let icon = crate::file_icons::icon(crate::file_icons::file_kept(&tab.title), cx).into_any_element();
                 (icon, marked_label(label, mark, false, cx))
             }

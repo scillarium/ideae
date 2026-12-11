@@ -144,7 +144,7 @@ impl TaskView {
         if !word.chars().all(|c| c.is_alphanumeric() || c == '_') {
             return;
         }
-        let (root, files, buffer) = (self.root.clone(), self.shared_files.clone(), text.to_string());
+        let (root, files, buffer) = (self.root.clone(), self.files_tree.shared_files.clone(), text.to_string());
         let query = PlacesQuery { path, pos, word: word.clone(), implementations };
         cx.spawn_in(window, async move |this, cx| {
             let places = cx

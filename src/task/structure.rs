@@ -218,20 +218,20 @@ pub(super) fn sorted_by_name(items: Vec<crate::finder::OutlineItem>) -> Vec<crat
 }
 
 /// What the panel shows and of which file, read in the background.
-pub(crate) struct Panel {
+pub(super) struct Panel {
     /// The file the Structure panel shows (tab id), and its outline cached by
     /// (tab id, edit version).
-    pub(crate) structure_file: Option<usize>,
-    pub(crate) structure_scroll: UniformListScrollHandle,
-    pub(crate) structure: std::cell::RefCell<Option<(usize, u64, Rc<Vec<crate::finder::OutlineItem>>)>>,
+    pub(super) structure_file: Option<usize>,
+    pub(super) structure_scroll: UniformListScrollHandle,
+    pub(super) structure: std::cell::RefCell<Option<(usize, u64, Rc<Vec<crate::finder::OutlineItem>>)>>,
     /// The outline as the Structure panel shows it, some of it left out or
     /// in another order, by what it was made of.
-    pub(crate) structure_shown: std::cell::RefCell<Option<((usize, bool, bool, bool), Rc<Vec<crate::finder::OutlineItem>>)>>,
+    pub(super) structure_shown: std::cell::RefCell<Option<((usize, bool, bool, bool), Rc<Vec<crate::finder::OutlineItem>>)>>,
     /// The outline being made, by what it is of.
-    pub(crate) structure_job: std::cell::RefCell<(Option<(usize, u64)>, Task<()>)>,
+    pub(super) structure_job: std::cell::RefCell<(Option<(usize, u64)>, Task<()>)>,
     /// The panel opened before its file's outline was made: the cursor's
     /// declaration is selected when it comes.
-    pub(crate) structure_select: bool,
+    pub(super) structure_select: bool,
 }
 
 impl Default for Panel {
