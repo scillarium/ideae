@@ -340,7 +340,7 @@ impl TaskView {
         cx.observe(&file, |this, file, cx| {
             let dirty = file.read(cx).dirty;
             // A file with a query under way is not replaced by the next one opened.
-            let held = dirty || file.read(cx).sql_busy() || file.read(cx).http_busy() || file.read(cx).sql_holds(cx);
+            let held = file.read(cx).must_keep(cx);
             let structure = this.panel_shown(RightPane::Structure);
             let Some(tab) = this.tabs.iter_mut().find(|t| matches!(&t.kind, TabKind::File(f) if *f == file)) else { return };
             let follows = structure && this.structure_file == Some(tab.id);
@@ -432,7 +432,7 @@ impl TaskView {
             }
             let shown = [self.active[0], self.active[1], self.active[2], self.active[3], Some(opened)];
             let busy = |t: &TabItem| match &t.kind {
-                TabKind::File(f) => f.read(cx).dirty || f.read(cx).saving.is_some() || f.read(cx).sql_busy() || f.read(cx).sql_holds(cx),
+                TabKind::File(f) => f.read(cx).must_keep(cx),
                 _ => false,
             };
             let Some(oldest) = files

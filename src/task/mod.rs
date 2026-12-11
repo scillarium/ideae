@@ -2450,7 +2450,7 @@ impl TaskView {
             return self.send_home(&[id], window, cx);
         }
         match self.tabs.get(ix).map(|t| &t.kind) {
-            Some(TabKind::File(file)) if file.read(cx).dirty || file.read(cx).sql_holds(cx) => {
+            Some(TabKind::File(file)) if file.read(cx).unsaved(cx) => {
                 let title = self.tabs[ix].title.clone();
                 let description = match (file.read(cx).sql_holds(cx), file.read(cx).dirty) {
                     (true, true) => "The unsaved edits will be lost, and so will its uncommitted transaction or cell changes not applied.",
@@ -4111,7 +4111,7 @@ fn closed_in_bulk(tab: &TabItem, cx: &App) -> bool {
         && closable(tab)
         && !(crate::style::look().tab_heads && view_rank(tab).is_some())
         && match &tab.kind {
-            TabKind::File(f) => !f.read(cx).dirty && f.read(cx).saving.is_none() && !f.read(cx).sql_busy() && !f.read(cx).sql_holds(cx),
+            TabKind::File(f) => !f.read(cx).must_keep(cx),
             TabKind::Binary(_) | TabKind::Browser(_) | TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_) | TabKind::Child(_) | TabKind::Changes | TabKind::History => true,
             TabKind::Terminal(_) | TabKind::Chat(_) | TabKind::Asleep | TabKind::ShellLater => false,
         }

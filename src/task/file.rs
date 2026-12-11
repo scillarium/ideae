@@ -310,6 +310,19 @@ pub(super) fn changed_on_disk(known: Vec<(PathBuf, Option<std::time::SystemTime>
 }
 
 impl FileView {
+    /// Closing it loses something: edits not saved, a transaction not
+    /// committed or cell changes not applied. A close asks first.
+    pub(super) fn unsaved(&self, cx: &App) -> bool {
+        self.dirty || self.sql_holds(cx)
+    }
+
+    /// Never dropped without being asked for: unsaved, being written, or a
+    /// query or request of it under way. Close others, the tab limit and a
+    /// preview tab replaced by the next file leave it.
+    pub(super) fn must_keep(&self, cx: &App) -> bool {
+        self.unsaved(cx) || self.saving.is_some() || self.sql_busy() || self.http_busy()
+    }
+
     /// The gutter's marks of what differs from the last commit: green by
     /// the lines added, blue by those changed, red where some are gone.
     /// After `typing`, once it pauses.
