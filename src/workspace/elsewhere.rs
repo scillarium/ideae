@@ -264,7 +264,11 @@ impl Workspace {
                 fields.insert("agents".into(), serde_json::Value::Array(machine.profiles.clone()));
             }
             match settings.take_machine(&fields) {
-                Ok(()) => state::set_settings(settings),
+                Ok(()) => {
+                    let old = state::settings();
+                    state::set_settings(settings.clone());
+                    self.on_settings_changed(&old, &settings, false, cx);
+                }
                 Err(e) => eprintln!("ideae: the machine's settings changed elsewhere not taken in: {e}"),
             }
         }

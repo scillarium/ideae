@@ -3907,6 +3907,16 @@ impl Workspace {
                 crate::secrets::remove(&scope);
             }
         }
+        self.on_settings_changed(&old, &new, licence_changed, cx);
+        let _ = self.recount_usage();
+        self.save_later(cx);
+        cx.notify();
+    }
+
+    /// What changes now when settings change, here or in another window
+    /// (elsewhere.rs): the look, keys, language servers, agents' settings.
+    /// `servers_again`: the language servers start again whatever changed.
+    pub(crate) fn on_settings_changed(&mut self, old: &state::Settings, new: &state::Settings, servers_again: bool, cx: &mut Context<Self>) {
         if !cfg!(test) {
             gpui_kit::base::input::HUMP_WORDS.store(new.hump_words, std::sync::atomic::Ordering::Relaxed);
         }
@@ -3973,7 +3983,7 @@ impl Workspace {
                 let _ = bridge.write_settings();
             }
         }
-        if old.lsp_off != new.lsp_off || old.lsp_choice != new.lsp_choice || old.lsp_separate != new.lsp_separate || licence_changed {
+        if old.lsp_off != new.lsp_off || old.lsp_choice != new.lsp_choice || old.lsp_separate != new.lsp_separate || servers_again {
             for view in self.views() {
                 view.update(cx, |t, cx| {
                     t.set_language_servers(false, cx);
@@ -3984,9 +3994,6 @@ impl Workspace {
             }
         }
         crate::predict::settings_changed(&old, &new, cx);
-        let _ = self.recount_usage();
-        self.save_later(cx);
-        cx.notify();
     }
 
     /// A tab shown in the sidebar under its task: the task in view, the tab in front.
