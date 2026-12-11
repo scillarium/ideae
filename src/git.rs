@@ -37,11 +37,8 @@ fn process_alive(pid: u32, start: Option<u64>) -> bool {
     if cfg!(not(target_os = "linux")) {
         return crate::procs::alive(pid);
     }
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
-    let Some(start) = start else { return true };
-    // Field 22, counted after the parenthesized command name.
-    let after = stat.rsplit_once(')').map_or("", |(_, rest)| rest);
-    after.split_whitespace().nth(19).and_then(|s| s.parse::<u64>().ok()) == Some(start)
+    let Some(stat) = ideae_core::procs::stat(pid as i32) else { return false };
+    start.is_none_or(|start| stat.start == start)
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {

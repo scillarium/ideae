@@ -383,9 +383,7 @@ fn ancestors() -> Vec<String> {
         let args = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
         let args: String = String::from_utf8_lossy(&args).replace('\0', " ").trim().chars().take(160).collect();
         chain.push(format!("{pid} {args}"));
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-        // After the command's name in parentheses: state, then the parent.
-        pid = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1)?.parse().ok()).unwrap_or(0);
+        pid = crate::procs::stat(pid as i32).map_or(0, |s| s.ppid as u32);
     }
     chain
 }

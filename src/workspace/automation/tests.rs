@@ -136,7 +136,7 @@ fn a_task_is_set_up_checked_and_torn_down(cx: &mut TestAppContext) {
     assert!(!path.exists(), "the worktree is gone");
     if let Some(pid) = stray_pid {
         // SAFETY: kill with signal 0 only asks whether it is there.
-        let alive = || unsafe { libc::kill(pid, 0) } == 0 && std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
+        let alive = || unsafe { libc::kill(pid, 0) } == 0 && ideae_core::procs::running(pid);
         until(cx, "what the task left behind to end", &mut |_| !alive());
     }
     let torn_in = std::fs::read_to_string(&torn).expect("the teardown ran");

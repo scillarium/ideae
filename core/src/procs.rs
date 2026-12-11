@@ -4,6 +4,9 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 
+pub mod table;
+pub use table::{Stat, all_pids, descendants, end_tree, running, stat};
+
 /// Windows: what puts a child in the app's job, set by the app.
 #[cfg(windows)]
 pub static TIE: std::sync::OnceLock<fn(&Child)> = std::sync::OnceLock::new();
@@ -145,24 +148,11 @@ pub struct Listening {
 #[cfg(target_os = "linux")]
 pub fn listening(pids: &[i32]) -> Vec<Listening> {
     // inode → port, from the listening sockets of the whole machine.
-    let mut ports: std::collections::HashMap<String, u16> = std::collections::HashMap::new();
-    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        let Ok(text) = std::fs::read_to_string(table) else { continue };
-        for line in text.lines().skip(1) {
-            let f: Vec<&str> = line.split_whitespace().collect();
-            if f.len() > 9 && f[3] == "0A" {
-                if let Some(port) = f[1].rsplit(':').next().and_then(|h| u16::from_str_radix(h, 16).ok()) {
-                    ports.insert(format!("socket:[{}]", f[9]), port);
-                }
-            }
-        }
-    }
+    let ports: std::collections::HashMap<String, u16> = table::tcp_sockets().into_iter().filter(|s| s.listens()).filter_map(|s| Some((s.inode.clone(), s.port()?))).collect();
     let mut out: Vec<Listening> = Vec::new();
     for &pid in pids {
-        let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else { continue };
-        for fd in fds.flatten() {
-            let Ok(link) = std::fs::read_link(fd.path()) else { continue };
-            if let Some(&port) = ports.get(link.to_string_lossy().as_ref()) {
+        for inode in table::socket_inodes(pid) {
+            if let Some(&port) = ports.get(&inode) {
                 if !out.iter().any(|l| l.port == port) {
                     let name = name(pid as u32).unwrap_or_default();
                     out.push(Listening { port, pid, name });
@@ -218,27 +208,13 @@ pub fn listening(_: &[i32]) -> Vec<Listening> {
 /// program on pipes, all they started there): theirs, not another session's.
 #[cfg(target_os = "linux")]
 pub fn in_sessions(leaders: &[i32]) -> Vec<i32> {
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
-        // After the name in parentheses: state, parent, group, session.
-        let session = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(3)?.parse::<i32>().ok());
-        if session.is_some_and(|s| leaders.contains(&s)) {
-            found.push(pid);
-        }
-    }
-    found
+    all_pids().into_iter().filter(|&pid| stat(pid).is_some_and(|s| leaders.contains(&s.session))).collect()
 }
 
 #[cfg(target_os = "macos")]
 pub fn in_sessions(leaders: &[i32]) -> Vec<i32> {
-    let mut pids = vec![0i32; 8192];
-    // SAFETY: proc_listallpids writes at most the buffer's size in bytes.
-    let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * std::mem::size_of::<i32>()) as i32) };
-    pids.truncate(n.max(0) as usize);
     // SAFETY: getsid only reads the process table.
-    pids.into_iter().filter(|&pid| pid > 0 && leaders.contains(&unsafe { libc::getsid(pid) })).collect()
+    all_pids().into_iter().filter(|&pid| leaders.contains(&unsafe { libc::getsid(pid) })).collect()
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]

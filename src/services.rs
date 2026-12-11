@@ -251,39 +251,8 @@ pub fn port_taken(port: u16) -> Option<String> {
     Some(owner(port).unwrap_or_else(|| "another program".into()))
 }
 
-#[cfg(target_os = "linux")]
 fn owner(port: u16) -> Option<String> {
-    let hex = format!(":{port:04X}");
-    let mut inodes = Vec::new();
-    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        let Ok(text) = std::fs::read_to_string(table) else { continue };
-        for line in text.lines().skip(1) {
-            let f: Vec<&str> = line.split_whitespace().collect();
-            // Local address ends in the port; state 0A is LISTEN.
-            if f.len() > 9 && f[1].ends_with(&hex) && f[3] == "0A" {
-                inodes.push(format!("socket:[{}]", f[9]));
-            }
-        }
-    }
-    if inodes.is_empty() {
-        return None;
-    }
-    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-        let Ok(fds) = std::fs::read_dir(entry.path().join("fd")) else { continue };
-        for fd in fds.flatten() {
-            let Ok(link) = std::fs::read_link(fd.path()) else { continue };
-            if inodes.iter().any(|i| link.as_os_str() == i.as_str()) {
-                let name = std::fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
-                return Some(format!("{} (pid {})", name.trim(), entry.file_name().to_string_lossy()));
-            }
-        }
-    }
-    None
-}
-
-#[cfg(not(target_os = "linux"))]
-fn owner(_: u16) -> Option<String> {
-    None
+    ideae_core::procs::table::port_owner(port).map(|(pid, name)| format!("{name} (pid {pid})"))
 }
 
 #[cfg(test)]

@@ -164,10 +164,8 @@ fn owner_is_us(peer: u16, port: u16) -> bool {
     // SAFETY: getuid cannot fail.
     let uid = unsafe { libc::getuid() }.to_string();
     let (from, to) = (format!("0100007F:{peer:04X}"), format!("0100007F:{port:04X}"));
-    std::fs::read_to_string("/proc/net/tcp").unwrap_or_default().lines().skip(1).any(|line| {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        f.len() > 7 && f[1] == from && f[2] == to && f[7] == uid
-    })
+    let table = std::fs::read_to_string("/proc/net/tcp").unwrap_or_default();
+    crate::procs::table::parse_sockets(&table).iter().any(|s| s.local == from && s.remote == to && s.uid == uid)
 }
 
 /// Among the sockets of this user's processes (lsof sees no other's
