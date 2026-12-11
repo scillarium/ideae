@@ -291,6 +291,9 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
     if let Some(log) = log {
         log_hook(log, &task, event, &payload);
     }
+    if of_the_harness(&sub) {
+        return None;
+    }
     let line = json!({
         "task": task,
         "agent": agent,
@@ -331,6 +334,13 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
 /// of (`agent_id`, on its start, its stop and its tool calls), those still
 /// at work in the background when a turn ends (`background_tasks`), and
 /// whether a prompt is the harness's own (a background subagent's report).
+/// An agent of the harness's own, of no kind (after a turn, Claude Code
+/// 2.1.345 tells a SubagentStop of one with no start): none the agent
+/// started, and none of its own events either.
+fn of_the_harness(sub: &crate::status::Sub) -> bool {
+    sub.child.is_some() && sub.kind.is_none()
+}
+
 pub fn sub_of(event: &str, payload: &Value) -> crate::status::Sub {
     let text = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let mut sub = crate::status::Sub {
@@ -388,6 +398,8 @@ fn log_hook(path: &Path, task: &str, event: &str, payload: &Value) {
         "reason": payload["reason"],
         "transcript": payload["transcript_path"],
         "cwd": payload["cwd"],
+        "agent_id": payload["agent_id"],
+        "agent_type": payload["agent_type"],
         "by": ancestors(),
     });
     if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
@@ -541,6 +553,9 @@ fn a_codex_subagent_s_turn_is_its_own() {
 #[cfg(test)]
 #[test]
 fn a_subagent_told_apart_from_its_agent() {
+    let harness = json!({ "session_id": "s", "hook_event_name": "SubagentStop", "agent_id": "a9f1" });
+    assert!(of_the_harness(&sub_of("SubagentStop", &harness)), "no kind: the harness's own, not shown");
+    assert!(!of_the_harness(&sub_of("SubagentStop", &json!({ "agent_id": "a9f1", "agent_type": "Explore" }))));
     let start = json!({ "session_id": "s", "hook_event_name": "SubagentStart", "agent_id": "ab5f", "agent_type": "general-purpose" });
     assert_eq!(sub_of("SubagentStart", &start), crate::status::Sub { child: Some("ab5f".into()), kind: Some("general-purpose".into()), ..Default::default() });
     let call = json!({ "hook_event_name": "PreToolUse", "agent_id": "agent-ab5f", "agent_type": "general-purpose", "tool_name": "Bash" });

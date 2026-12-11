@@ -718,13 +718,25 @@ mod tests {
         step(cx, &mut |w, window, cx| w.on_hook(HookEvent { message: Some("Reading form.rs".into()), ..of("PreToolUse", "c1") }, window, cx));
         assert_eq!(rows(cx)[0].3.as_deref(), Some("Reading form.rs"));
         assert_eq!(status(cx), Some((AgentStatus::Working, Some("Waiting for 1 agent".into()))), "the agent's own doing untouched");
-        // Its row under the task's; a click opens its transcript.
-        cx.update_window(handle.into(), |_, window, cx| {
-            use gpui_kit::test::TestWindowExt as _;
-            window.render_frame(cx);
-            assert!(window.try_find(gpui_kit::SharedString::from(format!("child-{}-c1", repo.display()))).is_some(), "the subagent's row");
-        })
-        .unwrap();
+        // Even one is folded under a row of them all (as Settings has it at first); opened, its row; a click opens its transcript.
+        let shown = |cx: &mut gpui_kit::TestAppContext, id: String| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                use gpui_kit::test::TestWindowExt as _;
+                window.render_frame(cx);
+                window.try_find(gpui_kit::SharedString::from(id)).is_some()
+            })
+            .unwrap()
+        };
+        assert!(shown(cx, format!("children-{}-Main", repo.display())) && !shown(cx, format!("child-{}-c1", repo.display())), "one, folded");
+        step(cx, &mut |w, _, cx| {
+            w.children_folds.insert((repo.clone(), Who::Main), true);
+            cx.notify();
+        });
+        assert!(shown(cx, format!("child-{}-c1", repo.display())), "the subagent's row");
+        step(cx, &mut |w, _, cx| {
+            w.children_folds.remove(&(repo.clone(), Who::Main));
+            cx.notify();
+        });
         step(cx, &mut |w, window, cx| w.open_child(&repo, "c1", window, cx));
         let entries = |cx: &mut gpui_kit::TestAppContext| {
             workspace.update(cx, |w, cx| {
@@ -892,6 +904,14 @@ mod tests {
         let (_, front, agent) = side_tab(cx).unwrap();
         assert_eq!(front, crate::task::FrontRow::Child(crate::task::child_key("c6")), "in front");
         assert!(!agent, "no agent of its own: a shell");
+
+        // Paused, its agents end and their subagents with them: no rows, none found again.
+        step(cx, &mut |w, window, cx| w.stop(&repo, window, cx));
+        workspace.update(cx, |w, _| {
+            let t = &w.projects[0].tasks[0];
+            assert!(t.view.is_none() && t.children.is_empty(), "no subagents of a paused task");
+            assert!(t.children_gone.contains("c4"));
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

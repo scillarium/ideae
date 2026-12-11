@@ -522,6 +522,8 @@ pub struct Workspace {
     pub open_sides: std::collections::HashSet<PathBuf>,
     /// An agent's subagents opened or folded here, against Settings' way (sidebar.rs).
     pub children_folds: std::collections::HashMap<(PathBuf, crate::task::Who), bool>,
+    /// Tasks whose results found in their folder are listed open (sidebar.rs).
+    pub results_open: std::collections::HashSet<PathBuf>,
     /// The projects whose Paused line is open, by their path.
     pub open_paused: std::collections::HashSet<PathBuf>,
     /// The task whose menu a right click opened: its tooltip would cover
@@ -1090,6 +1092,7 @@ impl Workspace {
             collapsed_groups: Default::default(),
             open_sides: Default::default(),
             children_folds: Default::default(),
+            results_open: Default::default(),
             open_paused: Default::default(),
             menu_on: None,
             variant_info: Default::default(),
@@ -2120,7 +2123,7 @@ impl Workspace {
         self.stop(path, window, cx);
     }
 
-    fn stop(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn stop(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(path) else { return };
         let entry = &mut self.projects[pi].tasks[ti];
         let Some(view) = entry.view.take() else { return };
@@ -2136,6 +2139,11 @@ impl Workspace {
         // Their agents end with it; each goes on when its question is opened.
         for q in entry.questions.iter_mut().filter(|q| q.closed == 0) {
             q.asleep = true;
+        }
+        // Their subagents end with them: no rows left of them, none "at work".
+        // Nor found again in their files when it goes on.
+        for row in entry.children.drain(..) {
+            entry.children_gone.insert(row.child.id);
         }
         // Paused as any task is, the main thread too: the branch work starts
         // from is one click away, with its tabs.
