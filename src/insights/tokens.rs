@@ -5,15 +5,13 @@
 //! (an estimate, marked ≈). A subscription's tokens cost nothing more.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead as _, Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 
+use ideae_core::jsonl::{Followed, Line};
 use serde::{Deserialize, Serialize};
 
 /// Bumped when what is read changes: an index of before is read again.
 const VERSION: u32 = 2;
-/// The tail of what was read, hashed: unchanged, a grown file is read on.
-const TAIL: u64 = 4096;
 
 pub use ideae_core::transcript::{FAST, Usage as Tokens};
 
@@ -21,10 +19,8 @@ pub use ideae_core::transcript::{FAST, Usage as Tokens};
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Entry {
-    len: u64,
-    mtime: u64,
-    offset: u64,
-    tail: u64,
+    #[serde(flatten)]
+    file: Followed,
     /// An answer is written again as it grows: its last copy counts.
     last_id: String,
     last: (u32, String, Tokens),
@@ -62,41 +58,13 @@ pub struct Index {
     pub files: BTreeMap<PathBuf, Entry>,
 }
 
-fn hash_tail(file: &mut std::fs::File, offset: u64) -> u64 {
-    let from = offset.saturating_sub(TAIL);
-    let mut bytes = vec![0; (offset - from) as usize];
-    if file.seek(std::io::SeekFrom::Start(from)).is_err() || file.read_exact(&mut bytes).is_err() {
-        return 0;
-    }
-    ideae_core::sessions::hash(&bytes)
-}
-
 fn read_on(path: &Path, entry: &mut Entry) -> std::io::Result<()> {
-    let mut file = std::fs::File::open(path)?;
-    let meta = file.metadata()?;
-    let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    if entry.len == meta.len() && entry.mtime == mtime {
-        return Ok(());
-    }
-    if meta.len() < entry.offset || hash_tail(&mut file, entry.offset) != entry.tail {
-        *entry = Entry::default();
-    }
-    file.seek(std::io::SeekFrom::Start(entry.offset))?;
-    let mut reader = std::io::BufReader::new(&mut file);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let read = reader.read_line(&mut line)?;
-        // A line still being written is read when it is whole.
-        if read == 0 || !line.ends_with('\n') {
-            break;
-        }
-        entry.offset += read as u64;
-        entry.line(line.trim_end());
-    }
-    drop(reader);
-    entry.tail = hash_tail(&mut file, entry.offset);
-    (entry.len, entry.mtime) = (meta.len(), mtime);
+    let mut file = entry.file;
+    file.read_on(path, |line| match line {
+        Line::Anew => *entry = Entry::default(),
+        Line::Whole(line) => entry.line(String::from_utf8_lossy(line).trim_end()),
+    })?;
+    entry.file = file;
     Ok(())
 }
 

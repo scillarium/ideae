@@ -4,7 +4,6 @@
 
 use std::{
     collections::HashMap,
-    io::{BufRead as _, BufReader},
     path::{Path, PathBuf},
 };
 
@@ -108,7 +107,7 @@ pub fn guessed_window(model: &str, context: u64) -> u64 {
 #[derive(Default)]
 struct Tail {
     /// Up to where whole lines were read.
-    offset: u64,
+    file: ideae_core::jsonl::Followed,
     /// A message is written again as it grows: the last copy of each counts.
     answers: HashMap<String, (u64, u64, u64, u64)>,
     context: u64,
@@ -166,31 +165,15 @@ pub fn read(path: &Path) -> Option<Usage> {
 }
 
 fn with_tail<T>(path: &Path, what: impl FnOnce(&Tail) -> T) -> Option<T> {
-    use std::io::Seek as _;
-    let mut file = std::fs::File::open(path).ok()?;
-    let length = file.metadata().ok()?.len();
+    use ideae_core::jsonl::Line;
     let mut tail = TAILS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).remove(path).unwrap_or_default();
-    // Shorter than what was read: another file under the name.
-    if length < tail.offset {
-        tail = Tail::default();
-    }
-    file.seek(std::io::SeekFrom::Start(tail.offset)).ok()?;
-    let mut reader = BufReader::new(file);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                tail.take(&line);
-                // A line still being written is read again when it is whole.
-                if line.last() != Some(&b'\n') {
-                    break;
-                }
-                tail.offset += n as u64;
-            }
-        }
-    }
+    let mut file = tail.file;
+    file.read_on(path, |line| match line {
+        Line::Anew => tail = Tail::default(),
+        Line::Whole(line) => tail.take(line),
+    })
+    .ok()?;
+    tail.file = file;
     let usage = what(&tail);
     tail.used = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut tails = TAILS.lock().unwrap_or_else(|e| e.into_inner());
@@ -284,7 +267,7 @@ mod tests {
             r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"A subagent's report."}]}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}"#,
         ];
-        std::fs::write(&path, lines.join("\n")).unwrap();
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
         assert_eq!(last_answer(&path).as_deref(), Some("Fixed the login.\nTests pass."));
         let _ = std::fs::remove_file(&path);
     }
@@ -302,7 +285,7 @@ mod tests {
                 written(ago)
             )
         };
-        std::fs::write(&path, [answer("old", 3 * 86_400, 1000, 0, 500), answer("new", 3600, 200, 149_800, 50)].join("\n")).unwrap();
+        std::fs::write(&path, [answer("old", 3 * 86_400, 1000, 0, 500), answer("new", 3600, 200, 149_800, 50)].join("\n") + "\n").unwrap();
         let usage = read(&path).unwrap();
         assert_eq!((usage.spent(), usage.recent), (1750, 250), "of the last day only the later answer");
         assert!(usage.recent_ages.abs_diff(now - 3600 + 86_401) <= 1, "read again when that answer leaves the day");
@@ -345,24 +328,26 @@ mod tests {
             )
         };
         let lines = [answer("a", 10, 100, 1), answer("a", 10, 100, 5), r#"{"type":"user","message":{}}"#.into(), answer("b", 20, 300, 7)];
-        std::fs::write(&path, lines.join("\n")).unwrap();
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
         let u = read(&path).unwrap();
         assert_eq!((u.answers, u.input, u.cache_read, u.output, u.context), (2, 30, 400, 12, 320));
         assert_eq!(u.model, "claude-x");
-        // More is written: only that is read, a line begun is not counted twice, and an answer written again replaces itself.
+        // More is written: only that is read, a line begun waits for its end, and an answer written again replaces itself.
         let mut more = lines.join("\n");
         more.push('\n');
         more.push_str(&answer("b", 20, 300, 9));
         more.push('\n');
         more.push_str(&answer("c", 5, 400, 2));
+        more.push('\n');
+        more.push_str(r#"{"type":"assistant","message":{"id":"d","#);
         std::fs::write(&path, &more).unwrap();
         let u = read(&path).unwrap();
         assert_eq!((u.answers, u.input, u.cache_read, u.output, u.context), (3, 35, 800, 16, 405));
-        let read_to = super::TAILS.lock().unwrap().as_ref().unwrap()[&path].offset;
+        let read_to = super::TAILS.lock().unwrap().as_ref().unwrap()[&path].file.offset;
         assert_eq!(read_to as usize, more.rfind('\n').unwrap() + 1, "up to the last whole line");
         assert_eq!(read(&path).unwrap(), u, "nothing new: the same");
         // Another file under the name is read from its start.
-        std::fs::write(&path, answer("z", 1, 2, 3)).unwrap();
+        std::fs::write(&path, answer("z", 1, 2, 3) + "\n").unwrap();
         assert_eq!(read(&path).unwrap().answers, 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }

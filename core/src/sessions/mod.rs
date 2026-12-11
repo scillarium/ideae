@@ -16,10 +16,11 @@ mod rules;
 pub use rules::{Action, Context, Finding, Skill, findings};
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::jsonl::Line;
 
 /// Bumped when what is read changes: an index of before is read again.
 const VERSION: u32 = 8;
@@ -31,8 +32,6 @@ const ROUND: u32 = 3;
 const KEPT: usize = 200;
 /// What of a prompt is kept.
 const SAID: usize = 400;
-/// The tail of what was read, hashed: unchanged, a grown file is read on.
-const TAIL: u64 = 4096;
 /// An index is kept under this size: the sessions written longest ago go.
 const MOST_BYTES: usize = 16 << 20;
 const MOST_FILES: usize = 600;
@@ -831,11 +830,9 @@ pub fn read_line(kind: Kind, text: &str, reading: &mut Reading, out: &mut dyn Fn
 pub struct Entry {
     pub kind: Kind,
     pub of: Of,
-    pub len: u64,
-    pub mtime: u64,
-    /// Read up to here, and the hash of what is before it.
-    pub offset: u64,
-    pub tail: u64,
+    /// Read up to where, of the file as it was.
+    #[serde(flatten)]
+    pub file: crate::jsonl::Followed,
     pub reading: Reading,
     pub digest: Digest,
 }
@@ -1064,58 +1061,24 @@ fn mtime(meta: &std::fs::Metadata) -> u64 {
     meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
 }
 
-/// The hash of up to [`TAIL`] bytes before `offset`.
-fn tail_hash(file: &mut std::fs::File, offset: u64) -> u64 {
-    let from = offset.saturating_sub(TAIL);
-    let mut bytes = vec![0; (offset - from) as usize];
-    if file.seek(std::io::SeekFrom::Start(from)).is_err() || file.read_exact(&mut bytes).is_err() {
-        return 0;
-    }
-    hash(&bytes)
-}
-
-/// Whole lines of `reader`, each to `line` with the bytes it took; a line
-/// still being written is left for when it is whole.
-fn whole_lines(reader: &mut impl std::io::BufRead, mut line: impl FnMut(&str, u64)) -> std::io::Result<()> {
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        let read = reader.read_until(b'\n', &mut buf)?;
-        if read == 0 || buf.last() != Some(&b'\n') {
-            return Ok(());
-        }
-        line(String::from_utf8_lossy(&buf).trim_end(), read as u64);
-    }
-}
-
 /// A transcript read on from where it stopped, or from its start when what
 /// was read is not there any more as it was.
 fn read_on(t: &Transcript, entry: &mut Entry) -> std::io::Result<()> {
-    let mut file = std::fs::File::open(&t.path)?;
-    let meta = file.metadata()?;
-    let (len, modified) = (meta.len(), mtime(&meta));
-    if entry.len == len && entry.mtime == modified && entry.kind == t.kind && entry.of == t.of {
-        return Ok(());
-    }
-    if entry.kind != t.kind || entry.of != t.of || len < entry.offset || tail_hash(&mut file, entry.offset) != entry.tail {
+    if entry.kind != t.kind || entry.of != t.of {
         *entry = Entry { kind: t.kind, of: t.of, ..Entry::default() };
     }
+    let cwd = || t.cwd.as_ref().map(|c| c.display().to_string()).unwrap_or_default();
     if entry.reading.cwd.is_empty() {
-        if let Some(cwd) = &t.cwd {
-            entry.reading.cwd = cwd.display().to_string();
-        }
+        entry.reading.cwd = cwd();
     }
-    file.seek(std::io::SeekFrom::Start(entry.offset))?;
-    let mut reader = std::io::BufReader::new(&mut file);
-    let (reading, digest, offset) = (&mut entry.reading, &mut entry.digest, &mut entry.offset);
-    whole_lines(&mut reader, |line, read| {
-        *offset += read;
-        read_line(t.kind, line, reading, &mut |e| digest.take(e));
+    let Entry { file, reading, digest, .. } = entry;
+    file.read_on(&t.path, |line| match line {
+        Line::Anew => {
+            *reading = Reading { cwd: cwd(), ..Reading::default() };
+            *digest = Digest::default();
+        }
+        Line::Whole(line) => read_line(t.kind, String::from_utf8_lossy(line).trim_end(), reading, &mut |e| digest.take(e)),
     })?;
-    drop(reader);
-    entry.tail = tail_hash(&mut file, entry.offset);
-    entry.len = len;
-    entry.mtime = modified;
     Ok(())
 }
 
@@ -1127,8 +1090,8 @@ pub fn prompts_of(t: &Transcript) -> (String, Vec<(String, u64)>) {
     let mut prompts = Vec::new();
     if let Ok(file) = std::fs::File::open(&t.path) {
         let mut reader = std::io::BufReader::new(file);
-        let _ = whole_lines(&mut reader, |line, _| {
-            read_line(t.kind, line, &mut reading, &mut |e| match e {
+        let _ = crate::jsonl::whole_lines(&mut reader, |line, _| {
+            read_line(t.kind, String::from_utf8_lossy(line).trim_end(), &mut reading, &mut |e| match e {
                 Event::Prompt { text, at } => prompts.push((text, at)),
                 Event::Restart => prompts.clear(),
                 _ => {}
@@ -1165,7 +1128,7 @@ pub fn update(file: &Path, transcripts: &[Transcript]) -> Index {
     loop {
         if index.files.len() > MOST_FILES || bytes.len() > MOST_BYTES {
             // The oldest tenth goes, and it is measured again.
-            let mut by_age: Vec<(u64, PathBuf)> = index.files.iter().map(|(p, e)| (e.mtime, p.clone())).collect();
+            let mut by_age: Vec<(u64, PathBuf)> = index.files.iter().map(|(p, e)| (e.file.mtime, p.clone())).collect();
             by_age.sort();
             let over = index.files.len().saturating_sub(MOST_FILES).max(index.files.len() / 10).max(1);
             for (age, path) in by_age.into_iter().take(over) {
