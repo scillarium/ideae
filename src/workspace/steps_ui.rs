@@ -78,6 +78,26 @@ impl Workspace {
         });
         self.ask_in_task(root, prompt, title, profile, quiet, Some(then), window, cx);
     }
+
+    /// Every few seconds: the transcripts of agents at work whose plan is
+    /// read from there (Codex's), so a step done is taken soon after it is.
+    pub(super) fn follow_working_plans(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let working: std::collections::HashSet<PathBuf> = self
+            .projects
+            .iter()
+            .flat_map(|p| &p.tasks)
+            .filter(|t| {
+                t.live.view.as_ref().is_some_and(|v| {
+                    let v = v.read(cx);
+                    v.agent.status == agent::AgentStatus::Working && v.agent.launch.as_ref().is_some_and(|l| l.profile.adapter().plan_in_transcript())
+                })
+            })
+            .map(|t| t.path.clone())
+            .collect();
+        if !working.is_empty() {
+            self.refresh_usage_of(Some(working), window, cx);
+        }
+    }
 }
 
 #[cfg(test)]

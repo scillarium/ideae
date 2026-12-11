@@ -10,7 +10,7 @@ use std::{
 
 use gpui_kit::*;
 
-use super::Workspace;
+use super::{Workspace, base_hint};
 
 /// Two tasks and what both changed: the files, and of them those that
 /// would conflict (None until told, or when git cannot tell).
@@ -226,6 +226,42 @@ impl Workspace {
                     this.find_shared();
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    /// Asks git what each task changed, in projects with more than one task.
+    /// `now`: a turn just ended or a group came into view, and what the
+    /// loaded tasks have read may be of before: git is asked for them. One
+    /// not loaded is read again when its index, HEAD or base moved.
+    pub(super) fn refresh_touched(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let due: Vec<(PathBuf, PathBuf, Option<String>)> = self
+            .projects
+            .iter()
+            .filter(|p| !crate::hosts::is_remote(&p.path) && p.tasks.iter().filter(|t| !t.main).count() > 1)
+            .flat_map(|p| p.tasks.iter().filter(|t| !t.main && t.live.busy.is_none()).map(|t| (t.path.clone(), p.path.clone(), base_hint(t.live.pr.as_ref(), &p.values().base))))
+            .collect();
+        // A loaded task has read its changes already: git is asked for the others.
+        let mut known = Vec::new();
+        let mut ask = Vec::new();
+        for (path, project, hint) in due {
+            match self.find(&path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].live.view.clone()) {
+                Some(view) if !now => known.extend(view.read(cx).touched(cx).map(|files| (files, path))),
+                loaded => ask.push((path, project, hint, loaded.is_some())),
+            }
+        }
+        let read = self.overlap.touched_read.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let found = cx.background_spawn(async move { read.lock().unwrap_or_else(|e| e.into_inner()).read(&ask) }).await;
+            let _ = this.update(cx, |this, cx| {
+                let touched: std::collections::HashMap<_, _> = found.into_iter().chain(known).map(|(files, path)| (path, files)).collect();
+                if touched != this.overlap.touched {
+                    this.overlap.touched = touched;
+                    this.find_shared();
+                    cx.notify();
+                }
+                this.check_clashes(cx);
             });
         })
         .detach();
