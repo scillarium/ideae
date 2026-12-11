@@ -85,10 +85,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
-    pub fn has_gutter_notes(&self) -> bool {
-        self.gutter.notes.is_some()
-    }
-
     /// Told when the pointer goes over a note or a note is clicked.
     pub fn on_gutter(&mut self, listener: impl Fn(&GutterEvent, &mut Window, &mut App) + 'static) {
         self.gutter.listener = Some(Rc::new(listener));
