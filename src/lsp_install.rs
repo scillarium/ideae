@@ -507,8 +507,12 @@ fn npm(prefix: &Path, packages: &[&str]) -> Result<()> {
         .args(packages))
 }
 
+/// curl's flags for what a server's install reads: HTTPS only, redirects too,
+/// and an end, so a stalled server does not hold the install's thread for good.
+const CURL: [&str; 10] = ["-fsSL", "--retry", "2", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--max-time"];
+
 fn download(url: &str, to: &Path) -> Result<()> {
-    run(crate::procs::command("curl").args(["-fsSL", "--retry", "2", "-o"]).arg(to).arg(url))
+    run(crate::procs::command("curl").args(CURL).arg("900").arg("-o").arg(to).arg(url))
 }
 
 /// A single gzipped executable, to `to`.
@@ -543,7 +547,7 @@ fn make_executable(path: &Path) -> Result<()> {
 }
 
 pub(crate) fn fetch(url: &str) -> Result<Vec<u8>> {
-    let out = crate::procs::command("curl").args(["-fsSL", "--retry", "2", url]).stdin(Stdio::null()).output()?;
+    let out = crate::procs::command("curl").args(CURL).args(["60", url]).stdin(Stdio::null()).output()?;
     if !out.status.success() {
         bail!("{url}: {}", last_line(&out.stderr));
     }
