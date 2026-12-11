@@ -1,8 +1,6 @@
 use super::*;
 
 impl TaskView {
-    /// Which of the views `show_view` knows is in front: the agent, the
-    /// changes, the history or a shell.
     /// Where in the task you are looking, for another variant to show the
     /// same: the file at the top of the diff (true), or the file open in
     /// the editor and the line the cursor is on.
@@ -39,6 +37,8 @@ impl TaskView {
         there
     }
 
+    /// Which of the views `show_view` knows is in front: the agent, the
+    /// changes, the history or a shell.
     pub fn shown_view(&self) -> usize {
         match self.focused_ix().and_then(|ix| self.tabs.get(ix)) {
             Some(tab) => match &tab.kind {

@@ -873,9 +873,6 @@ pub struct TaskView {
     /// It is taken where the discard runs, off the UI thread.
     discard_undo: Option<Arc<std::sync::Mutex<Option<git::FileSnapshot>>>>,
     action: Option<(bool, String)>,
-    /// The last result told by a notification, for when the Changes panel,
-    /// which shows it, is not in view: a Fetch from the branch bar is not
-    /// to go unanswered.
     /// In a narrow window the side panel is over the task, shown on asking.
     narrow: bool,
     side_over: bool,
@@ -886,6 +883,9 @@ pub struct TaskView {
     /// What the task is called in the list, told by the workspace as it draws the task: the agent's head says
     /// that, not what the agent's terminal calls itself.
     pub list_title: std::cell::RefCell<SharedString>,
+    /// The last result told by a notification, for when the Changes panel,
+    /// which shows it, is not in view: a Fetch from the branch bar is not
+    /// to go unanswered.
     told_action: Option<(bool, String)>,
     /// Wakes the refresh loop: file events, actions, the fallback tick.
     refresh_tx: async_channel::Sender<()>,
@@ -2059,8 +2059,6 @@ impl TaskView {
         }
     }
 
-    /// The open files with edits not on disk, but for the one that asks
-    /// (which is being updated, and cannot be read).
     /// Files with an open transaction or cell changes not saved: what ending this task would lose.
     pub fn sql_at_risk(&self, cx: &App) -> Vec<String> {
         self.all_tabs()
@@ -2071,6 +2069,8 @@ impl TaskView {
             .collect()
     }
 
+    /// The open files with edits not on disk, but for the one that asks
+    /// (which is being updated, and cannot be read).
     fn unsaved_files(&self, but: EntityId, cx: &App) -> Vec<PathBuf> {
         self.tabs
             .iter()

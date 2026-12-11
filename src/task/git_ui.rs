@@ -408,7 +408,6 @@ impl TaskView {
         });
     }
 
-    /// The files as a folder tree; a folded folder hides what is under it.
     /// The files of a section as rows of a folder tree, what is under a folded folder left out.
     fn change_tree_rows(&self, rows: &mut Vec<ChangeRow>, files: &[usize], in_staged: bool) {
         let section = if in_staged { "staged" } else { "changes" };
@@ -1447,8 +1446,6 @@ impl TaskView {
     }
 }
 
-/// A terminal title for a tab: shells report their working directory, of
-/// which the last component says enough.
 /// A terminal's title without the marks a program turns before it while it
 /// works (Claude Code's ✳ ✢ ✶, a braille spinner): symbols beyond ASCII, so
 /// that a path's `~` or a `[1]` stays.
@@ -1456,6 +1453,8 @@ pub(super) fn title_text(title: &str) -> &str {
     title.trim_start_matches(|c: char| c.is_whitespace() || (!c.is_ascii() && !c.is_alphanumeric()))
 }
 
+/// A terminal title for a tab: shells report their working directory, of
+/// which the last component says enough.
 pub(super) fn short_title(title: &str) -> String {
     let title = title.trim();
     let tail = if title.contains('/') {
