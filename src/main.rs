@@ -65,6 +65,7 @@ mod merged_branches;
 mod meter;
 mod naming;
 mod command_dialog;
+mod keyring;
 mod palette;
 mod picture;
 mod pr;

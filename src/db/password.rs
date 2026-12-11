@@ -24,9 +24,7 @@ pub enum Kept {
     Unavailable(String),
 }
 
-fn url(id: &str) -> String {
-    format!("{}://mysql/{id}", crate::state::APP_ID)
-}
+pub(crate) static ITEM: crate::keyring::Kind = crate::keyring::Kind { kind: "database-password", key: "connection", path: "mysql", user: "connection" };
 
 fn label(name: &str) -> String {
     format!("{}: {name}", crate::state::APP_ID)
@@ -53,17 +51,18 @@ mod service {
     use anyhow::{Context as _, Result};
     use oo7::Keyring;
 
-    use super::{Kept, label, url};
+    use super::{ITEM, Kept, label};
+    use crate::keyring::service as keyring;
 
     /// What the window library names every item it saves.
     const OLD_LABEL: &str = "zed-github-account";
 
     fn attributes(id: &str) -> [(&'static str, String); 3] {
-        [("application", crate::state::APP_ID.to_string()), ("kind", "database-password".to_string()), ("connection", id.to_string())]
+        ITEM.attributes(id)
     }
 
     async fn old_item(keyring: &Keyring, id: &str) -> Result<Option<oo7::Item>> {
-        for item in keyring.search_items(&[("url", url(id))]).await? {
+        for item in keyring.search_items(&[("url", ITEM.url(id))]).await? {
             if item.label().await.is_ok_and(|l| l == OLD_LABEL) {
                 return Ok(Some(item));
             }
@@ -72,12 +71,10 @@ mod service {
     }
 
     pub async fn read(id: &str, name: &str) -> Result<Option<String>> {
-        let keyring = Keyring::new().await?;
-        keyring.unlock().await?;
-        if let Some(item) = keyring.search_items(&attributes(id)).await?.into_iter().next() {
-            item.unlock().await?;
-            return Ok(Some(String::from_utf8_lossy(item.secret().await?.as_bytes()).into_owned()));
+        if let Some(password) = keyring::read(&ITEM, id).await? {
+            return Ok(Some(password));
         }
+        let keyring = keyring::open().await?;
         let Some(old) = old_item(&keyring, id).await? else { return Ok(None) };
         old.unlock().await?;
         let secret = old.secret().await?;
@@ -93,10 +90,8 @@ mod service {
     }
 
     pub async fn write(id: &str, name: &str, password: &str) -> Result<()> {
-        let keyring = Keyring::new().await?;
-        keyring.unlock().await?;
-        keyring.create_item(&label(name), &attributes(id), password, true).await?;
-        if let Some(old) = old_item(&keyring, id).await? {
+        keyring::write(&ITEM, id, &label(name), password).await?;
+        if let Some(old) = old_item(&keyring::open().await?, id).await? {
             old.delete().await?;
         }
         Ok(())
@@ -104,8 +99,7 @@ mod service {
 
     /// The connection was renamed: so is its item.
     pub async fn rename(id: &str, name: &str) -> Result<()> {
-        let keyring = Keyring::new().await?;
-        keyring.unlock().await?;
+        let keyring = keyring::open().await?;
         for item in keyring.search_items(&attributes(id)).await? {
             item.set_label(&label(name)).await?;
         }
@@ -113,12 +107,8 @@ mod service {
     }
 
     pub async fn delete(id: &str) -> Result<()> {
-        let keyring = Keyring::new().await?;
-        keyring.unlock().await?;
-        for item in keyring.search_items(&attributes(id)).await? {
-            item.delete().await?;
-        }
-        if let Some(old) = old_item(&keyring, id).await? {
+        keyring::delete(&ITEM, id).await?;
+        if let Some(old) = old_item(&keyring::open().await?, id).await? {
             old.delete().await?;
         }
         Ok(())
@@ -149,11 +139,7 @@ pub fn read(id: &str, name: &str, cx: &App) -> Task<Result<Option<String>>> {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = name;
-        let found = cx.read_credentials(&url(id));
-        cx.background_executor().spawn(async move {
-            let found = found.await?;
-            Ok(found.map(|(_, bytes)| String::from_utf8_lossy(&bytes).into_owned()))
-        })
+        ITEM.read(id, cx)
     }
 }
 
@@ -176,8 +162,7 @@ pub fn write(id: &str, name: &str, password: &str, cx: &App) -> Task<Result<()>>
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = name;
-        cx.write_credentials(&url(id), "connection", password.as_bytes())
+        ITEM.write(id, &label(name), password, cx)
     }
 }
 
@@ -209,7 +194,7 @@ pub fn delete(id: &str, cx: &App) -> Task<Result<()>> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        cx.delete_credentials(&url(id))
+        ITEM.delete(id, cx)
     }
 }
 
@@ -287,10 +272,10 @@ mod tests {
             let keyring = oo7::Keyring::new().await.unwrap();
             keyring.unlock().await.unwrap();
             let old = "old-way";
-            keyring.create_item("zed-github-account", &[("url", url(old)), ("username", "connection".to_string())], "kept", true).await.unwrap();
+            keyring.create_item("zed-github-account", &[("url", ITEM.url(old)), ("username", "connection".to_string())], "kept", true).await.unwrap();
             assert_eq!(service::read(old, "Moved").await.unwrap().as_deref(), Some("kept"));
             assert_eq!(service::kept(old, "Moved").await, Kept::As(label("Moved")));
-            assert!(keyring.search_items(&[("url", url(old))]).await.unwrap().is_empty(), "the old item is gone");
+            assert!(keyring.search_items(&[("url", ITEM.url(old))]).await.unwrap().is_empty(), "the old item is gone");
             assert_eq!(service::read(old, "Moved").await.unwrap().as_deref(), Some("kept"));
             service::delete(old).await.unwrap();
         });
