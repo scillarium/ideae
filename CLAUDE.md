@@ -8,7 +8,15 @@ One Rust binary on GPUI (`gpui-kit`), Linux first, Windows too.
 
 ```
 src/main.rs        CLI, key bindings, title bar, window
-src/workspace.rs   projects and tasks: load, switch, create/close/delete, state, hooks
+src/workspace.rs   the window's projects and tasks: the struct, its lookups (find, entry, project_at, in_view); its parts each in a file of workspace/:
+  start.rs         made at the start: globals, what it listens to (`pump`), the window's observers, the 3-second tick as a table, the tasks of the last run
+  model.rs         TaskEntry (its saved fields, TaskLive what only this run has) and Project
+  persist.rs       the state written (snapshot, save, save_later) and read back
+  hooks.rs         agents' reports: on_hook, the session learned; the parts of a feature in its file (children, steps_ui, side, tickets_ui)
+  new_task.rs      the new task's dialog and create_task, what is in its way
+  tasks.rs projects.rs   a task opened, switched to, closed, renamed; projects added, removed, their worktrees followed
+  quit.rs          the window's ×, Exit, a restart; debug_aids.rs the IDEAE_* variables read at the start
+  settings.rs usage_ui.rs machine_ui.rs desktop_ui.rs updates_ui.rs asleep.rs   settings applied, agents' usage, awake and battery, the dash, updates, language servers asleep
 src/workspace/variants.rs  several tries at one task as a group: create, compare, keep one
 src/workspace/overlaps.rs  tasks of a project that changed the same files: which, which would conflict (merged in trees, in the background), the tooltip's folders summed up
 src/workspace/spaces.rs    spaces: projects sorted into sets, one in the window at a time; `Workspace::shows` is the one test of what is seen; found by id, a rename changes nothing
@@ -25,7 +33,7 @@ src/workspace/insights.rs  Insights read in the background (on the tab's opening
 src/workspace/archive_ui.rs Archive (a task's everyday end), the archived list, Restore, an agent's worktree removed
 src/workspace/present.rs   presenting: only the tasks chosen stay in the window, the rest out of the list and the notifications
 src/workspace/steps_ui.rs  a task's reviewer asked (task/reviewer.rs): a question of the project's reviewer agent beside its agent, the review before a push
-src/sidebar.rs     left sidebar (inbox, projects, tasks, drag and drop)
+src/sidebar/       left sidebar (inbox, projects, tasks, drag and drop): mod.rs the list and its state (Sidebar), rows.rs, rail.rs (the narrow rail), menus.rs
 src/task/          one task, a module: what is private to it is seen by all of its files (`use super::*`)
   mod.rs           the task itself: its state, the refresh loop, tabs and panes
   agent_tab.rs     the task's agents (its own and its questions', `Who`, `AgentState`): what is sent to them, their restart, queued prompts
@@ -37,7 +45,9 @@ src/task/          one task, a module: what is private to it is seen by all of i
   sql_schema.rs    its Schema tab and the editor's completions from it
   sql_dialog.rs    a connection's form, import from DataGrip
   preview.rs       a file drawn beside or instead of its text: Markdown, SVG, CSV/TSV; HTML in a Web tab
-  refresh.rs       what a refresh read, applied: diffs, files, the branch
+  refresh.rs       the files watched, git read in the background (`refresh_loop`), what it read applied: diffs (Diffs), files, the branch
+  tabs.rs          tab kinds, which is in front, closing (one, many, a pane's) and reopening, dragging
+  structure.rs     the Structure panel: the file's outline, sorted or not, the cursor's item followed
   git_ui.rs        the commit box, the changed files, stashes, single changes, git actions
   branch_bar.rs    the branch line above the tabs
   branches.rs      the branches of the repository: open, compare, delete
@@ -53,7 +63,7 @@ src/task/          one task, a module: what is private to it is seen by all of i
   changes.rs       the Changes tab: the diff, review notes, single changes, review by keys (J/K, N/P, V, S, R, C)
   by_commit.rs     Changes By commit: the branch's own commits since its base, one at a time, kept by hash; viewed by commit
   change_popup.rs  a change of an open file, from its mark in the gutter: what was there, Revert, Stage
-  term.rs          a terminal tab
+  term.rs          a terminal tab, made with its environment (make_terminal, terminal_env)
   chat.rs          an ACP agent's tab: the conversation, permission answers, the agent's choices, the prompt; read only, a subagent's transcript
   child.rs         a subagent's tab: its transcript read as it grows into a read-only chat, what it is, how long it ran
   tell.rs          what a task tells its agent through ideae's MCP server, and its language servers' answers to it
@@ -67,7 +77,8 @@ src/task/          one task, a module: what is private to it is seen by all of i
   change_tree.rs   the changed files as a tree
   file_tree.rs     the Files panel: names colored by git status, ignored folders read when opened
   unicode_tests.rs  everything that cuts text, run at every position of text in many scripts
-  helpers.rs       patches parsed for the panels, symbol search, definition providers
+  diff_list.rs     patches parsed for the panels, the changed files' list beside a diff, a change's marks and colors
+  places.rs        symbol search, a search's places, definition providers; editing.rs comments and syntax selection; helpers.rs small shared things
   steps.rs         its agent's plan followed (from hooks, ideae's update_plan tool, Codex's rollout, a chat): a snapshot of each step done, Changes By step, the Plan panel, commit by step
   reviewer.rs      a reviewer of its own at each step, turn's end or push: what it is told, its verdict and findings, rounds back to the agent, what it cost
   insights.rs      the project's Insights tab: what agents lost, cards (problem and cost, cause, the fix as applied, evidence folded), charts

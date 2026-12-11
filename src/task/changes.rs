@@ -206,7 +206,7 @@ impl ChangesView {
             // More of a file than its patch has: the task reads the whole of it.
             // Handed what it needs: this view is being updated, the task cannot read it.
             DiffEvent::MoreContext { path, line, how } => {
-                let commit = (this.scope == DiffScope::Commit).then(|| this.task.upgrade().map(|t| t.read(cx).commit_shown.tree.clone())).flatten().filter(|hash| !hash.is_empty());
+                let commit = (this.scope == DiffScope::Commit).then(|| this.task.upgrade().map(|t| t.read(cx).steps_view.commit_shown.tree.clone())).flatten().filter(|hash| !hash.is_empty());
                 let asked = super::refresh::MoreAsked { scope: this.scope, base: this.base.clone(), commit, diff: this.diff.clone(), path: path.clone(), line: *line, how: *how };
                 let _ = this.task.update(cx, |t, cx| t.more_context(asked, window, cx));
             }
@@ -974,8 +974,8 @@ impl ChangesView {
         cx.defer(move |cx| {
             let _ = task.update(cx, |task, cx| {
                 // Chosen here: Review again's turn to Since review, not read yet, does not override it.
-                task.turn_to_since = false;
-                task.folded_viewed.clear();
+                task.diffs.turn_to_since = false;
+                task.seen.folded_viewed.clear();
                 task.fold_viewed(&diff, cx);
                 // Its diff read when it is first asked for.
                 if let Some(step) = step {
@@ -1661,4 +1661,21 @@ fn note_state(note: &crate::state::ReviewNote, cx: &App) -> Option<(&'static str
         (_, Some(true)) => Some(("changed: look again", look)),
         (_, Some(false)) => Some(("still open: goes with the next Send", muted)),
     }
+}
+
+/// Files marked viewed in each scope, and what is folded in Changes.
+#[derive(Default)]
+pub(super) struct Viewed {
+    /// Changed files you marked viewed, with their diff's hash then: a new
+    /// change to one unmarks it.
+    pub(super) viewed: BTreeMap<String, u64>,
+    /// The same of the branch's diff, its hashes those of `branch_keys`.
+    pub(super) branch_viewed: BTreeMap<String, u64>,
+    /// The same of the diff since the review, for as long as the window is open.
+    pub(super) since_viewed: BTreeMap<String, u64>,
+    /// The files of the diff folded for being viewed, with the version of
+    /// them that was; none for one unfolded when it changed after.
+    pub(super) folded_viewed: HashMap<String, Option<u64>>,
+    /// Folders folded in the Changes tree, as "staged:dir" / "changes:dir".
+    pub(super) folded_changes: HashSet<String>,
 }

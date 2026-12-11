@@ -1,24 +1,22 @@
 // A release build on Windows opens no console window next to its own.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use ideae_core::awake;
+use ideae_core::battery;
+
 mod acp;
 mod agent;
-use ideae_core::battery;
-mod copying;
-mod global_menu;
 mod agents;
-use ideae_core::awake;
 mod archive;
-mod browser;
-mod crash;
-mod build_watch;
-#[cfg(unix)]
-mod daemon;
-mod hosts;
-mod integrations;
 #[cfg(unix)]
 mod askpass;
-mod hostfs;
+mod browser;
+mod build_watch;
+mod commands;
+mod copying;
+mod crash;
+#[cfg(unix)]
+mod daemon;
 mod db;
 mod deep_link;
 mod desktop;
@@ -28,63 +26,66 @@ mod everywhere;
 mod file_icons;
 mod finder;
 mod git;
-mod graph;
-mod indent;
+mod global_menu;
 mod grammars;
+mod graph;
 mod history;
-mod insights;
+mod hostfs;
+mod hosts;
 mod http_client;
 mod http_port;
 mod http_script;
-mod image_diff;
-mod picture;
 mod ide;
+mod image_diff;
+mod indent;
+mod insights;
+mod integrations;
 mod keymap;
-mod learn;
 mod keys;
 mod layers;
 mod layers_ui;
+mod learn;
 mod local_time;
-mod machine;
 mod lsp;
+mod lsp_columns;
+mod lsp_install;
+mod lsp_log;
 #[cfg(unix)]
 mod lsp_remote;
-mod lsp_columns;
-mod lsp_log;
+mod lsp_share;
+mod lsp_update;
 #[cfg(target_os = "macos")]
 mod mac_notify;
-mod lsp_install;
-mod lsp_update;
-mod lsp_share;
-mod merged_branches;
-mod commands;
+mod machine;
+mod mcp;
 mod menu;
+mod merged_branches;
 mod meter;
 mod naming;
 mod palette;
+mod picture;
 mod pr;
 mod predict;
-mod prompts;
 mod procs;
 mod project_config;
+mod prompts;
 mod replace;
-mod ui_scale;
 mod said;
 mod search;
-mod mcp;
 mod secrets;
 mod services;
 mod session_files;
-mod stalls;
 mod settings_ui;
-mod style;
 mod sidebar;
-mod sysmon;
+mod stalls;
 mod state;
+mod style;
+mod sysmon;
 mod task;
 mod test_files;
-mod trash;
 mod theme;
+mod trash;
+mod ui_scale;
 mod update;
 mod usage;
 mod workspace;
@@ -140,7 +141,7 @@ impl Render for Workspace {
         let rail = self.sidebar_is_rail() || window.viewport_size().width < RAIL_WINDOW;
         // The agent's head says what the list calls the task in view.
         if let Some((pi, ti)) = self.active.as_ref().and_then(|a| self.find(a)) {
-            if let Some(view) = self.projects[pi].tasks[ti].view.as_ref() {
+            if let Some(view) = self.projects[pi].tasks[ti].live.view.as_ref() {
                 let title = self.task_title(pi, ti, cx);
                 let view = view.read(cx);
                 if view.list_title.borrow().as_ref() != title.as_str() {
@@ -237,7 +238,7 @@ impl Render for Workspace {
                                             .child(self.sysmon.clone()),
                                     )
                                 })
-                                .when(shown.show_tokens && !quiet && self.usage_shown.tokens > 0, |row| {
+                                .when(shown.show_tokens && !quiet && self.used.usage_shown.tokens > 0, |row| {
                                     row.child(
                                         div()
                                             .id("tokens-day")
@@ -245,9 +246,9 @@ impl Render for Workspace {
                                             .mr_2()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child(format!("tokens 24h {}", usage::tokens(self.usage_shown.tokens)))
+                                            .child(format!("tokens 24h {}", usage::tokens(self.used.usage_shown.tokens)))
                                             .tooltip({
-                                                let by_agent = self.usage_shown.by_agent.clone();
+                                                let by_agent = self.used.usage_shown.by_agent.clone();
                                                 move |window, cx| {
                                                     let mut told = "What the agents of the tasks open here took in the last 24 hours: input not read from the cache, and output".to_string();
                                                     for (name, n) in by_agent.iter() {
@@ -299,11 +300,11 @@ impl Render for Workspace {
             )
             .child(
                 div().relative().flex_1().min_h_0().child(
-                    if rail && !self.sidebar_rail {
+                    if rail && !self.sidebar.sidebar_rail {
                         // Presenting: the rail, as wide as it was, for the time the presentation lasts.
                         h_flex()
                             .size_full()
-                            .child(div().w(self.rail_width).h_full().flex_none().child(self.render_rail(cx)))
+                            .child(div().w(self.sidebar.rail_width).h_full().flex_none().child(self.render_rail(cx)))
                             .child(div().flex_1().min_w_0().h_full().child(content))
                             .into_any_element()
                     } else {
@@ -318,7 +319,7 @@ impl Render for Workspace {
                             }
                         };
                         h_resizable("workspace")
-                            .with_state(&self.sidebar_split)
+                            .with_state(&self.sidebar.sidebar_split)
                             // Air: no line between the sidebar and the task: the room between them parts them, a grip
                             // in its middle.
                             .when(crate::style::look().plates, |group| {
@@ -328,7 +329,7 @@ impl Render for Workspace {
                             .on_resize(dragged(true))
                             .child(
                                 resizable_panel()
-                                    .size(if rail { self.rail_width } else { self.sidebar_width })
+                                    .size(if rail { self.sidebar.rail_width } else { self.sidebar.sidebar_width })
                                     .size_range(sidebar::RAIL_MIN..px(crate::style::look().sidebar_most))
                                     // Keeps its width when the window resizes.
                                     .fixed()
@@ -353,7 +354,7 @@ impl Render for Workspace {
                     },
                 )
                 // The whole sidebar over the task, while the pointer is on the rail or on it.
-                .when(rail && self.sidebar_peek, |body| {
+                .when(rail && self.sidebar.sidebar_peek, |body| {
                     body.child(
                         div()
                             .id("sidebar-peek")
@@ -361,7 +362,7 @@ impl Render for Workspace {
                             .top_0()
                             .left_0()
                             .bottom_0()
-                            .w(self.sidebar_width.max(px(220.)))
+                            .w(self.sidebar.sidebar_width.max(px(220.)))
                             .bg(cx.theme().background)
                             .border_r_1()
                             .border_color(cx.theme().border)
@@ -547,10 +548,10 @@ impl Workspace {
         }
         let now = state::now();
         let most = |at: u64, limits: &[meter::Limit]| live(at, limits, now).map(|l| l.used).fold(0., f32::max);
-        let (_, at, shown) = self.usage_shown.limits.iter().filter(|(_, at, l)| live(*at, l, now).next().is_some()).max_by(|a, b| most(a.1, &a.2).total_cmp(&most(b.1, &b.2)))?;
+        let (_, at, shown) = self.used.usage_shown.limits.iter().filter(|(_, at, l)| live(*at, l, now).next().is_some()).max_by(|a, b| most(a.1, &a.2).total_cmp(&most(b.1, &b.2)))?;
         let text = live(*at, shown, now).map(|l| format!("{} {:.0}%", l.name, l.used)).collect::<Vec<_>>().join(" · ");
         let color = if most(*at, shown) >= 90. { cx.theme().warning } else { cx.theme().muted_foreground };
-        let limits = self.usage_shown.limits.clone();
+        let limits = self.used.usage_shown.limits.clone();
         Some(
             div()
                 .id("plan-limits")
@@ -573,8 +574,8 @@ impl Workspace {
 
     /// A newer release: one click downloads it and restarts.
     fn render_update(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let release = self.update.as_ref()?;
-        let label = if self.updating {
+        let release = self.updates.update.as_ref()?;
+        let label = if self.updates.updating {
             "↑ updating…".to_string()
         } else {
             format!("↑ update {}", update::when(&release.tag))
@@ -583,7 +584,7 @@ impl Workspace {
             Button::new("update")
                 .xsmall()
                 .ghost()
-                .disabled(self.updating)
+                .disabled(self.updates.updating)
                 .label(label)
                 .text_color(crate::theme::signals(cx).accent)
                 .tooltip(format!(
@@ -598,14 +599,14 @@ impl Workspace {
     /// The checkout this was built from lacks commits of its main branch:
     /// one click pulls and builds them.
     fn render_behind(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let behind = self.behind.as_ref()?;
+        let behind = self.updates.behind.as_ref()?;
         let branch = behind.base.split_once('/').map_or(behind.base.as_str(), |(_, b)| b);
-        let label = if self.rebuilding { "↓ building…".to_string() } else { format!("↓ {branch} +{}", behind.commits) };
+        let label = if self.updates.rebuilding { "↓ building…".to_string() } else { format!("↓ {branch} +{}", behind.commits) };
         Some(
             Button::new("rebuild")
                 .xsmall()
                 .ghost()
-                .disabled(self.rebuilding)
+                .disabled(self.updates.rebuilding)
                 .label(label)
                 .text_color(crate::theme::signals(cx).accent)
                 .tooltip(format!(
@@ -634,8 +635,8 @@ impl Workspace {
             Button::new("new-build")
                 .xsmall()
                 .ghost()
-                .label(if self.restarting { "↻ restarting…".to_string() } else { format!("↻ new build {}", build_watch::clock(new.built)) })
-                .disabled(self.restarting)
+                .label(if self.updates.restarting { "↻ restarting…".to_string() } else { format!("↻ new build {}", build_watch::clock(new.built)) })
+                .disabled(self.updates.restarting)
                 .text_color(crate::theme::signals(cx).accent)
                 .tooltip(tip)
                 .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),

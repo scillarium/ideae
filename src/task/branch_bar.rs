@@ -38,7 +38,7 @@ impl TaskView {
                             .ghost()
                             .icon(IconName::ArrowLeft)
                             .disabled(!self.can_navigate(true))
-                            .tooltip("Back (Alt+Left, mouse Back)")
+                            .tooltip(with_mouse("Back", "back"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.navigate(true, window, cx);
@@ -51,7 +51,7 @@ impl TaskView {
                             .ghost()
                             .icon(IconName::ArrowRight)
                             .disabled(!self.can_navigate(false))
-                            .tooltip("Forward (Alt+Right, mouse Forward)")
+                            .tooltip(with_mouse("Forward", "forward"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.navigate(false, window, cx);
@@ -127,7 +127,7 @@ impl TaskView {
                 this.child(div().text_color(cx.theme().muted_foreground).child("no upstream"))
             })
             .when_some(b.base.clone().filter(|_| b.behind_base > 0 && self.off_default().is_none()), |this, base| {
-                let busy = self.busy.is_some();
+                let busy = self.job.busy.is_some();
                 let clash = !b.base_conflicts.is_empty();
                 let behind = b.behind_base;
                 let rebase = Button::new("rebase")
@@ -196,7 +196,7 @@ impl TaskView {
                     Button::new("review-again")
                         .xsmall()
                         .primary()
-                        .disabled(self.busy.is_some())
+                        .disabled(self.job.busy.is_some())
                         .label(format!("Review again ↓{}", b.behind))
                         .tooltip("Bring in origin's new commits and put a review of what they change in the agent's input, to send as it is or edit")
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -206,7 +206,7 @@ impl TaskView {
                 )
             })
             .when(b.upstream.is_some(), |bar| {
-                let busy = self.busy.is_some();
+                let busy = self.job.busy.is_some();
                 let fetch = Button::new("fetch")
                         .xsmall()
                         .ghost()
@@ -281,7 +281,7 @@ impl TaskView {
         let off = self.off_default()?.clone();
         let head = self.branch_info.head.clone();
         let theme = cx.theme();
-        let busy = self.busy.is_some();
+        let busy = self.job.busy.is_some();
         let dirty = !self.changed_paths.is_empty();
         let said = if off.contained {
             format!("The main thread is on {head}, not {}: {} has all of {head}.", off.default, off.base)
@@ -388,7 +388,7 @@ impl TaskView {
             Button::new("off-own-back")
                 .xsmall()
                 .outline()
-                .disabled(self.busy.is_some())
+                .disabled(self.job.busy.is_some())
                 .label(format!("Back on {own}"))
                 .tooltip(format!("With all of {own} here, {own} is moved here; else the worktree goes to {own}, and commits here on no branch get one"))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -413,5 +413,13 @@ impl TaskView {
                 .children(back)
                 .into_any_element(),
         )
+    }
+}
+
+/// Back's or Forward's tooltip: its keys as they are bound now, and the mouse's button of that name.
+fn with_mouse(name: &str, id: &str) -> String {
+    match crate::keymap::label(id) {
+        keys if keys.is_empty() => format!("{name} (mouse {name})"),
+        keys => format!("{name} ({keys}, mouse {name})"),
     }
 }

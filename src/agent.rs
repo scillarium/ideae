@@ -65,9 +65,7 @@ fn listen(dir: &Path, pid: u32) -> std::io::Result<(String, Option<PathBuf>, imp
 /// token, which only the app's terminals get.
 #[cfg(windows)]
 fn listen(_: &Path, _: u32) -> std::io::Result<(String, Option<PathBuf>, impl Iterator<Item = impl Read + use<>> + Send + use<>)> {
-    use std::hash::{BuildHasher as _, Hasher as _};
-    let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
-    let token = format!("{:016x}{:016x}", random(), random());
+    let token = crate::secrets::random_hex(16);
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     let address = format!("{}/{token}", listener.local_addr()?);
     let incoming = std::iter::from_fn(move || loop {

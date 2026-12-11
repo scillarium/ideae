@@ -10,7 +10,7 @@ use std::{
 
 use gpui_kit::*;
 
-use super::Workspace;
+use super::{Workspace, base_hint};
 
 /// Two tasks and what both changed: the files, and of them those that
 /// would conflict (None until told, or when git cannot tell).
@@ -153,7 +153,7 @@ pub fn summarize(files: &[String], room: usize) -> Vec<String> {
 impl Workspace {
     /// What other tasks of its project changed that this one did too.
     pub fn overlaps(&self, path: &Path) -> Option<Arc<Overlaps>> {
-        self.overlaps.get(path).cloned()
+        self.overlap.overlaps.get(path).cloned()
     }
 
     /// The files each task changed that another of its project changed
@@ -164,13 +164,13 @@ impl Workspace {
         // Chats are no project: what two of them wrote is their own (chats.rs).
         for project in self.projects.iter().filter(|p| !p.chats) {
             for (ix, a) in project.tasks.iter().enumerate() {
-                let Some(mine) = self.touched.get(&a.path).filter(|mine| !mine.is_empty()) else { continue };
+                let Some(mine) = self.overlap.touched.get(&a.path).filter(|mine| !mine.is_empty()) else { continue };
                 for b in &project.tasks[ix + 1..] {
                     // Variants of one task change the same files by design.
                     if !a.group.is_empty() && a.group == b.group {
                         continue;
                     }
-                    let Some(theirs) = self.touched.get(&b.path) else { continue };
+                    let Some(theirs) = self.overlap.touched.get(&b.path) else { continue };
                     let both: Vec<String> = mine.intersection(theirs).cloned().collect();
                     if !both.is_empty() {
                         pairs.push((a.path.clone(), b.path.clone(), Arc::new(both)));
@@ -180,12 +180,12 @@ impl Workspace {
         }
         let mut overlaps: HashMap<PathBuf, Overlaps> = HashMap::new();
         for (a, b, files) in &pairs {
-            let conflicts = self.clashes.get(&(a.clone(), b.clone())).cloned();
+            let conflicts = self.overlap.clashes.get(&(a.clone(), b.clone())).cloned();
             for (me, other) in [(a, b), (b, a)] {
                 overlaps.entry(me.clone()).or_default().with.push((other.clone(), Pair { files: files.clone(), conflicts: conflicts.clone() }));
             }
         }
-        self.overlaps = overlaps
+        self.overlap.overlaps = overlaps
             .into_iter()
             .map(|(path, mut o)| {
                 o.files = o.with.iter().flat_map(|(_, p)| p.files.iter()).collect::<BTreeSet<_>>().len();
@@ -194,22 +194,22 @@ impl Workspace {
                 (path, Arc::new(o))
             })
             .collect();
-        self.pairs = pairs;
+        self.overlap.pairs = pairs;
     }
 
     /// Merges the tasks that changed the same files, in the background,
     /// for which of those would conflict. Skipped while one is still at it.
     pub(super) fn check_clashes(&mut self, cx: &mut Context<Self>) {
-        if self.pairs.is_empty() {
-            if !self.clashes.is_empty() {
-                self.clashes.clear();
+        if self.overlap.pairs.is_empty() {
+            if !self.overlap.clashes.is_empty() {
+                self.overlap.clashes.clear();
                 self.find_shared();
                 cx.notify();
             }
             return;
         }
-        let pairs = self.pairs.clone();
-        let read = self.clash_read.clone();
+        let pairs = self.overlap.pairs.clone();
+        let read = self.overlap.clash_read.clone();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_spawn(async move {
@@ -220,9 +220,9 @@ impl Workspace {
                 .await;
             let Some(found) = found else { return };
             let _ = this.update(cx, |this, cx| {
-                if found != this.clashes {
+                if found != this.overlap.clashes {
                     this.note_clashes(&found);
-                    this.clashes = found;
+                    this.overlap.clashes = found;
                     this.find_shared();
                     cx.notify();
                 }
@@ -230,6 +230,59 @@ impl Workspace {
         })
         .detach();
     }
+
+    /// Asks git what each task changed, in projects with more than one task.
+    /// `now`: a turn just ended or a group came into view, and what the
+    /// loaded tasks have read may be of before: git is asked for them. One
+    /// not loaded is read again when its index, HEAD or base moved.
+    pub(super) fn refresh_touched(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let due: Vec<(PathBuf, PathBuf, Option<String>)> = self
+            .projects
+            .iter()
+            .filter(|p| !crate::hosts::is_remote(&p.path) && p.tasks.iter().filter(|t| !t.main).count() > 1)
+            .flat_map(|p| p.tasks.iter().filter(|t| !t.main && t.live.busy.is_none()).map(|t| (t.path.clone(), p.path.clone(), base_hint(t.live.pr.as_ref(), &p.values().base))))
+            .collect();
+        // A loaded task has read its changes already: git is asked for the others.
+        let mut known = Vec::new();
+        let mut ask = Vec::new();
+        for (path, project, hint) in due {
+            match self.entry(&path).and_then(|t| t.live.view.clone()) {
+                Some(view) if !now => known.extend(view.read(cx).touched(cx).map(|files| (files, path))),
+                loaded => ask.push((path, project, hint, loaded.is_some())),
+            }
+        }
+        let read = self.overlap.touched_read.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let found = cx.background_spawn(async move { read.lock().unwrap_or_else(|e| e.into_inner()).read(&ask) }).await;
+            let _ = this.update(cx, |this, cx| {
+                let touched: std::collections::HashMap<_, _> = found.into_iter().chain(known).map(|(files, path)| (path, files)).collect();
+                if touched != this.overlap.touched {
+                    this.overlap.touched = touched;
+                    this.find_shared();
+                    cx.notify();
+                }
+                this.check_clashes(cx);
+            });
+        })
+        .detach();
+    }
+}
+
+/// What is known of the tasks' changed files and their overlaps.
+#[derive(Default)]
+pub(super) struct Tracked {
+    /// What each task changed since its fork, by worktree path: tasks of
+    /// a project that touch the same files are marked before they clash.
+    pub touched: std::collections::HashMap<PathBuf, std::collections::BTreeSet<String>>,
+    /// What was read of the tasks not loaded, for `refresh_touched`.
+    pub(super) touched_read: std::sync::Arc<std::sync::Mutex<crate::git::TouchedCache>>,
+    /// Of those, the ones two tasks of a project both changed, by task.
+    pub(super) overlaps: std::collections::HashMap<PathBuf, std::sync::Arc<Overlaps>>,
+    /// The tasks that changed files in common, and those files.
+    pub(super) pairs: Vec<(PathBuf, PathBuf, std::sync::Arc<Vec<String>>)>,
+    /// Of those pairs, the files a merge of the two would leave in conflict.
+    pub(super) clashes: std::collections::HashMap<(PathBuf, PathBuf), std::sync::Arc<Vec<String>>>,
+    pub(super) clash_read: std::sync::Arc<std::sync::Mutex<crate::git::ClashCache>>,
 }
 
 #[cfg(test)]

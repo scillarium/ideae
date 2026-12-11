@@ -310,6 +310,19 @@ pub(super) fn changed_on_disk(known: Vec<(PathBuf, Option<std::time::SystemTime>
 }
 
 impl FileView {
+    /// Closing it loses something: edits not saved, a transaction not
+    /// committed or cell changes not applied. A close asks first.
+    pub(super) fn unsaved(&self, cx: &App) -> bool {
+        self.dirty || self.sql_holds(cx)
+    }
+
+    /// Never dropped without being asked for: unsaved, being written, or a
+    /// query or request of it under way. Close others, the tab limit and a
+    /// preview tab replaced by the next file leave it.
+    pub(super) fn must_keep(&self, cx: &App) -> bool {
+        self.unsaved(cx) || self.saving.is_some() || self.sql_busy() || self.http_busy()
+    }
+
     /// The gutter's marks of what differs from the last commit: green by
     /// the lines added, blue by those changed, red where some are gone.
     /// After `typing`, once it pauses.
@@ -1980,171 +1993,13 @@ fn sticky_scopes(path: &std::path::Path, text: &str) -> Vec<std::ops::Range<usiz
 }
 
 #[cfg(test)]
-mod preview_tests {
-    use gpui_kit::{ImageSource, Resource, SharedUri};
-
-    #[test]
-    fn a_preview_s_picture_is_beside_the_file_unless_it_has_a_scheme() {
-        let dir = std::path::Path::new("/repo");
-        let of = |link: &str| super::super::preview::preview_image(dir, &SharedUri::from(link.to_string()));
-        assert!(matches!(of("docs/images/a.png?raw=1"), ImageSource::Resource(Resource::Path(p)) if p.as_ref() == std::path::Path::new("/repo/docs/images/a.png")));
-        assert!(matches!(of("https://example.com/a.png"), ImageSource::Resource(Resource::Uri(_))));
-    }
-}
+#[path = "file/tests/preview.rs"]
+mod preview_tests;
 
 #[cfg(test)]
-mod sticky_tests {
-    #[test]
-    fn declarations_that_span_lines_are_the_sticky_scopes() {
-        let text = "impl A {\n    fn one() {\n        x();\n    }\n    fn two() {}\n}\nconst N: u8 = 1;\n";
-        assert_eq!(super::sticky_scopes(std::path::Path::new("a.rs"), text), [0..5, 1..3]);
-    }
-
-    #[test]
-    fn regions_stick_and_tags_and_keys_do_not() {
-        let sql = "#region A\nselect 1;\n#endregion\n";
-        assert_eq!(super::sticky_scopes(std::path::Path::new("a.sql"), sql), [0..2]);
-        let html = "<div>\n<p>\nx\n</p>\n</div>\n";
-        assert!(super::sticky_scopes(std::path::Path::new("a.html"), html).is_empty());
-        assert!(super::sticky_scopes(std::path::Path::new("a.yaml"), "a:\n  b: 1\n").is_empty());
-    }
-
-    #[test]
-    fn a_saved_fold_follows_its_line_or_is_dropped() {
-        use crate::state::SavedFold;
-        let text = super::Rope::from("new\nnew\n  #region A\nx\n#endregion\n");
-        let fold = |line, text: &str| SavedFold { line, text: text.into() };
-        assert_eq!(super::place_fold(&text, &fold(2, "#region A")), Some(2));
-        assert_eq!(super::place_fold(&text, &fold(0, "#region A")), Some(2));
-        assert_eq!(super::place_fold(&text, &fold(9, "#region A")), Some(2));
-        assert_eq!(super::place_fold(&text, &fold(2, "#region B")), None);
-    }
-}
+#[path = "file/tests/sticky.rs"]
+mod sticky_tests;
 
 #[cfg(test)]
-mod release_tests {
-    use gpui_kit::component::input::{Editor, EditorState};
-    use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Bounds, Entity, Point, Styled as _, TestAppContext, WindowBounds, WindowOptions, px, size};
-
-    /// Draws an editor as a file's tab does, its menu built by what it is given.
-    struct Tab(Option<Entity<EditorState>>, bool);
-    impl gpui_kit::Render for Tab {
-        fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
-            use gpui_kit::ParentElement as _;
-            let strong = self.1;
-            gpui_kit::div().size_full().children(self.0.clone().map(|e| {
-                let (held, weak) = (strong.then(|| e.clone()), e.downgrade());
-                Editor::new(&e).context_menu(move |menu, _, cx| {
-                    let editor = held.clone().or_else(|| weak.upgrade());
-                    let _ = editor.map(|e| e.read(cx).gutter_press());
-                    menu
-                })
-            }))
-        }
-    }
-
-    fn let_go(cx: &mut TestAppContext, strong: bool) -> bool {
-        let (handle, tab) = cx.update(|cx| {
-            let bounds = Bounds { origin: Point::default(), size: size(px(1200.), px(800.)) };
-            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-            let mut tab = None;
-            let handle = gpui_kit::open_window(options, cx, |_, cx| {
-                let t = cx.new(|_| Tab(None, strong));
-                tab = Some(t.clone());
-                t
-            })
-            .expect("a test window")
-            .0;
-            (handle, tab.unwrap())
-        });
-        let weak = cx
-            .update_window(handle, |_, window, cx| {
-                let editor = cx.new(|cx| EditorState::new(window, cx).language("rust"));
-                editor.update(cx, |state, cx| state.set_value("fn main() {}\n", window, cx));
-                tab.update(cx, |t, _| t.0 = Some(editor.clone()));
-                window.render_frame(cx);
-                editor.downgrade()
-            })
-            .unwrap();
-        cx.run_until_parked();
-        cx.update_window(handle, |_, window, cx| {
-            tab.update(cx, |t, _| t.0 = None);
-            window.render_frame(cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        weak.upgrade().is_none()
-    }
-
-    /// The editor keeps the menu's builder it is drawn with: one that holds
-    /// the editor itself keeps it for good, a closed file's text, layout and
-    /// undo with it (about a megabyte and a half a file). Weak, it goes.
-    #[gpui_kit::test]
-    fn a_closed_file_s_editor_is_let_go_of(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        assert!(let_go(cx, false), "an editor whose menu holds it weakly is gone");
-        assert!(!let_go(cx, true), "one whose menu holds it is kept: the reason FileView's holds it weakly");
-    }
-
-    /// An editor out of sight lets go of its syntax tree: an edit then (an
-    /// agent's change reloaded) builds none, drawn again it parses its text
-    /// again, and what was folded stays folded.
-    #[gpui_kit::test]
-    fn an_unseen_editor_s_tree_is_parsed_again_when_drawn(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (handle, tab) = cx.update(|cx| {
-            let bounds = Bounds { origin: Point::default(), size: size(px(1200.), px(800.)) };
-            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-            let mut tab = None;
-            let handle = gpui_kit::open_window(options, cx, |_, cx| {
-                let t = cx.new(|_| Tab(None, false));
-                tab = Some(t.clone());
-                t
-            })
-            .expect("a test window")
-            .0;
-            (handle, tab.unwrap())
-        });
-        let draw = |cx: &mut TestAppContext| {
-            cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
-            // Folds are read after a pause in parsing.
-            cx.executor().advance_clock(std::time::Duration::from_secs(1));
-            cx.run_until_parked();
-        };
-        // Past what is parsed while drawing: its tree comes from the background.
-        let text: String = (0..10_000).map(|i| format!("fn f{i}() {{\n    let x = {i};\n}}\n")).collect();
-        assert!(text.len() > 256 * 1024);
-        let editor = cx
-            .update_window(handle, |_, window, cx| {
-                let editor = cx.new(|cx| EditorState::new(window, cx).language("rust"));
-                editor.update(cx, |state, cx| {
-                    state.set_value(text.clone(), window, cx);
-                    state.restore_folds(vec![15]);
-                });
-                tab.update(cx, |t, _| t.0 = Some(editor.clone()));
-                editor
-            })
-            .unwrap();
-        draw(cx);
-        let folded = |cx: &mut TestAppContext| cx.update(|cx| editor.read(cx).folded_lines());
-        assert_eq!(folded(cx), vec![15], "f5 is folded");
-        let slept = |cx: &mut TestAppContext| cx.update(|cx| editor.update(cx, |state, _| state.sleep_highlighter()));
-        // Out of sight, as a tab not shown.
-        cx.update(|cx| tab.update(cx, |t, _| t.0 = None));
-        draw(cx);
-        assert!(slept(cx), "a drawn editor has a tree to let go of");
-        assert!(!slept(cx), "and none once it has");
-        cx.update_window(handle, |_, window, cx| {
-            editor.update(cx, |state, cx| state.replace_from_outside(0..0, "// a line\n", window, cx));
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert!(!slept(cx), "an edit out of sight builds no tree");
-        cx.update(|cx| tab.update(cx, |t, _| t.0 = Some(editor.clone())));
-        draw(cx);
-        assert!(slept(cx), "drawn again, it parsed its text again");
-        draw(cx);
-        assert_eq!(folded(cx), vec![16], "and f5, a line lower, is still folded");
-    }
-}
+#[path = "file/tests/release.rs"]
+mod release_tests;

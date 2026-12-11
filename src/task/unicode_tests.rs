@@ -5,7 +5,8 @@ use std::path::Path;
 
 use gpui_kit::component::Rope;
 
-use super::helpers::{markdown_link_at, plain_parent, text_before, toggle_comment_lines};
+use super::editing::{plain_parent, toggle_comment_lines};
+use super::places::{markdown_link_at, text_before};
 use super::outline::outline;
 use crate::{db, digest, edit, naming, said};
 
@@ -357,7 +358,7 @@ fn a_place_s_range_counted_in_utf16() {
     let mut answer = serde_json::json!([{ "uri": uri, "range": { "start": { "line": 1, "character": 20 }, "end": { "line": 1, "character": 25 } } }]);
     columns.from_server(&uri, "textDocument/references", &mut answer);
     let location: Vec<lsp_types::Location> = serde_json::from_value(answer).unwrap();
-    let mut texts = super::helpers::TextCache { texts: Default::default() };
+    let mut texts = super::places::TextCache { texts: Default::default() };
     let hit = texts.hit(&dir, &location[0]).unwrap();
     assert_eq!(hit.ranges.iter().map(|r| hit.text.get(r.clone())).collect::<Vec<_>>(), [Some("слово")]);
     let _ = std::fs::remove_dir_all(&dir);
@@ -365,7 +366,7 @@ fn a_place_s_range_counted_in_utf16() {
         let n = line.chars().count() as u32 + 2;
         for from in 0..n {
             for to in [from, from + 1, from + 3, u32::MAX] {
-                let (text, ranges) = super::helpers::place_in_line(line, from..to);
+                let (text, ranges) = super::places::place_in_line(line, from..to);
                 for range in &ranges {
                     whole(&text, range);
                 }

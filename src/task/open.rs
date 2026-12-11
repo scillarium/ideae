@@ -40,7 +40,7 @@ impl TaskView {
         // Read off the UI thread, here or on a remote task's host; opened in
         // the order asked, in the pane it was asked in. Asked by Back or
         // Forward, not a place to come back to once it opens either.
-        let (pane, navigating) = (self.current, self.navigating);
+        let (pane, navigating) = (self.current, self.nav.navigating);
         let (at, root) = (path.clone(), self.root.clone());
         let read = cx.background_spawn(async move { Read::of(&at, &root) });
         let (done, opened) = async_channel::bounded::<()>(1);
@@ -66,14 +66,14 @@ impl TaskView {
                 let _ = gone.recv().await;
             }
             let _ = this.update_in(cx, |this, window, cx| {
-                let was = std::mem::replace(&mut this.navigating, navigating);
+                let was = std::mem::replace(&mut this.nav.navigating, navigating);
                 if !this.show_open(&path, line, col, how, window, cx) {
                     if this.has(pane) {
                         this.current = pane;
                     }
                     this.open_read(path.clone(), line, col, how, read, window, cx);
                 }
-                this.navigating = was;
+                this.nav.navigating = was;
                 this.then_tab(&path, then, window, cx);
             });
             drop(done);
@@ -340,10 +340,10 @@ impl TaskView {
         cx.observe(&file, |this, file, cx| {
             let dirty = file.read(cx).dirty;
             // A file with a query under way is not replaced by the next one opened.
-            let held = dirty || file.read(cx).sql_busy() || file.read(cx).http_busy() || file.read(cx).sql_holds(cx);
+            let held = file.read(cx).must_keep(cx);
             let structure = this.panel_shown(RightPane::Structure);
             let Some(tab) = this.tabs.iter_mut().find(|t| matches!(&t.kind, TabKind::File(f) if *f == file)) else { return };
-            let follows = structure && this.structure_file == Some(tab.id);
+            let follows = structure && this.structure_panel.structure_file == Some(tab.id);
             let kept = held && std::mem::take(&mut tab.preview);
             if std::mem::replace(&mut tab.dirty, dirty) != dirty || follows || kept {
                 cx.notify();
@@ -432,7 +432,7 @@ impl TaskView {
             }
             let shown = [self.active[0], self.active[1], self.active[2], self.active[3], Some(opened)];
             let busy = |t: &TabItem| match &t.kind {
-                TabKind::File(f) => f.read(cx).dirty || f.read(cx).saving.is_some() || f.read(cx).sql_busy() || f.read(cx).sql_holds(cx),
+                TabKind::File(f) => f.read(cx).must_keep(cx),
                 _ => false,
             };
             let Some(oldest) = files
@@ -459,7 +459,7 @@ impl TaskView {
         }
         // What it changed is known once git has been read in full: not before the first refresh, nor while the
         // last was one of a task out of view (no branch diff read).
-        if self.tree_files.is_empty() || self.light.is_some() {
+        if self.files_tree.tree_files.is_empty() || self.light.is_some() {
             self.lsp_warm_pending = true;
             return;
         }
@@ -470,7 +470,7 @@ impl TaskView {
             .file_states
             .keys()
             .map(String::as_str)
-            .chain(self.branch_diff.iter().map(|f| f.path().as_ref()))
+            .chain(self.diffs.branch_diff.iter().map(|f| f.path().as_ref()))
             .map(std::path::Path::new)
             .filter(|path| kinds.insert(path.extension().or(path.file_name())))
             .map(|path| self.root.join(path))
@@ -632,13 +632,13 @@ impl TaskView {
         let Ok(inside) = path.strip_prefix(&self.root) else { return false };
         let inside = inside.to_string_lossy().replace('\\', "/");
         // Before the files are known every one may be ignored: veiled, until the list says it is not.
-        self.tree_files.is_empty() || !self.tree_files.iter().any(|file| *file == inside)
+        self.files_tree.tree_files.is_empty() || !self.files_tree.tree_files.iter().any(|file| *file == inside)
     }
 
     /// The file in the editor against a branch, tag or commit to choose.
     pub fn compare_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(TabKind::File(file)) = self.focused_ix().map(|ix| &self.tabs[ix].kind) else { return };
-        let Ok(file) = file.read(cx).path.strip_prefix(&self.root).map(|path| path.to_string_lossy().into_owned()) else { return };
+        let Some(file) = self.rel(&file.read(cx).path) else { return };
         self.compare_with_dialog(Some(file), window, cx)
     }
 

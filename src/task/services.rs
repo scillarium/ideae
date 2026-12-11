@@ -11,7 +11,7 @@ impl TaskView {
 
     /// The services running now, with their ports, for the task's row.
     pub fn running_services(&self, cx: &App) -> Vec<(String, Option<u16>)> {
-        self.services
+        self.run_panel.services
             .iter()
             .filter(|s| self.service_ix(&s.name, cx).is_some())
             .map(|s| (s.name.clone(), s.port(self.port_slot)))
@@ -23,12 +23,12 @@ impl TaskView {
         if let Some(ix) = self.service_ix(name, cx) {
             return Some(ix);
         }
-        let service = self.services.iter().find(|s| s.name == name)?.clone();
+        let service = self.run_panel.services.iter().find(|s| s.name == name)?.clone();
         let slot = self.port_slot;
-        let mut env = crate::services::task_env(&self.services, slot);
-        env.extend(service.env(&self.services, slot));
+        let mut env = crate::services::task_env(&self.run_panel.services, slot);
+        env.extend(service.env(&self.run_panel.services, slot));
         env.extend(crate::workspace::chats::ceiling_env(&self.root));
-        let command = service.expand(&service.command, &self.services, slot);
+        let command = service.expand(&service.command, &self.run_panel.services, slot);
         let cwd = service.cwd.as_ref().map_or_else(|| self.root.clone(), |c| self.root.join(c));
         self.terminal_seq += 1;
         let seq = self.terminal_seq;
@@ -62,7 +62,7 @@ impl TaskView {
             let loaded = cx.background_spawn(async move { crate::services::load(&root) }).await;
             let _ = this.update_in(cx, |t, window, cx| match loaded {
                 Ok(services) => {
-                    t.services = services;
+                    t.run_panel.services = services;
                     then(t, window, cx);
                 }
                 Err(e) => window.push_notification(Notification::error(e).title("Services"), cx),
@@ -76,7 +76,7 @@ impl TaskView {
             window.push_notification(Notification::error(e).title("Services"), cx);
             return;
         }
-        let port = self.services.iter().find(|s| s.name == name).and_then(|s| s.port(self.port_slot));
+        let port = self.run_panel.services.iter().find(|s| s.name == name).and_then(|s| s.port(self.port_slot));
         // A remote task's ports are its host's: not what listens here.
         let port = port.filter(|_| !crate::hosts::is_remote(&self.root));
         if self.service_ix(name, cx).is_none() {
@@ -113,7 +113,7 @@ impl TaskView {
             return 0;
         }
         let waiting: Vec<String> = self
-            .services
+            .run_panel.services
             .iter()
             .filter(|s| self.service_ix(&s.name, cx).is_none() && (crate::hosts::is_remote(&self.root) || s.port(self.port_slot).and_then(crate::services::port_taken).is_none()))
             .map(|s| s.name.clone())
@@ -132,26 +132,26 @@ impl TaskView {
 
     /// Whether some service runs, and whether some does not yet.
     pub fn services_running_and_waiting(&self, cx: &App) -> (bool, bool) {
-        self.services.iter().fold((false, false), |(running, waiting), s| {
+        self.run_panel.services.iter().fold((false, false), |(running, waiting), s| {
             let on = self.service_ix(&s.name, cx).is_some();
             (running || on, waiting || !on)
         })
     }
 
     pub fn has_services(&self) -> bool {
-        !self.services.is_empty()
+        !self.run_panel.services.is_empty()
     }
 
     /// The task's ports as its terminals have them, for what else runs in it.
     pub fn service_env(&self) -> Vec<(String, String)> {
-        let mut env = crate::services::task_env(&self.services, self.port_slot);
+        let mut env = crate::services::task_env(&self.run_panel.services, self.port_slot);
         env.extend(crate::workspace::chats::ceiling_env(&self.root));
         env
     }
 
     /// Where the task's site is: the first service that has an address.
     pub fn site(&self) -> Option<String> {
-        self.services.iter().find_map(|s| s.url(&self.services, self.port_slot))
+        self.run_panel.services.iter().find_map(|s| s.url(&self.run_panel.services, self.port_slot))
     }
 
     /// The page in front, when it is one of the task's own site: what
@@ -243,7 +243,7 @@ impl TaskView {
     }
 
     pub(super) fn open_service(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self.services.iter().find(|s| s.name == name).and_then(|s| s.url(&self.services, self.port_slot));
+        let url = self.run_panel.services.iter().find(|s| s.name == name).and_then(|s| s.url(&self.run_panel.services, self.port_slot));
         if let Some(url) = url {
             self.open_browser(&url, window, cx);
         }
@@ -254,7 +254,7 @@ impl TaskView {
         if crate::hosts::is_remote(&self.root) {
             return Ok(());
         }
-        self.services = crate::services::load(&self.root)?;
+        self.run_panel.services = crate::services::load(&self.root)?;
         Ok(())
     }
 
@@ -265,7 +265,7 @@ impl TaskView {
             let loaded = cx.background_spawn(async move { crate::services::load(&root) }).await;
             if let Ok(services) = loaded {
                 let _ = this.update(cx, |t, cx| {
-                    t.services = services;
+                    t.run_panel.services = services;
                     cx.notify();
                 });
             }
@@ -355,7 +355,7 @@ impl TaskView {
             return;
         }
         let root = self.root.clone();
-        self._listening_poll = Some(cx.spawn(async move |this, cx| {
+        self.run_panel._listening_poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 let (root, socket) = (root.clone(), socket.clone());
                 let ports = cx
@@ -364,14 +364,14 @@ impl TaskView {
                     })
                     .await;
                 let shown = this.update(cx, |t, cx| {
-                    if t.listening != ports {
-                        t.listening = ports;
+                    if t.run_panel.listening != ports {
+                        t.run_panel.listening = ports;
                         cx.notify();
                     }
                     t.panel_shown(RightPane::Run) && t.visible
                 });
                 if !matches!(shown, Ok(true)) {
-                    let _ = this.update(cx, |t, _| t._listening_poll = None);
+                    let _ = this.update(cx, |t, _| t.run_panel._listening_poll = None);
                     return;
                 }
                 cx.background_executor().timer(Duration::from_secs(3)).await;
@@ -387,14 +387,14 @@ impl TaskView {
             let _ = this.update(cx, |this, cx| {
                 match resolved.error {
                     None => {
-                        this.services = resolved.config.service;
+                        this.run_panel.services = resolved.config.service;
                         this.auto.configured = resolved.config.task;
-                        this.services_error = None;
+                        this.run_panel.services_error = None;
                     }
-                    Some(e) => this.services_error = Some(e),
+                    Some(e) => this.run_panel.services_error = Some(e),
                 }
-                let known: HashSet<String> = this.services.iter().map(|s| s.name.clone()).collect();
-                this.services_found = found.into_iter().filter(|f| !known.contains(&f.service.name)).collect();
+                let known: HashSet<String> = this.run_panel.services.iter().map(|s| s.name.clone()).collect();
+                this.run_panel.services_found = found.into_iter().filter(|f| !known.contains(&f.service.name)).collect();
                 cx.notify();
             });
         })
@@ -402,16 +402,16 @@ impl TaskView {
     }
 
     pub(super) fn add_found_service(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(found) = self.services_found.get(ix).cloned() else { return };
+        let Some(found) = self.run_panel.services_found.get(ix).cloned() else { return };
         // A remote task's file is on its host: written off the UI thread.
         if crate::hosts::is_remote(&self.root) {
-            self.services_found.remove(ix);
+            self.run_panel.services_found.remove(ix);
             let root = self.root.clone();
             cx.spawn(async move |this, cx| {
                 let added = cx.background_spawn(async move { crate::services::add(&root, &found.service) }).await;
                 let _ = this.update(cx, |t, cx| {
                     if let Err(e) = added {
-                        t.services_error = Some(e);
+                        t.run_panel.services_error = Some(e);
                     }
                     t.refresh_services(cx);
                     cx.notify();
@@ -421,21 +421,21 @@ impl TaskView {
             return;
         }
         if let Err(e) = crate::services::add(&self.root, &found.service) {
-            self.services_error = Some(e);
+            self.run_panel.services_error = Some(e);
         }
-        self.services_found.remove(ix);
+        self.run_panel.services_found.remove(ix);
         self.refresh_services(cx);
         cx.notify();
     }
 
     /// What the project seems to run and `.ideae.toml` lacks, each with Add.
     pub(super) fn render_found(&self, mut panel: Stateful<Div>, heading: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
-        if self.services_found.is_empty() {
+        if self.run_panel.services_found.is_empty() {
             return panel;
         }
         let muted = cx.theme().muted_foreground;
         panel = panel.child(div().px_3().pt_2().text_xs().text_color(muted).child(heading));
-        for (ix, found) in self.services_found.iter().enumerate() {
+        for (ix, found) in self.run_panel.services_found.iter().enumerate() {
             let s = &found.service;
             panel = panel.child(
                 h_flex()
@@ -468,8 +468,8 @@ impl TaskView {
 
     /// Ports something of the task listens on that no service describes.
     pub(super) fn render_listening(&self, mut panel: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
-        let described: Vec<u16> = self.services.iter().filter_map(|s| s.port(self.port_slot)).collect();
-        let ports: Vec<_> = self.listening.iter().filter(|l| !described.contains(&l.port)).cloned().collect();
+        let described: Vec<u16> = self.run_panel.services.iter().filter_map(|s| s.port(self.port_slot)).collect();
+        let ports: Vec<_> = self.run_panel.listening.iter().filter(|l| !described.contains(&l.port)).cloned().collect();
         if ports.is_empty() {
             return panel;
         }
@@ -504,10 +504,10 @@ impl TaskView {
         let muted = cx.theme().muted_foreground;
         let mut panel = v_flex().id("run-panel").size_full().overflow_y_scroll().track_scroll(&self.run_scroll).text_sm();
         panel = self.render_auto(panel, cx);
-        if let Some(error) = &self.services_error {
+        if let Some(error) = &self.run_panel.services_error {
             panel = panel.child(div().px_3().py_2().child(crate::copying::message("services-error", error.clone(), crate::theme::signals(cx).bad, cx)));
         }
-        if self.services.is_empty() {
+        if self.run_panel.services.is_empty() {
             panel = panel.child(
                 v_flex()
                     .gap_2()
@@ -552,11 +552,11 @@ impl TaskView {
         }
         let running: Vec<String> = self.running_services(cx).into_iter().map(|(n, _)| n).collect();
         panel = panel.child(div().px_3().pt_2().text_xs().text_color(muted).child("SERVICES"));
-        for (ix, service) in self.services.iter().enumerate() {
+        for (ix, service) in self.run_panel.services.iter().enumerate() {
             let name = service.name.clone();
             let on = running.contains(&name);
             let port = service.port(self.port_slot);
-            let command = service.expand(&service.command, &self.services, self.port_slot);
+            let command = service.expand(&service.command, &self.run_panel.services, self.port_slot);
             let action = |id: &'static str, label: &'static str, tip: String, f: fn(&mut TaskView, &str, &mut Window, &mut Context<TaskView>)| {
                 let name = name.clone();
                 Button::new((id, ix)).xsmall().ghost().label(label).tooltip(tip).on_click(cx.listener(move |this, _, window, cx| {
@@ -596,7 +596,7 @@ impl TaskView {
                     })
                     .when(!on, |row| row.child(action("svc-start", "▶", "Start".into(), TaskView::start_service)))
                     .when(service.url.is_some(), |row| {
-                        let url = service.url(&self.services, self.port_slot).unwrap_or_default();
+                        let url = service.url(&self.run_panel.services, self.port_slot).unwrap_or_default();
                         row.child(action("svc-open", "Open", format!("Open {url} in a Web tab"), TaskView::open_service))
                     }),
             );
@@ -627,6 +627,19 @@ fn own_places(services: Vec<(String, u16)>, listening: Vec<(String, u16)>) -> Ve
         }
     }
     places
+}
+
+/// The project's services (Run ▾), what was found of them and what listens.
+#[derive(Default)]
+pub(super) struct RunPanel {
+    pub(super) services: Vec<crate::services::Service>,
+    /// Why `.ideae.toml` could not be read, and what the project seems to
+    /// run, for the Run panel; read when it is shown.
+    pub(super) services_error: Option<String>,
+    pub(super) services_found: Vec<crate::services::Found>,
+    /// Ports the task's processes listen on, while the Run panel shows.
+    pub(super) listening: Vec<crate::services::Listening>,
+    pub(super) _listening_poll: Option<Task<()>>,
 }
 
 #[cfg(test)]

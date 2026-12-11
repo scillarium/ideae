@@ -304,7 +304,7 @@ impl TaskView {
             let shown = path.display().to_string();
             let done = cx.background_spawn(async move { write_rule_file(&path, &text) }).await;
             let _ = this.update(cx, |this, cx| {
-                this.action = Some(match done {
+                this.job.action = Some(match done {
                     Ok(()) => (true, format!("Rule added to {shown}")),
                     Err(e) => (false, format!("The rule was not added: {e}")),
                 });
@@ -339,7 +339,7 @@ impl TaskView {
             let _ = this.update_in(cx, |this, window, cx| {
                 let shown = path.strip_prefix(&this.root).map_or_else(|_| path.display().to_string(), |p| p.display().to_string());
                 this.open_draft(path, crate::prompts::skill_md(&name, &offer.text), window, cx);
-                this.action = Some((true, format!("{shown}: a draft, written when you save it")));
+                this.job.action = Some((true, format!("{shown}: a draft, written when you save it")));
                 cx.notify();
             });
         })
@@ -470,7 +470,7 @@ impl TaskView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.action = Some(match done {
+                this.job.action = Some(match done {
                     Ok(()) => (true, format!("Snippet added to {} in this worktree: the team has it once merged", crate::services::FILE)),
                     Err(e) => (false, format!("The snippet was not added: {e}")),
                 });

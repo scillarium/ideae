@@ -15,13 +15,13 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputState, Textarea, TextareaState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     notification::Notification,
     v_flex,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
-use super::{TaskEntry, Workspace};
+use super::{TaskEntry, TaskLive, Workspace};
 use crate::{agent::AgentStatus, git, naming, state, task, task::Told};
 
 /// More would be more to read than it is worth.
@@ -419,8 +419,8 @@ impl Workspace {
     /// coming is not.
     pub fn group_settled(&self, group: &str, cx: &App) -> bool {
         self.projects.iter().flat_map(|p| &p.tasks).filter(|t| t.group == group).all(|t| {
-            t.busy.is_none()
-                && t.view.as_ref().is_none_or(|v| {
+            t.live.busy.is_none()
+                && t.live.view.as_ref().is_none_or(|v| {
                     let v = v.read(cx);
                     matches!(v.agent.status, AgentStatus::Done | AgentStatus::Exited) && !v.has_queued_message()
                 })
@@ -443,15 +443,15 @@ impl Workspace {
             }
         }
         let grouped: std::collections::HashSet<&PathBuf> = self.projects.iter().flat_map(|p| &p.tasks).filter(|t| !t.group.is_empty()).map(|t| &t.path).collect();
-        self.checks.retain(|path, _| grouped.contains(path));
-        self.variant_info.retain(|path, _| grouped.contains(path));
-        self.whole_answers.retain(|path| grouped.contains(path));
-        self.shots.retain(|path, _| grouped.contains(path));
+        self.groups.checks.retain(|path, _| grouped.contains(path));
+        self.groups.variant_info.retain(|path, _| grouped.contains(path));
+        self.groups.whole_answers.retain(|path| grouped.contains(path));
+        self.groups.shots.retain(|path, _| grouped.contains(path));
         let alive = |group: &String| sizes.get(group).is_some_and(|&n| n > 1);
-        self.judges.retain(|group, _| alive(group));
-        self.judged.retain(|group| alive(group));
-        self.stale_verdicts.retain(|group| alive(group));
-        for (_, (slot, _)) in self.judging.extract_if(|group, _| !alive(group)) {
+        self.groups.judges.retain(|group, _| alive(group));
+        self.groups.judged.retain(|group| alive(group));
+        self.groups.stale_verdicts.retain(|group| alive(group));
+        for (_, (slot, _)) in self.groups.judging.extract_if(|group, _| !alive(group)) {
             end_run(&slot);
         }
         let gone = self.active_group.take_if(|group| !alive(group))?;
@@ -468,23 +468,23 @@ impl Workspace {
         }
         let came_from = self.active.take();
         if let Some(old) = came_from.as_ref().and_then(|a| self.entry_mut(a)) {
-            old.left_view = Some(std::time::Instant::now());
+            old.live.left_view = Some(std::time::Instant::now());
             old.seen_at = crate::state::now();
         }
         // The variant come from is the one in hand; else the one that was
         // (`card_in_hand` passes over one that is gone or not shown).
-        if let Some(from) = came_from.filter(|path| self.find(path).is_some_and(|(pi, ti)| self.projects[pi].tasks[ti].group == group)) {
+        if let Some(from) = came_from.filter(|path| self.entry(path).is_some_and(|t| t.group == group)) {
             self.group_card = Some(from);
         }
         self.active_group = Some(group.to_string());
         for (pi, ti) in self.members(group) {
             self.projects[pi].tasks[ti].seen_at = crate::state::now();
-            if let Some(view) = &self.projects[pi].tasks[ti].view {
+            if let Some(view) = &self.projects[pi].tasks[ti].live.view {
                 view.update(cx, |t, _| t.unseen = false);
             }
         }
         if let Some(check) = self.members(group).first().map(|&(pi, _)| self.projects[pi].check.clone()) {
-            self.check_command.update(cx, |input, cx| input.set_value(check, window, cx));
+            self.groups.check_command.update(cx, |input, cx| input.set_value(check, window, cx));
         }
         self.refresh_variant_info(true, window, cx);
         self.refresh_touched(true, window, cx);
@@ -529,7 +529,7 @@ impl Workspace {
     }
 
     fn create_variants_named(&mut self, repo: PathBuf, taken: &git::TakenNames, title: String, prompt: String, notes: Vec<String>, agents: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.projects.iter().position(|p| p.path == repo) else { return };
+        let Some(project) = self.project_at(&repo) else { return };
         // A name nothing has yet: a ticket's title gives the same branch each time.
         let wanted = naming::branch_name_as(&title, &self.projects[project].values().branch);
         let free = |group: &str| {
@@ -549,7 +549,7 @@ impl Workspace {
                 branch: branch.clone(),
                 title: title.clone(),
                 last_active: created,
-                busy: Some("creating…".into()),
+                live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
                 group: group.clone(),
                 variant,
                 agent: super::agents_ui::pick_profile(agents.get(variant as usize - 1).map_or("", String::as_str)),
@@ -602,7 +602,7 @@ impl Workspace {
                     match made {
                         Ok(_) => {
                             let Some(entry) = this.entry_mut(&path) else { continue };
-                            entry.busy = None;
+                            entry.live.busy = None;
                             entry.base = base.clone();
                             let text = full_prompt(&entry.prompt, &entry.note);
                             if let Some(view) = this.load(&path, window, cx) {
@@ -613,7 +613,7 @@ impl Workspace {
                         Err(e) => {
                             // The one being made, not another task at that path.
                             for p in &mut this.projects {
-                                p.tasks.retain(|t| !(t.path == path && t.branch == *branch && t.busy.is_some() && t.view.is_none()));
+                                p.tasks.retain(|t| !(t.path == path && t.branch == *branch && t.live.busy.is_some() && t.live.view.is_none()));
                             }
                             failed = Some(e);
                         }
@@ -639,7 +639,7 @@ impl Workspace {
             return;
         }
         let Some(entry) = self.entry_mut(path) else { return };
-        if entry.main || entry.busy.is_some() {
+        if entry.main || entry.live.busy.is_some() {
             return;
         }
         let (title, stored) = (entry.label(), entry.prompt.clone());
@@ -741,7 +741,7 @@ impl Workspace {
                 branch: branch.clone(),
                 title,
                 last_active: created,
-                busy: Some("creating…".into()),
+                live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
                 group: group.clone(),
                 variant,
                 note,
@@ -766,7 +766,7 @@ impl Workspace {
         self.group_changed(group);
         let (mut sent, mut waiting, mut down) = (0, 0, 0);
         for (pi, ti) in self.members(group) {
-            let told = match self.projects[pi].tasks[ti].view.clone() {
+            let told = match self.projects[pi].tasks[ti].live.view.clone() {
                 Some(view) => view.update(cx, |t, cx| t.message_agent(text.clone(), window, cx)),
                 None => Told::Not,
             };
@@ -837,7 +837,7 @@ impl Workspace {
             return;
         }
         // One still being made would be left behind, or started after it was removed.
-        if members.iter().any(|&(pi, ti)| self.projects[pi].tasks[ti].busy.is_some()) {
+        if members.iter().any(|&(pi, ti)| self.projects[pi].tasks[ti].live.busy.is_some()) {
             window.push_notification(Notification::info("Wait until every variant is made."), cx);
             return;
         }
@@ -853,7 +853,7 @@ impl Workspace {
 
     fn settle_group_asked(&mut self, group: &str, keep: Option<&Path>, pushed_ones: std::collections::HashSet<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let members = self.members(group);
-        if members.is_empty() || members.iter().any(|&(pi, ti)| self.projects[pi].tasks[ti].busy.is_some()) {
+        if members.is_empty() || members.iter().any(|&(pi, ti)| self.projects[pi].tasks[ti].live.busy.is_some()) {
             return;
         }
         let mut lines = Vec::new();
@@ -874,7 +874,7 @@ impl Workspace {
                 format!("{name} is pushed: it stays, as a task of its own.")
             } else {
                 removed += 1;
-                if t.view.as_ref().is_some_and(|v| v.read(cx).agent_busy()) {
+                if t.live.view.as_ref().is_some_and(|v| v.read(cx).agent_busy()) {
                     format!("{name} is still working: it is stopped and removed.")
                 } else {
                     format!("{name} is removed.")
@@ -907,7 +907,7 @@ impl Workspace {
         let Some(&(pi, _)) = members.first() else { return };
         let repo = self.projects[pi].path.clone();
         self.stop_runs(group, window, cx);
-        (self.judged.remove(group), self.stale_verdicts.remove(group));
+        (self.groups.judged.remove(group), self.groups.stale_verdicts.remove(group));
         let now = state::now();
         // (worktree, branch, where it is parked)
         let mut gone: Vec<(PathBuf, String, String)> = Vec::new();
@@ -928,11 +928,11 @@ impl Workspace {
         for (loser, _, _) in &gone {
             self.stop(loser, window, cx);
             if let Some(entry) = self.entry_mut(loser) {
-                entry.busy = Some("removing…".into());
+                entry.live.busy = Some("removing…".into());
             }
         }
         self.active_group = None;
-        self.judges.remove(group);
+        self.groups.judges.remove(group);
         if let Some(keep) = keep {
             self.switch(keep, window, cx);
         }
@@ -964,13 +964,13 @@ impl Workspace {
                             if let Some((pi, ti)) = this.find(loser) {
                                 this.projects[pi].tasks.remove(ti);
                             }
-                            this.variant_info.remove(loser);
-                            this.checks.remove(loser);
+                            this.groups.variant_info.remove(loser);
+                            this.groups.checks.remove(loser);
                         }
                         Err(e) => {
                             // It stays in the list, a task of its own, with all it has.
                             if let Some(entry) = this.entry_mut(loser) {
-                                entry.busy = None;
+                                entry.live.busy = None;
                                 entry.group.clear();
                                 entry.variant = 0;
                             }
@@ -1001,7 +1001,7 @@ impl Workspace {
     pub fn serve_group(&mut self, group: &str, start: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut started = 0;
         for (pi, ti) in self.members(group) {
-            let Some(view) = self.projects[pi].tasks[ti].view.clone() else { continue };
+            let Some(view) = self.projects[pi].tasks[ti].live.view.clone() else { continue };
             view.update(cx, |t, cx| match start {
                 true => started += t.start_services(window, cx),
                 false => t.stop_services(window, cx),
@@ -1016,7 +1016,7 @@ impl Workspace {
     /// The judge's opinion to the agent of the variant it picked, with
     /// where the others are, to take from them what is worth taking.
     pub fn tell_the_pick(&mut self, group: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(opinion) = self.judges.get(group).map(|run| run.output.clone()) else { return };
+        let Some(opinion) = self.groups.judges.get(group).map(|run| run.output.clone()) else { return };
         let Some(pick) = judge_pick(&opinion) else { return };
         let members = self.members(group);
         let mut others = String::new();
@@ -1024,7 +1024,7 @@ impl Workspace {
         for &(pi, ti) in &members {
             let t = &self.projects[pi].tasks[ti];
             if letter(t.variant) == pick {
-                picked = t.view.clone();
+                picked = t.live.view.clone();
             } else {
                 others.push_str(&format!("\nVariant {} is in {}", letter(t.variant), t.path.display()));
             }
@@ -1061,7 +1061,7 @@ impl Workspace {
             return;
         }
         let head = &self.projects[pi].tasks[first];
-        let pick = self.judges.get(group).filter(|run| run.state == RunState::Passed).and_then(|run| judge_pick(&run.output));
+        let pick = self.groups.judges.get(group).filter(|run| run.state == RunState::Passed).and_then(|run| judge_pick(&run.output));
         let body = match pick {
             Some(pick) => format!("All {} variants finished. The judge would keep {pick}.", members.len()),
             None => format!("All {} variants finished.", members.len()),
@@ -1082,14 +1082,14 @@ impl Workspace {
     /// Ends what runs for the group: its check and its judge. A check that
     /// waited for this one starts.
     pub(super) fn stop_runs(&mut self, group: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((slot, _)) = self.judging.remove(group) {
+        if let Some((slot, _)) = self.groups.judging.remove(group) {
             end_run(&slot);
-            if let Some(run) = self.judges.get_mut(group) {
+            if let Some(run) = self.groups.judges.get_mut(group) {
                 run.state = RunState::Stopped;
             }
         }
-        self.check_queue.retain(|(queued, _, _)| queued != group);
-        if self.check.as_ref().is_some_and(|check| check.group == group) {
+        self.groups.check_queue.retain(|(queued, _, _)| queued != group);
+        if self.groups.check.as_ref().is_some_and(|check| check.group == group) {
             self.end_check();
             self.next_check(window, cx);
         }
@@ -1098,20 +1098,20 @@ impl Workspace {
 
     /// Ends the check that runs: what ran is stopped, what waited is off.
     fn end_check(&mut self) {
-        let Some(check) = self.check.take() else { return };
+        let Some(check) = self.groups.check.take() else { return };
         end_run(&check.slot);
         for path in self.member_paths(&check.group) {
-            match self.checks.get(&path).map(|run| run.state) {
-                Some(RunState::Waiting) => drop(self.checks.remove(&path)),
-                Some(RunState::Running) => self.checks.get_mut(&path).unwrap().state = RunState::Stopped,
+            match self.groups.checks.get(&path).map(|run| run.state) {
+                Some(RunState::Waiting) => drop(self.groups.checks.remove(&path)),
+                Some(RunState::Running) => self.groups.checks.get_mut(&path).unwrap().state = RunState::Stopped,
                 _ => {}
             }
         }
     }
 
     fn next_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.check.is_none() && !self.check_queue.is_empty() {
-            let (group, command, judge) = self.check_queue.remove(0);
+        if self.groups.check.is_none() && !self.groups.check_queue.is_empty() {
+            let (group, command, judge) = self.groups.check_queue.remove(0);
             self.run_in_group(&group, command, judge, window, cx);
         }
     }
@@ -1121,11 +1121,11 @@ impl Workspace {
     /// for the same reason: another group's waits. With `judge`, the judge
     /// follows.
     pub fn run_in_group(&mut self, group: &str, command: String, judge: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match self.check.as_ref().map(|check| check.group == group) {
+        match self.groups.check.as_ref().map(|check| check.group == group) {
             Some(true) => self.end_check(),
             Some(false) => {
-                self.check_queue.retain(|(queued, _, _)| queued != group);
-                self.check_queue.push((group.to_string(), command, judge));
+                self.groups.check_queue.retain(|(queued, _, _)| queued != group);
+                self.groups.check_queue.push((group.to_string(), command, judge));
                 return cx.notify();
             }
             None => {}
@@ -1138,18 +1138,18 @@ impl Workspace {
         let paths: Vec<(PathBuf, Vec<(String, String)>)> = members
             .iter()
             .map(|&(pi, ti)| &self.projects[pi].tasks[ti])
-            .filter(|t| t.busy.is_none() && t.path.exists())
-            .map(|t| (t.path.clone(), t.view.as_ref().map(|v| v.read(cx).service_env()).unwrap_or_default()))
+            .filter(|t| t.live.busy.is_none() && t.path.exists())
+            .map(|t| (t.path.clone(), t.live.view.as_ref().map(|v| v.read(cx).service_env()).unwrap_or_default()))
             .collect();
         for (path, _) in &paths {
-            self.checks.insert(path.clone(), Run::new(&command, RunState::Waiting));
+            self.groups.checks.insert(path.clone(), Run::new(&command, RunState::Waiting));
         }
         let (slot, socket, group) = (RunSlot::default(), self.hook_socket.clone(), group.to_string());
         let (job_slot, job_group) = (slot.clone(), group.clone());
         let task = cx.spawn_in(window, async move |this, cx| {
             for (path, ports) in paths {
                 let marked = this.update(cx, |this, cx| {
-                    if let Some(run) = this.checks.get_mut(&path) {
+                    if let Some(run) = this.groups.checks.get_mut(&path) {
                         run.state = RunState::Running;
                     }
                     cx.notify();
@@ -1167,7 +1167,7 @@ impl Workspace {
                     }))
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(run) = this.checks.get_mut(&path) {
+                    if let Some(run) = this.groups.checks.get_mut(&path) {
                         (run.state, run.seconds, run.output, run.log) = (state, seconds, tail(&output, 14), tail(&output, 200));
                     }
                     cx.notify();
@@ -1177,10 +1177,10 @@ impl Workspace {
                 }
             }
             let _ = this.update_in(cx, |this, window, cx| {
-                this.check = None;
+                this.groups.check = None;
                 for path in this.member_paths(&job_group) {
-                    if this.checks.get(&path).is_some_and(|run| run.state == RunState::Waiting) {
-                        this.checks.remove(&path);
+                    if this.groups.checks.get(&path).is_some_and(|run| run.state == RunState::Waiting) {
+                        this.groups.checks.remove(&path);
                     }
                 }
                 if judge {
@@ -1190,24 +1190,24 @@ impl Workspace {
                 cx.notify();
             });
         });
-        self.check = Some(Check { group, slot, _task: task });
+        self.groups.check = Some(Check { group, slot, _task: task });
         cx.notify();
     }
 
     pub fn is_judging(&self, group: &str) -> bool {
-        self.judging.contains_key(group)
+        self.groups.judging.contains_key(group)
     }
 
     /// One more agent, which only reads: what every variant changed, how
     /// the check went in each and what each agent says it did. It says
     /// which to keep and what to take from the others.
     pub fn judge_group(&mut self, group: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((slot, _)) = self.judging.remove(group) {
+        if let Some((slot, _)) = self.groups.judging.remove(group) {
             end_run(&slot);
         }
         let members = self.members(group);
         let Some(&(pi, first)) = members.first() else { return };
-        self.stale_verdicts.remove(group);
+        self.groups.stale_verdicts.remove(group);
         // The agent for quick questions, asked once: it has no tool but
         // reading, in the folders named, and leaves no session behind.
         let quick = state::with_settings(|s| s.quick_profile().cloned());
@@ -1217,7 +1217,7 @@ impl Workspace {
                 Some(p) => format!("{} cannot be asked one question and answer it: choose another agent for quick questions in Settings → Agents.", p.name),
                 None => "No agent to judge with: add one in Settings → Agents.".into(),
             };
-            self.judges.insert(group.to_string(), run);
+            self.groups.judges.insert(group.to_string(), run);
             self.notify_ready(group, window);
             return cx.notify();
         }
@@ -1227,24 +1227,24 @@ impl Workspace {
         let variants: Vec<Judged> = members
             .iter()
             .map(|&(pi, ti)| &self.projects[pi].tasks[ti])
-            .filter(|t| t.busy.is_none() && t.path.exists())
+            .filter(|t| t.live.busy.is_none() && t.path.exists())
             .map(|t| Judged {
                 letter: letter(t.variant),
                 path: t.path.clone(),
                 base: t.base.clone(),
                 note: t.note.clone(),
                 check: self
-                    .checks
+                    .groups.checks
                     .get(&t.path)
                     .filter(|run| matches!(run.state, RunState::Passed | RunState::Failed(_)))
                     .map(|run| (run.what.clone(), run.outcome(), run.log.clone())),
-                site: t.view.as_ref().filter(|v| !v.read(cx).running_services(cx).is_empty()).and_then(|v| v.read(cx).site()),
+                site: t.live.view.as_ref().filter(|v| !v.read(cx).running_services(cx).is_empty()).and_then(|v| v.read(cx).site()),
                 who: t.session_ref(),
             })
             .collect();
         // What the verdicts before this one took stays counted.
-        let (tokens, asked) = self.judges.get(group).map_or((0, 0), |run| (run.tokens, run.asked));
-        self.judges.insert(group.to_string(), Run { tokens, asked, ..Run::new("", RunState::Running) });
+        let (tokens, asked) = self.groups.judges.get(group).map_or((0, 0), |run| (run.tokens, run.asked));
+        self.groups.judges.insert(group.to_string(), Run { tokens, asked, ..Run::new("", RunState::Running) });
         let (slot, socket, group) = (RunSlot::default(), self.hook_socket.clone(), group.to_string());
         let (job_slot, job_group) = (slot.clone(), group.clone());
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -1284,9 +1284,9 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 // Still this run's: not one started after it.
-                if this.judging.get(&job_group).is_some_and(|(slot, _)| Arc::ptr_eq(slot, &job_slot)) {
-                    this.judging.remove(&job_group);
-                    if let Some(run) = this.judges.get_mut(&job_group) {
+                if this.groups.judging.get(&job_group).is_some_and(|(slot, _)| Arc::ptr_eq(slot, &job_slot)) {
+                    this.groups.judging.remove(&job_group);
+                    if let Some(run) = this.groups.judges.get_mut(&job_group) {
                         let (answer, took) = output;
                         (run.state, run.seconds, run.output) = (state, seconds, answer);
                         (run.tokens, run.asked) = (run.tokens + took, run.asked + u32::from(state != RunState::Stopped));
@@ -1294,7 +1294,7 @@ impl Workspace {
                     for (path, picture) in pictures {
                         // Drawn again: the file is the same, what is in it is not.
                         cx.remove_asset::<gpui_kit::ImgResourceLoader>(&gpui_kit::Resource::Path(picture.clone().into()));
-                        this.shots.insert(path, picture);
+                        this.groups.shots.insert(path, picture);
                     }
                     if state != RunState::Stopped {
                         this.notify_ready(&job_group, window);
@@ -1306,7 +1306,7 @@ impl Workspace {
                 cx.notify();
             });
         });
-        self.judging.insert(group, (slot, task));
+        self.groups.judging.insert(group, (slot, task));
         cx.notify();
     }
 
@@ -1314,7 +1314,7 @@ impl Workspace {
     /// The judge's pick of `group`, by its agent's name among the group's,
     /// in the project's log for Insights.
     fn note_verdict(&self, group: &str) {
-        let Some(pick) = self.judges.get(group).and_then(|run| judge_pick(&run.output)) else { return };
+        let Some(pick) = self.groups.judges.get(group).and_then(|run| judge_pick(&run.output)) else { return };
         let members = self.members(group);
         let Some(&(pi, _)) = members.first() else { return };
         let agent = |pi: usize, ti: usize| self.projects[pi].tasks[ti].session_ref().map(|who| who.profile.name);
@@ -1330,7 +1330,7 @@ impl Workspace {
     /// then the judge reads them. Always: weighing the variants with one
     /// more agent is what they are made for.
     pub(super) fn group_came_through(&mut self, group: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.judged.insert(group.to_string()) {
+        if !self.groups.judged.insert(group.to_string()) {
             return;
         }
         let Some(&(pi, _)) = self.members(group).first() else { return };
@@ -1345,10 +1345,10 @@ impl Workspace {
     /// The group changed: what the judge said is of before, and it may be
     /// asked again when the group has finished.
     pub(super) fn group_changed(&mut self, group: &str) {
-        if self.judges.contains_key(group) {
-            self.stale_verdicts.insert(group.to_string());
+        if self.groups.judges.contains_key(group) {
+            self.groups.stale_verdicts.insert(group.to_string());
         }
-        self.judged.remove(group);
+        self.groups.judged.remove(group);
     }
 
     /// Reads again what the open group's screen shows of each variant.
@@ -1356,9 +1356,9 @@ impl Workspace {
     /// (a turn just ended, before the view has looked).
     pub(super) fn refresh_variant_info(&mut self, exact: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(group) = self.active_group.clone() else { return };
-        if std::mem::replace(&mut self.reading_variants, true) {
+        if std::mem::replace(&mut self.groups.reading_variants, true) {
             // Asked while a read is on, of this group or another: once more when that is done.
-            self.read_variants_again = Some(exact || self.read_variants_again == Some(true));
+            self.groups.read_variants_again = Some(exact || self.groups.read_variants_again == Some(true));
             return;
         }
         // The worktree as its view read it last: 0 before its first read.
@@ -1366,10 +1366,10 @@ impl Workspace {
             .members(&group)
             .into_iter()
             .map(|(pi, ti)| &self.projects[pi].tasks[ti])
-            .filter(|t| t.busy.is_none())
+            .filter(|t| t.live.busy.is_none())
             .map(|t| {
-                let mark = t.view.as_ref().map(|view| view.read(cx).worktree_mark()).filter(|mark| *mark != 0 && !exact);
-                (t.path.clone(), t.base.clone(), t.session_ref(), self.variant_info.get(&t.path).cloned(), mark)
+                let mark = t.live.view.as_ref().map(|view| view.read(cx).worktree_mark()).filter(|mark| *mark != 0 && !exact);
+                (t.path.clone(), t.base.clone(), t.session_ref(), self.groups.variant_info.get(&t.path).cloned(), mark)
             })
             .collect();
         cx.spawn_in(window, async move |this, cx| {
@@ -1385,14 +1385,14 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.reading_variants = false;
+                this.groups.reading_variants = false;
                 for (path, info) in found {
-                    if this.variant_info.get(&path) != Some(&info) {
-                        this.variant_info.insert(path, info);
+                    if this.groups.variant_info.get(&path) != Some(&info) {
+                        this.groups.variant_info.insert(path, info);
                         cx.notify();
                     }
                 }
-                if let Some(exact) = this.read_variants_again.take() {
+                if let Some(exact) = this.groups.read_variants_again.take() {
                     this.refresh_variant_info(exact, window, cx);
                 }
             });
@@ -1403,10 +1403,10 @@ impl Workspace {
     /// A variant's state in a word or two, its color, and what it asks.
     fn variant_state(&self, t: &TaskEntry, cx: &App) -> (String, Hsla, Option<String>) {
         let muted = cx.theme().muted_foreground;
-        if let Some(busy) = &t.busy {
+        if let Some(busy) = &t.live.busy {
             return (busy.to_string(), muted, None);
         }
-        let Some(view) = &t.view else { return ("closed".into(), muted, None) };
+        let Some(view) = &t.live.view else { return ("closed".into(), muted, None) };
         let v = view.read(cx);
         let color = task::status_glyph(&v.agent.status, cx).map_or(muted, |g| g.1);
         match &v.agent.status {
@@ -1430,8 +1430,8 @@ impl Workspace {
             .into_iter()
             .map(|(pi, ti)| {
                 let t = &self.projects[pi].tasks[ti];
-                match &t.view {
-                    _ if t.busy.is_some() => ("…", muted),
+                match &t.live.view {
+                    _ if t.live.busy.is_some() => ("…", muted),
                     Some(view) => task::status_glyph(&view.read(cx).agent.status, cx).unwrap_or(("·", muted)),
                     None => ("·", muted),
                 }
@@ -1445,10 +1445,10 @@ impl Workspace {
         let mut done = 0;
         for &(pi, ti) in &members {
             let t = &self.projects[pi].tasks[ti];
-            let Some(view) = &t.view else { continue };
+            let Some(view) = &t.live.view else { continue };
             match &view.read(cx).agent.status {
                 // No word from it for a while: it asks something before it starts, to trust the folder say.
-                AgentStatus::Unknown if t.busy.is_none() && t.created > 0 && state::now().saturating_sub(t.created) > 12 => {
+                AgentStatus::Unknown if t.live.busy.is_none() && t.created > 0 && state::now().saturating_sub(t.created) > 12 => {
                     return (format!("{} waits for you: open its agent", letter(t.variant)), true);
                 }
                 AgentStatus::NeedsInput(question) => return (format!("{} asks: {question}", letter(t.variant)), true),
@@ -1481,7 +1481,7 @@ impl Workspace {
         for (pi, ti) in self.members(&group) {
             let t = &self.projects[pi].tasks[ti];
             let (path, here) = (t.path.clone(), t.path == current.path);
-            let glyph = match &t.view {
+            let glyph = match &t.live.view {
                 Some(view) => task::status_glyph(&view.read(cx).agent.status, cx),
                 None => None,
             };
@@ -1528,7 +1528,7 @@ impl Workspace {
         let name = |path: &Path| self.find(path).map(|(pi, ti)| letter(self.projects[pi].tasks[ti].variant)).unwrap_or_default();
         let (a, b) = (name(ours), name(theirs));
         // Each with the commit it started from: what it changed is asked of git now, not taken as last listed.
-        let side = |path: &Path| (path.to_path_buf(), self.find(path).map(|(pi, ti)| self.projects[pi].tasks[ti].base.clone()).unwrap_or_default());
+        let side = |path: &Path| (path.to_path_buf(), self.entry(path).map(|t| t.base.clone()).unwrap_or_default());
         let ((ours, our_base), (theirs, their_base)) = (side(ours), side(theirs));
         cx.spawn_in(window, async move |_, cx| {
             let found = cx
@@ -1561,7 +1561,7 @@ impl Workspace {
             .iter()
             .map(|&(pi, ti)| {
                 let t = &self.projects[pi].tasks[ti];
-                (letter(t.variant), self.touched.get(&t.path))
+                (letter(t.variant), self.overlap.touched.get(&t.path))
             })
             .collect();
         let files: std::collections::BTreeSet<&String> = touched.iter().filter_map(|(_, files)| *files).flatten().collect();
@@ -1611,19 +1611,19 @@ impl Workspace {
         let head = &self.projects[pi].tasks[first];
         let muted = cx.theme().muted_foreground;
         let now = state::now();
-        let used: u64 = members.iter().filter_map(|&(pi, ti)| self.variant_info.get(&self.projects[pi].tasks[ti].path)).map(|i| i.tokens).sum();
+        let used: u64 = members.iter().filter_map(|&(pi, ti)| self.groups.variant_info.get(&self.projects[pi].tasks[ti].path)).map(|i| i.tokens).sum();
 
-        let judge = self.judges.get(group);
-        let stale = self.stale_verdicts.contains(group);
+        let judge = self.groups.judges.get(group);
+        let stale = self.groups.stale_verdicts.contains(group);
         // Of before the group changed, it picks nothing.
         let pick = judge.filter(|run| run.state == RunState::Passed && !stale).and_then(|run| judge_pick(&run.output));
         let mut cards = v_flex().gap_3();
         let card_in_hand = self.card_in_hand();
         for &(pi, ti) in &members {
             let t = &self.projects[pi].tasks[ti];
-            let info = self.variant_info.get(&t.path).cloned().unwrap_or_default();
+            let info = self.groups.variant_info.get(&t.path).cloned().unwrap_or_default();
             let (state_text, color, question) = self.variant_state(t, cx);
-            let (finished, queued) = match &t.view {
+            let (finished, queued) = match &t.live.view {
                 Some(view) => {
                     let v = view.read(cx);
                     (!v.agent_busy(), v.has_queued_message())
@@ -1640,24 +1640,24 @@ impl Workspace {
             if info.files > 0 {
                 facts.push(format!("+{} −{} in {} file{}", info.additions, info.deletions, info.files, if info.files == 1 { "" } else { "s" }));
             }
-            for (name, port) in t.view.as_ref().map(|v| v.read(cx).running_services(cx)).unwrap_or_default() {
+            for (name, port) in t.live.view.as_ref().map(|v| v.read(cx).running_services(cx)).unwrap_or_default() {
                 facts.push(match port {
                     Some(port) => format!("▶ {name} :{port}"),
                     None => format!("▶ {name}"),
                 });
             }
             let picked = pick.as_deref() == Some(letter(t.variant).as_str());
-            let check = self.checks.get(&t.path).cloned();
+            let check = self.groups.checks.get(&t.path).cloned();
             let answer = info.answer.clone();
             // Long ones show their start; the rest is a click away.
             let long = answer.lines().count() > 8 || answer.chars().count() > 700;
-            let whole = self.whole_answers.contains(&t.path);
+            let whole = self.groups.whole_answers.contains(&t.path);
             let toggle = t.path.clone();
             let (agent, changes, keep) = (t.path.clone(), t.path.clone(), t.path.clone());
             // Its site, once something serves it.
-            let site = t.view.as_ref().filter(|v| !v.read(cx).running_services(cx).is_empty()).and_then(|v| v.read(cx).site());
+            let site = t.live.view.as_ref().filter(|v| !v.read(cx).running_services(cx).is_empty()).and_then(|v| v.read(cx).site());
             let visit = t.path.clone();
-            let ready = t.busy.is_none();
+            let ready = t.live.busy.is_none();
             let card = t.path.clone();
             let in_hand = card_in_hand.as_ref() == Some(&t.path);
             cards = cards.child(
@@ -1719,26 +1719,20 @@ impl Workspace {
                                         .child(Button::new(("variant-agent", ti)).xsmall().ghost().label("Agent").on_click(cx.listener(
                                             move |this, _, window, cx| {
                                                 this.switch(&agent, window, cx);
-                                                if let Some(view) = this.active_view() {
-                                                    view.update(cx, |t, cx| t.show_view(0, window, cx));
-                                                }
+                                                this.in_view(cx, |t, cx| t.show_view(0, window, cx));
                                             },
                                         )))
                                         .child(Button::new(("variant-changes", ti)).xsmall().ghost().label("Changes").on_click(cx.listener(
                                             move |this, _, window, cx| {
                                                 this.switch(&changes, window, cx);
-                                                if let Some(view) = this.active_view() {
-                                                    view.update(cx, |t, cx| t.show_view(1, window, cx));
-                                                }
+                                                this.in_view(cx, |t, cx| t.show_view(1, window, cx));
                                             },
                                         )))
                                         .when_some(site, |row, site| {
                                             row.child(Button::new(("variant-site", ti)).xsmall().ghost().label("Site").tooltip(site).on_click(cx.listener(
                                                 move |this, _, window, cx| {
                                                     this.switch(&visit, window, cx);
-                                                    if let Some(view) = this.active_view() {
-                                                        view.update(cx, |t, cx| t.show_site(None, window, cx));
-                                                    }
+                                                    this.in_view(cx, |t, cx| t.show_site(None, window, cx));
                                                 },
                                             )))
                                         })
@@ -1753,7 +1747,7 @@ impl Workspace {
                                 )
                             }),
                     )
-                    .when_some(self.shots.get(&t.path).cloned(), |card, picture| {
+                    .when_some(self.groups.shots.get(&t.path).cloned(), |card, picture| {
                         card.child(
                             div().pl(px(34.)).child(
                                 img(picture).w(px(320.)).h(px(200.)).rounded_md().border_1().border_color(cx.theme().border),
@@ -1801,8 +1795,8 @@ impl Workspace {
                                         .ghost()
                                         .label(if whole { "Show less" } else { "Show all" })
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            if !this.whole_answers.remove(&toggle) {
-                                                this.whole_answers.insert(toggle.clone());
+                                            if !this.groups.whole_answers.remove(&toggle) {
+                                                this.groups.whole_answers.insert(toggle.clone());
                                             }
                                             cx.notify();
                                         })),
@@ -1817,12 +1811,12 @@ impl Workspace {
         let (discard, run, ask) = (group.to_string(), group.to_string(), group.to_string());
         let (halt, auto_of) = (group.to_string(), group.to_string());
         let (serve, unserve, tell) = (group.to_string(), group.to_string(), group.to_string());
-        let views: Vec<_> = members.iter().filter_map(|&(pi, ti)| self.projects[pi].tasks[ti].view.clone()).collect();
+        let views: Vec<_> = members.iter().filter_map(|&(pi, ti)| self.projects[pi].tasks[ti].live.view.clone()).collect();
         let servable = views.iter().any(|v| v.read(cx).has_services());
         let serving = views.iter().any(|v| !v.read(cx).running_services(cx).is_empty());
-        let checking = self.check.as_ref().is_some_and(|check| check.group == group) || self.check_queue.iter().any(|(queued, _, _)| queued == group);
+        let checking = self.groups.check.as_ref().is_some_and(|check| check.group == group) || self.groups.check_queue.iter().any(|(queued, _, _)| queued == group);
         let auto = self.projects[pi].check_auto;
-        let judging = self.judging.contains_key(group);
+        let judging = self.groups.judging.contains_key(group);
         let judge_card = judge.map(|run| {
             let state = match run.state {
                 RunState::Running => "judging…".to_string(),
@@ -1870,7 +1864,7 @@ impl Workspace {
         };
         let mut about = vec![format!("{} variants", members.len()), self.projects[pi].name.clone()];
         // The judge's verdicts are part of what the task cost.
-        let (judged, asked) = self.judges.get(group).map_or((0, 0), |run| (run.tokens, run.asked));
+        let (judged, asked) = self.groups.judges.get(group).map_or((0, 0), |run| (run.tokens, run.asked));
         if used + judged > 0 {
             about.push(format!("{} tokens in all", tokens(used + judged)));
         }
@@ -1945,14 +1939,14 @@ impl Workspace {
                             .child(
                                 h_flex()
                                     .gap_2()
-                                    .child(div().flex_1().child(Input::new(&self.check_command)))
+                                    .child(div().flex_1().child(Input::new(&self.groups.check_command)))
                                     .child(if checking {
                                         Button::new("group-run-stop").small().outline().label("Stop").on_click(cx.listener(move |this, _, window, cx| {
                                             this.stop_runs(&halt, window, cx)
                                         }))
                                     } else {
                                         Button::new("group-run").small().outline().label("Run in each").on_click(cx.listener(move |this, _, window, cx| {
-                                            let command = this.check_command.read(cx).value().trim().to_string();
+                                            let command = this.groups.check_command.read(cx).value().trim().to_string();
                                             if !command.is_empty() {
                                                 this.remember_check(&run, &command);
                                                 this.run_in_group(&run, command, false, window, cx);
@@ -1967,7 +1961,7 @@ impl Workspace {
                                             .selected(auto)
                                             .tooltip("Run this command by itself whenever all variants of a task in this project have finished")
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                let command = this.check_command.read(cx).value().trim().to_string();
+                                                let command = this.groups.check_command.read(cx).value().trim().to_string();
                                                 this.remember_check(&auto_of, &command);
                                                 if let Some(&(pi, _)) = this.members(&auto_of).first() {
                                                     this.projects[pi].check_auto = !this.projects[pi].check_auto;
@@ -1994,11 +1988,11 @@ impl Workspace {
                         v_flex()
                             .gap_1()
                             .child(
-                                h_flex().gap_2().child(div().flex_1().child(Input::new(&self.group_message))).child(
+                                h_flex().gap_2().child(div().flex_1().child(Input::new(&self.groups.group_message))).child(
                                     Button::new("group-send").small().outline().label("Send to all").on_click(cx.listener(move |this, _, window, cx| {
-                                        let text = this.group_message.read(cx).value().trim().to_string();
+                                        let text = this.groups.group_message.read(cx).value().trim().to_string();
                                         if !text.is_empty() {
-                                            this.group_message.update(cx, |input, cx| input.set_value("", window, cx));
+                                            this.groups.group_message.update(cx, |input, cx| input.set_value("", window, cx));
                                             this.message_group(&send, text, window, cx);
                                         }
                                     })),
@@ -2016,665 +2010,82 @@ impl Workspace {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::{branch_for, full_prompt, judge_pick, letter, span, tokens};
-    #[cfg(unix)]
-    use super::{Judged, RunSlot, RunState, end_run, judge_brief, run_captured, shell, tail};
-    use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
-
-    use super::{VariantInfo, Workspace};
-    use crate::state::{ProjectState, State, TaskState};
-
-    /// The sidebar's group and the group's screen draw, with what is known
-    /// of each variant, before any of them runs.
-    /// The tests that open the app's window say where its state is through
-    /// the environment, which is the whole process's: one at a time.
-    pub(crate) static ONE_WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    #[gpui_kit::test]
-    fn a_group_draws_in_the_sidebar_and_on_its_screen(cx: &mut TestAppContext) {
-        let _one = ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("ideae-group-test-{}", std::process::id()));
-        // SAFETY: set before anything of the app reads them. A state of its
-        // own and no daemon: the test is no window of the app in use.
-        unsafe {
-            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
-            std::env::set_var("IDEAE_NO_DAEMON", "1");
-        }
-        // The group comes from a saved state, as after a restart; with a
-        // project in it the app does not open the directory it runs in.
-        let variant = |variant: u32, note: &str| TaskState {
-            path: dir.join(format!("fix-login-{variant}")),
-            branch: super::branch_for("fix-login-x1", variant),
-            title: "Fix login".into(),
-            group: "fix-login-x1".into(),
-            variant,
-            note: note.into(),
-            prompt: "Users cannot log in with a plus in their address.".into(),
-            created: crate::state::now() - 300,
-            last_active: crate::state::now(),
-            ..Default::default()
-        };
-        let other = TaskState { path: dir.join("other"), branch: "other".into(), title: "Something else".into(), ..Default::default() };
-        let mut tasks = vec![variant(1, ""), variant(2, "the smallest patch that works"), variant(3, ""), other];
-        tasks[0].check = Some(super::Run { seconds: 4.2, output: "ok".into(), ..super::Run::new("cargo test", super::RunState::Passed) });
-        let saved = State { projects: vec![ProjectState {
-            path: dir.join("repo"),
-            tasks,
-            check: "cargo test".into(),
-            check_auto: true,
-            // What the judge said before the restart.
-            verdicts: [("fix-login-x1".to_string(), super::Run { state: super::RunState::Passed, output: "B is the one.\n\nKEEP: B".into(), ..super::Run::new("", super::RunState::Passed) })].into(),
-            ..Default::default()
-        }], ..Default::default() };
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_cn::init(cx);
-            crate::theme::init(cx);
-        });
-        let (handle, workspace) = cx.update(|cx| {
-            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
-            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
-        });
-        cx.update(|cx| {
-            workspace.update(cx, |w, _| {
-                assert_eq!(w.projects.len(), 1, "the saved project and no other");
-                assert!(w.judges.contains_key("fix-login-x1") && w.judged.contains("fix-login-x1"), "the verdict is back, and not asked for again");
-                assert!(w.checks.get(&dir.join("fix-login-1")).is_some_and(|run| run.what == "cargo test"), "and the check's result");
-                w.variant_info.insert(
-                    dir.join("fix-login-2"),
-                    VariantInfo { files: 2, additions: 14, deletions: 3, tokens: 38_400, answer: "Escaped the plus in the address parser.".into(), ..Default::default() },
-                );
-                w.touched.insert(dir.join("fix-login-1"), ["src/auth.rs".to_string()].into());
-                w.touched.insert(dir.join("fix-login-2"), ["src/auth.rs".to_string(), "src/parse.rs".to_string()].into());
-                w.find_shared();
-                w.active_group = Some("fix-login-x1".into());
-            });
-        });
-        cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-            for id in ["group-send", "group-another", "group-stop", "group-discard", "group-run", "group-run-auto", "group-judge"] {
-                // Some are below the fold: the judge's opinion makes the screen long.
-                assert!(window.try_find(id).is_some(), "{id} on the group's screen");
-            }
-            assert!(window.find("judge-tell").visible(), "the restored opinion, with its pick to send on");
-            for ti in 0..3usize {
-                assert!(window.try_find(("variant-keep", ti)).is_some(), "Keep of variant {ti}");
-            }
-            assert!(window.try_find(("variant-keep", 3usize)).is_none(), "the other task is no variant");
-
-            // The dialog of a new task: more than one variant is a click.
-            workspace.update(cx, |w, cx| w.new_task_dialog(0, window, cx));
-            window.render_frame(cx);
-            assert!(window.find("create-task").visible());
-            window.click(("variants", 3usize), cx);
-            assert!(window.find("create-task").visible() && window.find(("variants", 3usize)).visible());
-        })
-        .unwrap();
-        workspace.update(cx, |w, cx| {
-            assert_eq!(w.members("fix-login-x1").len(), 3);
-            assert!(w.group_settled("fix-login-x1", cx), "none of them runs");
-            assert_eq!(w.group_summary("fix-login-x1", cx), ("0 of 3 done".to_string(), false));
-            // One variant deleted by hand, then another: what is left is a task like any other.
-            w.projects[0].tasks.remove(0);
-            w.dissolve_lonely_groups();
-            assert_eq!(w.members("fix-login-x1").len(), 2);
-            w.projects[0].tasks.remove(0);
-            w.dissolve_lonely_groups();
-            assert!(w.projects[0].tasks.iter().all(|t| t.group.is_empty()) && w.active_group.is_none());
-        });
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn names_and_prompts() {
-        assert_eq!((letter(1), letter(3)), ("A".to_string(), "C".to_string()));
-        assert_eq!(branch_for("fix-login-x1y2", 2), "fix-login-x1y2-b");
-        assert_eq!(full_prompt("Fix it.\n", ""), "Fix it.\n");
-        assert_eq!(full_prompt("Fix it.\n", " With the smallest patch. "), "Fix it.\n\nWith the smallest patch.");
-        assert_eq!((tokens(950), tokens(38_400), tokens(1_250_000)), ("950".to_string(), "38k".to_string(), "1.2M".to_string()));
-        assert_eq!((span(40), span(250), span(3900)), ("40s".to_string(), "4m".to_string(), "1h 5m".to_string()));
-    }
-
-    #[test]
-    fn the_judge_picks_by_its_last_line() {
-        let printed = r#"{"type":"result","result":"B is the one.\n\nKEEP: B\n","usage":{"input_tokens":1200,"cache_creation_input_tokens":300,"cache_read_input_tokens":9000,"output_tokens":80}}"#;
-        assert_eq!(crate::agents::claude::json_answer(printed), ("B is the one.\n\nKEEP: B".to_string(), 1580), "the answer, and what it took: not what was read from the cache again");
-        assert_eq!(crate::agents::claude::json_answer("Plain words.\n"), ("Plain words.".to_string(), 0), "an agent that prints no JSON");
-        assert_eq!(judge_pick("**KEEP: C**").as_deref(), Some("C"));
-        assert_eq!(super::without_keep("B is the one.\n\nKEEP: B\n"), "B is the one.");
-        assert_eq!(super::without_keep("No verdict."), "No verdict.");
-        assert_eq!(judge_pick("B is the one.\n\nKEEP: B\n").as_deref(), Some("B"));
-        assert_eq!(judge_pick("`KEEP: A`").as_deref(), Some("A"));
-        assert_eq!(judge_pick("Neither.\nKEEP: none"), None);
-        assert_eq!(judge_pick("No verdict."), None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_judge_is_given_the_task_each_diff_and_the_check() {
-        let dir = std::env::temp_dir().join(format!("ideae-brief-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("out")).unwrap();
-        let script = "git init -q -b main repo && cd repo && git config user.email t@t && git config user.name t \
-            && echo one > f.txt && git add f.txt && git commit -qm base && echo two >> f.txt && echo fresh > new.txt";
-        assert!(std::process::Command::new("sh").arg("-c").arg(script).current_dir(&dir).status().unwrap().success());
-        let variant = Judged {
-            letter: "B".into(),
-            path: dir.join("repo"),
-            base: "HEAD".into(),
-            note: "the smallest patch".into(),
-            check: Some(("make test".into(), "failed with exit 1 after 2.0 s".into(), "test login ... FAILED".into())),
-            site: None,
-            who: None,
-        };
-        let brief = judge_brief("Fix the login.", &[variant], &dir.join("out"));
-        for part in ["<task>\nFix the login.\n</task>", "Variant B", "the smallest patch", "`make test` failed with exit 1", "test login ... FAILED", "KEEP: A"] {
-            assert!(brief.contains(part), "{part} in {brief}");
-        }
-        let diff = std::fs::read_to_string(dir.join("out/B.diff")).unwrap();
-        assert!(diff.contains("+two") && diff.contains("new file new.txt:\nfresh"), "the change and the new file: {diff}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_run_gives_its_output_and_how_it_went_and_can_be_stopped() {
-        let slot = RunSlot::default();
-        let (state, _, output) = run_captured(shell("cat; echo out; echo err >&2; exit 3"), Some("typed\n".into()), &slot);
-        assert_eq!(state, RunState::Failed(3));
-        assert!(output.contains("typed") && output.contains("out") && output.contains("err"), "{output}");
-        assert_eq!(run_captured(shell("true"), None, &slot).0, RunState::Passed);
-        assert_eq!(tail("a\nb\nc\n", 2), "b\nc");
-
-        // Stopped with what it started: the sleep under the shell too.
-        let running = slot.clone();
-        let run = std::thread::spawn(move || run_captured(shell("sleep 30 & wait"), None, &running));
-        let started = std::time::Instant::now();
-        while slot.lock().unwrap().is_none() {
-            assert!(started.elapsed() < std::time::Duration::from_secs(5));
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        end_run(&slot);
-        let (state, seconds, _) = run.join().unwrap();
-        assert!(state == RunState::Stopped && seconds < 10., "{state:?} after {seconds}s");
-    }
-
-    /// A task in two variants on a real repository, all the way: made from
-    /// one commit, checked, judged (by a stand-in that answers as Claude
-    /// Code would), one kept, tried once more, then all discarded. The
-    /// agents' part is played by the hook events they would send.
-    ///
-    /// With real terminals and git, it takes its time and now and then
-    /// more: run when variants change, `cargo test -- --ignored two_variants`.
-    #[cfg(unix)]
-    #[gpui_kit::test]
-    #[ignore]
-    fn two_variants_from_the_prompt_to_the_one_kept(cx: &mut TestAppContext) {
-        use crate::agent::HookEvent;
-        use std::os::unix::fs::PermissionsExt as _;
-        let _one = ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-        // The tasks' terminals are real: their threads wake the app when they like.
-        cx.executor().allow_parking();
-        let dir = std::env::temp_dir().join(format!("ideae-scenario-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("bin")).unwrap();
-        let sh = |at: &std::path::Path, script: &str| {
-            assert!(std::process::Command::new("sh").arg("-ec").arg(script).current_dir(at).status().unwrap().success(), "{script}");
-        };
-        let git = |at: &std::path::Path, args: &[&str]| {
-            String::from_utf8_lossy(&std::process::Command::new("git").args(args).current_dir(at).output().unwrap().stdout).trim().to_string()
-        };
-        sh(&dir, "git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; \
-            printf '[[service]]\\nname = \"web\"\\ncommand = \"sleep 30\"\\nport = 43100\\nurl = \"http://localhost:{port}/\"\\n' > .ideae.toml; \
-            git add f.txt .ideae.toml; git commit -qm base");
-        let repo = dir.join("repo").canonicalize().unwrap();
-        // The judge: what it is told goes to a file, and it answers as asked.
-        let judge = dir.join("bin/claude");
-        std::fs::write(&judge, format!("#!/bin/sh\ncat > '{}'\nprintf 'B does it with less.\\n\\nKEEP: B\\n'\n", dir.join("told.txt").display())).unwrap();
-        std::fs::set_permissions(&judge, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        // SAFETY: set before anything of the app reads them.
-        unsafe {
-            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
-            std::env::set_var("IDEAE_NO_DAEMON", "1");
-        }
-        let project = ProjectState { path: repo.clone(), check: "test -f made.txt".into(), check_auto: true, ..Default::default() };
-        let saved = State { projects: vec![project], ..Default::default() };
-        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
-        crate::state::set_settings(crate::state::Settings { agent: judge.display().to_string(), agents: Vec::new(), notifications: false, pr_status: false, show_tokens: true, ..Default::default() });
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_cn::init(cx);
-            crate::theme::init(cx);
-        });
-        let (handle, workspace) = cx.update(|cx| {
-            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
-            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-            // No agent in the tasks: their terminals are plain shells.
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
-        });
-        let step = |cx: &mut TestAppContext, act: &mut dyn FnMut(&mut Workspace, &mut gpui_kit::Window, &mut gpui_kit::Context<Workspace>)| {
-            cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| act(w, window, cx))).unwrap();
-            cx.run_until_parked();
-        };
-        let hook = |task: &std::path::Path, event: &str| HookEvent { task: task.to_path_buf(), agent: None, event: event.into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, sub: Default::default(), worktree: None, call: None, plan: None };
-
-        step(cx, &mut |w, window, cx| w.create_task(0, "Fix login".into(), "Make the file.".into(), vec![String::new(), "With the smallest patch.".into()], Vec::new(), window, cx));
-        let (group, paths) = workspace.update(cx, |w, _| {
-            let tasks = &w.projects[0].work();
-            assert_eq!(tasks.len(), 2, "two variants");
-            assert!(tasks.iter().all(|t| t.busy.is_none() && t.view.is_some() && t.path.exists()), "made and started");
-            assert!(tasks[0].base == tasks[1].base && !tasks[0].base.is_empty(), "from one commit");
-            assert_eq!(w.active_group.as_deref(), Some(tasks[0].group.as_str()), "the group is in view");
-            (tasks[0].group.clone(), [tasks[0].path.clone(), tasks[1].path.clone()])
-        });
-        assert_eq!(git(&paths[1], &["rev-parse", "--abbrev-ref", "HEAD"]), format!("{group}-b"));
-
-        // A site in each: the variants serve it on ports of their own.
-        step(cx, &mut |w, window, cx| w.serve_group(&group, true, window, cx));
-        workspace.update(cx, |w, cx| {
-            let sites: Vec<Option<String>> = w.projects[0].work().iter().map(|t| t.view.as_ref().unwrap().read(cx).site()).collect();
-            assert_eq!(sites, [Some("http://localhost:43200/".to_string()), Some("http://localhost:43300/".to_string())]);
-            assert!(w.projects[0].work().iter().all(|t| t.view.as_ref().unwrap().read(cx).running_services(cx).len() == 1), "served in each");
-        });
-        step(cx, &mut |w, window, cx| w.serve_group(&group, false, window, cx));
-        workspace.update(cx, |w, cx| {
-            assert!(w.projects[0].work().iter().all(|t| t.view.as_ref().unwrap().read(cx).running_services(cx).is_empty()), "and stopped");
-        });
-
-        // The agents work: A changes a line and makes the file, B only makes the file.
-        sh(&paths[0], "echo two >> f.txt; echo a > made.txt");
-        sh(&paths[1], "echo b > made.txt");
-        step(cx, &mut |w, window, cx| {
-            w.on_hook(hook(&paths[0], "UserPromptSubmit"), window, cx);
-            w.on_hook(hook(&paths[1], "UserPromptSubmit"), window, cx);
-            w.on_hook(hook(&paths[0], "Stop"), window, cx);
-            assert!(!w.group_settled(&group, cx) && w.judges.is_empty(), "B still works: nothing is judged");
-        });
-        // The last one stops: the project's check runs in each, then the judge reads them.
-        step(cx, &mut |w, window, cx| w.on_hook(hook(&paths[1], "Stop"), window, cx));
-        // Checks and the judge run on threads of their own: wait for them.
-        for _ in 0..1000 {
-            if workspace.update(cx, |w, _| w.judges.get(&group).is_some_and(|run| run.is_over())) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            cx.run_until_parked();
-        }
-        workspace.update(cx, |w, cx| {
-            assert!(w.group_settled(&group, cx));
-            for path in &paths {
-                assert_eq!(w.checks.get(path).map(|run| run.state), Some(RunState::Passed), "the check in {}", path.display());
-            }
-            let verdict = w.judges.get(&group).expect("a verdict");
-            assert_eq!((verdict.state, judge_pick(&verdict.output).as_deref()), (RunState::Passed, Some("B")), "{}", verdict.output);
-        });
-        let told = std::fs::read_to_string(dir.join("told.txt")).unwrap();
-        for part in ["Make the file.", "Variant A", "Variant B", "With the smallest patch.", "`test -f made.txt` passed"] {
-            assert!(told.contains(part), "{part} in what the judge was told:\n{told}");
-        }
-        // What was found out is in the state: there after a restart.
-        workspace.update(cx, |w, cx| {
-            let saved = w.snapshot(cx);
-            assert!(saved.projects[0].verdicts.get(&group).is_some_and(|run| run.output.contains("KEEP: B")));
-            assert!(saved.projects[0].tasks.iter().filter(|t| !t.main).all(|t| t.check.as_ref().is_some_and(|run| run.state == RunState::Passed)));
-        });
-        // What an agent has used is known: its task shows how full its context is, the title what the day took.
-        workspace.update(cx, |w, cx| {
-            let limits = vec![crate::meter::Limit { name: "5h".into(), used: 23., resets: crate::state::now() + 3600 }, crate::meter::Limit { name: "7d".into(), used: 41., resets: 1 }];
-            let used = crate::usage::Usage { context: 170_000, recent: 495_000, limits, limits_at: 1, ..Default::default() };
-            w.usage.insert(paths[0].clone(), (None, used));
-            let _ = w.recount_usage();
-            cx.notify();
-        });
-        // The screen draws with all of it on.
-        cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-            assert!(window.find("group-judge").visible());
-            assert!(window.find("tokens-day").visible() && window.find("context-dial").visible());
-            assert!(window.find("plan-limits").visible(), "the plan's limits by it");
-            assert!(window.find("compare-A-B").visible(), "the pair, by the files changed");
-        })
-        .unwrap();
-        workspace.update(cx, |w, _| {
-            let names: Vec<Vec<String>> = w.limits().into_iter().map(|(_, limits)| limits.into_iter().map(|l| l.name).collect()).collect();
-            assert_eq!(names, [["5h"]], "a window past its reset left out");
-        });
-        use gpui_kit::component::WindowExt as _;
-        // A against B: they differ in what they made, and the diff of that opens.
-        step(cx, &mut |w, window, cx| w.compare_variants(&paths[0], &paths[1], window, cx));
-        for _ in 0..500 {
-            if cx.update_window(handle.into(), |_, window, cx| window.has_active_dialog(cx)).unwrap() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            cx.run_until_parked();
-        }
-        cx.update_window(handle.into(), |_, window, cx| {
-            assert!(window.has_active_dialog(cx), "the comparison is shown");
-            window.render_frame(cx);
-            window.close_all_dialogs(cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-
-        // From A to B on a chip: the file open in A is the one B shows, and the changes stay the changes.
-        step(cx, &mut |w, window, cx| {
-            w.switch(&paths[0], window, cx);
-            let file = paths[0].join("f.txt");
-            w.active_view().unwrap().update(cx, |t, cx| t.open_file(file, 1, window, cx));
-        });
-        step(cx, &mut |w, window, cx| w.switch_variant(&paths[1], window, cx));
-        workspace.update(cx, |w, cx| {
-            assert_eq!(w.active.as_deref(), Some(paths[1].as_path()));
-            let place = w.active_view().unwrap().read(cx).shown_place(cx).expect("a file in front");
-            assert_eq!((place.0, place.1.as_str()), (false, "f.txt"), "B's own f.txt");
-        });
-        step(cx, &mut |w, window, cx| {
-            w.active_view().unwrap().update(cx, |t, cx| t.show_view(1, window, cx));
-            w.switch_variant(&paths[0], window, cx);
-        });
-        workspace.update(cx, |w, cx| assert_eq!(w.active_view().unwrap().read(cx).shown_view(), 1, "A's changes"));
-
-        // A's history draws, with what narrows it and what can be done with a commit.
-        step(cx, &mut |w, window, cx| w.active_view().unwrap().update(cx, |t, cx| t.show_view(2, window, cx)));
-        for _ in 0..300 {
-            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx)).unwrap();
-            cx.run_until_parked();
-            if cx.update_window(handle.into(), |_, window, _| window.try_find("commit-pick").is_some()).unwrap() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        cx.update_window(handle.into(), |_, window, _| {
-            for id in ["history-branch", "commit-pick", "commit-revert", "commit-task", "commit-compare"] {
-                assert!(window.find(id).visible(), "{id}");
-            }
-        })
-        .unwrap();
-
-        // Presenting with A alone: B leaves the window, and what it asks meanwhile is told at the end.
-        step(cx, &mut |w, window, cx| {
-            w.switch(&paths[1], window, cx);
-            w.present([paths[0].clone()].into(), window, cx);
-        });
-        workspace.update(cx, |w, _| {
-            let (a, b) = (w.find(&paths[0]).unwrap(), w.find(&paths[1]).unwrap());
-            assert!(w.shows(a.0, a.1) && !w.shows(b.0, b.1));
-            assert_eq!(w.active.as_deref(), Some(paths[0].as_path()), "the task in hand was not one to show");
-        });
-        step(cx, &mut |w, window, cx| {
-            w.on_hook(hook(&paths[1], "UserPromptSubmit"), window, cx);
-            w.on_hook(hook(&paths[1], "Stop"), window, cx);
-        });
-        cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-            assert!(window.find("presenting").visible(), "that it is on, and the way out");
-            assert_eq!(crate::zoom::scale(cx), 1.25, "text of the size for an audience");
-            assert_eq!(crate::zoom::current(cx).terminal, None, "the terminals drawn larger, their own size not taken for a new choice");
-            assert!(window.find("sidebar-rail").visible() && window.try_find("sidebar-peek").is_none(), "the tasks as a rail, their names out of sight");
-            assert!(crate::workspace::present::on());
-            assert!(window.try_find("tokens-day").is_none(), "what the agents took is not for the audience");
-            assert!(window.try_find("plan-limits").is_none());
-        })
-        .unwrap();
-        workspace.update(cx, |w, cx| {
-            let saved = w.snapshot(cx);
-            assert_eq!(saved.presenting.map(|p| p.kept), Some(vec![paths[0].clone()]), "on again after a restart");
-        });
-        step(cx, &mut |w, window, cx| w.end_presentation(window, cx));
-        workspace.update(cx, |w, _| {
-            let b = w.find(&paths[1]).unwrap();
-            assert!(!w.is_presenting() && w.shows(b.0, b.1));
-        });
-        cx.update(|cx| {
-            assert_eq!(crate::zoom::scale(cx), 1., "and of your own size again");
-            assert_eq!(crate::zoom::current(cx).terminal, None);
-        });
-        assert!(!crate::workspace::present::on());
-        // Dragged narrow, the sidebar is a rail; the whole of it opens over the task, with the way back.
-        workspace.update(cx, |w, cx| {
-            (w.sidebar_rail, w.sidebar_peek) = (true, true);
-            cx.notify();
-        });
-        cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-            for id in ["sidebar-rail", "sidebar-peek"] {
-                assert!(window.find(id).visible(), "{id}");
-            }
-        })
-        .unwrap();
-        // What the rail says of a task whose agent does not run.
-        workspace.update(cx, |w, cx| {
-            let (pi, ti) = w.find(&paths[0]).unwrap();
-            let view = w.projects[pi].tasks[ti].view.take();
-            w.projects[pi].tasks[ti].starred = true;
-            // On the rail itself: what goes on in a line, the figures in another.
-            assert_eq!(w.rail_doing(pi, ti, cx), None, "paused is the sign before its name: no line of its own");
-            assert_eq!(w.rail_figures(pi, ti, cx).into_iter().map(|(figure, _)| figure).collect::<Vec<_>>(), ["★"]);
-            w.projects[pi].tasks[ti].starred = false;
-            w.projects[pi].tasks[ti].view = view;
-        });
-        workspace.update(cx, |w, cx| {
-            (w.sidebar_rail, w.sidebar_peek) = (false, false);
-            cx.notify();
-        });
-        // Spaces: the project is sorted into one; in another nothing of it is in the window or told, in all of them it is back.
-        step(cx, &mut |w, window, cx| {
-            let space = |id: &str, name: &str| crate::workspace::spaces::Space { id: id.into(), name: name.into(), ..Default::default() };
-            w.set_spaces(vec![space("w", "Work"), space("h", "Home")], window, cx);
-            w.set_project_space(0, Some("w".into()), window, cx);
-            w.switch(&paths[0], window, cx);
-            w.switch_space(Some("w".into()), window, cx);
-        });
-        workspace.update(cx, |w, cx| {
-            assert!(w.in_space(0) && w.active.as_deref() == Some(paths[0].as_path()), "its own space: as before");
-            assert_eq!(w.waiting_elsewhere(cx), 0);
-        });
-        step(cx, &mut |w, window, cx| w.switch_space(Some("h".into()), window, cx));
-        step(cx, &mut |w, window, cx| {
-            w.on_hook(hook(&paths[1], "UserPromptSubmit"), window, cx);
-            w.on_hook(hook(&paths[1], "Stop"), window, cx);
-        });
-        workspace.update(cx, |w, cx| {
-            let b = w.find(&paths[1]).unwrap();
-            assert!(!w.in_space(0) && !w.shows(b.0, b.1) && w.active.is_none(), "another space: its task left the window");
-            assert!(w.waiting_elsewhere(cx) >= 1, "that one waits there is a number by the switch");
-            assert_eq!(w.usage_shown.tokens, 0, "what its agents took is not this space's");
-            let saved = w.snapshot(cx);
-            assert_eq!((saved.space.as_deref(), saved.projects[0].space.as_deref()), (Some("Home"), Some("Work")), "by name, for older versions");
-            assert_eq!((saved.space_id.as_deref(), saved.projects[0].space_id.as_deref()), (Some("h"), Some("w")));
-            assert!(!saved.tells_of(&paths[1]), "nor is it told of with the window closed");
-            assert!(crate::sysmon::OUT_OF_WINDOW.lock().unwrap().contains(&paths[1].display().to_string()), "nor named in the load readout");
-            let long = crate::workspace::spaces::Space { name: "Client".into(), icon: "CLIENT".into(), color: 2, ..Default::default() };
-            assert_eq!((long.mark(), crate::workspace::spaces::Space { name: "home".into(), ..Default::default() }.mark()), ("CLI".to_string(), "H".to_string()));
-        });
-        cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-            assert!(window.find("space-switch").visible());
-        })
-        .unwrap();
-        // Renamed, the space keeps its projects; removed, they are in none and in every one.
-        step(cx, &mut |w, window, cx| {
-            let space = |id: &str, name: &str| crate::workspace::spaces::Space { id: id.into(), name: name.into(), ..Default::default() };
-            w.set_spaces(vec![space("w", "Job"), space("h", "Home")], window, cx);
-        });
-        workspace.update(cx, |w, cx| {
-            assert_eq!(w.projects[0].space.as_deref(), Some("w"));
-            assert_eq!(w.snapshot(cx).projects[0].space.as_deref(), Some("Job"), "its name follows");
-        });
-        step(cx, &mut |w, window, cx| w.switch_space(None, window, cx));
-        workspace.update(cx, |w, _| assert!(w.in_space(0) && w.active.is_some(), "all of them: a task is in hand again"));
-        step(cx, &mut |w, window, cx| w.set_spaces(Vec::new(), window, cx));
-        workspace.update(cx, |w, cx| {
-            assert!(w.projects[0].space.is_none() && w.space.is_none() && w.snapshot(cx).tells_of(&paths[1]));
-            assert!(crate::sysmon::OUT_OF_WINDOW.lock().unwrap().is_empty(), "all in the window: all named");
-        });
-        step(cx, &mut |w, window, cx| w.spaces_dialog(window, cx));
-        cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-            assert!(window.find("space-add").visible());
-            assert!(window.try_find("space-projects").is_none(), "no spaces: nothing to sort the projects into");
-            window.close_all_dialogs(cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        // A theme gone to in the list is drawn at once and is the one set; the list itself draws.
-        step(cx, &mut |w, window, cx| w.use_theme("Gruvbox", window, cx));
-        cx.update(|cx| assert_eq!((crate::theme::family(cx), crate::state::settings().theme.as_str()), ("Gruvbox", "Gruvbox")));
-        step(cx, &mut |w, window, cx| w.theme_picker(window, cx));
-        cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-            assert!(window.has_active_dialog(cx));
-            window.close_all_dialogs(cx);
-        })
-        .unwrap();
-        step(cx, &mut |w, window, cx| w.use_theme("Ayu", window, cx));
-        // The question of what to leave in the window draws, with its way on.
-        step(cx, &mut |w, window, cx| w.presentation_dialog(window, cx));
-        cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-            assert!(window.find("present-go").visible());
-            window.close_all_dialogs(cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-
-        // B is kept: A goes, parked; B gets the clean branch name.
-        step(cx, &mut |w, window, cx| w.settle_group(&group, Some(&paths[1]), &super::pushed_of(&w.member_paths(&group)), window, cx));
-        workspace.update(cx, |w, _| {
-            let tasks = &w.projects[0].work();
-            assert_eq!(tasks.len(), 1, "only the one kept");
-            assert!(tasks[0].path == paths[1] && tasks[0].group.is_empty() && tasks[0].branch == group, "a task of its own on {}", tasks[0].branch);
-            assert_eq!(w.active.as_deref(), Some(paths[1].as_path()));
-            assert!(w.judges.is_empty() && w.checks.is_empty(), "nothing of the group is left");
-        });
-        assert!(!paths[0].exists() && git(&paths[1], &["rev-parse", "--abbrev-ref", "HEAD"]) == group);
-        let parked = git(&repo, &["for-each-ref", "--format=%(refname)", crate::git::PARKED]);
-        assert!(parked.ends_with(&format!("-{group}/a")), "A is parked: {parked}");
-        assert!(git(&repo, &["show", "--stat", "--format=", &parked]).contains("made.txt"), "with its uncommitted work");
-
-        // One more try at it: the kept one becomes A again, and the new one
-        // gets a letter whose directory is free (B's is the kept one's).
-        step(cx, &mut |w, window, cx| w.add_variant(&paths[1], "Make the file.".into(), "Another way.".into(), String::new(), window, cx));
-        let third = workspace.update(cx, |w, _| {
-            let tasks = &w.projects[0].work();
-            assert_eq!(tasks.len(), 2, "the kept one and the new one");
-            assert!(tasks[0].path == paths[1] && tasks[0].variant == 1 && tasks[0].view.is_some(), "the kept one is there, running");
-            assert!(tasks[1].branch == format!("{group}-c") && tasks[1].busy.is_none() && tasks[1].path.exists(), "the new one is {}", tasks[1].branch);
-            tasks[1].path.clone()
-        });
-
-        // None of them after all.
-        step(cx, &mut |w, window, cx| w.settle_group(&group, None, &super::pushed_of(&w.member_paths(&group)), window, cx));
-        workspace.update(cx, |w, _| assert!(w.projects[0].work().is_empty() && w.active_group.is_none()));
-        assert!(!paths[1].exists() && !third.exists());
-        assert_eq!(git(&repo, &["for-each-ref", "--format=%(refname)", crate::git::PARKED]).lines().count(), 3, "all three parked");
-        assert_eq!(git(&repo, &["worktree", "list", "--porcelain"]).matches("worktree ").count(), 1, "only the main checkout is left");
-
-        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(repo.with_file_name("repo.worktrees"));
-    }
-
-    /// The tasks open in the last run: the one in view with the window,
-    /// the others right after, and all of them open to a save in between.
-    #[cfg(unix)]
-    #[gpui_kit::test]
-    #[ignore]
-    fn the_tasks_of_the_last_run_come_back_after_the_one_in_view(cx: &mut TestAppContext) {
-        let _one = ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-        cx.executor().allow_parking();
-        let dir = std::env::temp_dir().join(format!("ideae-restore-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = "git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; \
-            git commit -qm base; git worktree add -q ../repo.worktrees/other -b other";
-        assert!(std::process::Command::new("sh").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success());
-        let repo = dir.join("repo").canonicalize().unwrap();
-        let other = repo.with_file_name("repo.worktrees").join("other");
-        // SAFETY: set before anything of the app reads them.
-        unsafe {
-            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
-            std::env::set_var("IDEAE_NO_DAEMON", "1");
-        }
-        let tasks = vec![
-            // With a file open, which asks for the keyboard as it is restored.
-            TaskState {
-                path: repo.clone(),
-                branch: "main".into(),
-                main: true,
-                open: true,
-                session: crate::state::TaskSession {
-                    tabs: vec![
-                        crate::state::TabSession { kind: "agent".into(), ..Default::default() },
-                        crate::state::TabSession { kind: "file".into(), path: Some("f.txt".into()), ..Default::default() },
-                    ],
-                    left_active: Some(1),
-                    ..Default::default()
-                },
-                seen_at: 100,
-                ..Default::default()
-            },
-            TaskState { path: other.clone(), branch: "other".into(), title: "Other".into(), open: true, ..Default::default() },
-        ];
-        let saved = State { projects: vec![ProjectState { path: repo.clone(), tasks, ..Default::default() }], active_task: Some(other.clone()), ..Default::default() };
-        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
-        crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, ..Default::default() });
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_cn::init(cx);
-            crate::theme::init(cx);
-        });
-        let (handle, workspace) = cx.update(|cx| {
-            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
-            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-            let opened = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window");
-            // Before anything else runs: as the first frame finds it.
-            opened.1.update(cx, |w, cx| {
-                assert_eq!(w.active.as_deref(), Some(other.as_path()));
-                let loaded: Vec<bool> = w.projects[0].tasks.iter().map(|t| t.view.is_some()).collect();
-                assert_eq!((loaded, w.restoring.clone()), (vec![false, true], vec![repo.clone()]), "the one in view, the other to come");
-                assert!(w.snapshot(cx).projects[0].tasks.iter().all(|t| t.open), "a save now keeps both open");
-            });
-            opened
-        });
-        cx.run_until_parked();
-        workspace.update(cx, |w, _| {
-            assert!(w.restoring.is_empty() && w.projects[0].tasks.iter().all(|t| t.view.is_some()), "both back");
-            assert_eq!(w.active.as_deref(), Some(other.as_path()));
-        });
-        // The keyboard is still with the task in view, not with the file of the one that came after.
-        cx.update_window(handle.into(), |_, window, cx| {
-            let views: Vec<_> = workspace.read(cx).projects[0].tasks.iter().map(|t| t.view.clone().unwrap()).collect();
-            let focused: Vec<bool> = views.iter().map(|view| view.read(cx).front_tab_has_focus(window, cx)).collect();
-            assert_eq!(focused, [false, true], "the main checkout restored later, the task in view");
-        })
-        .unwrap();
-        // What the daemon heard before is told again on connect: new only
-        // when it came after the task was last looked at.
-        let hook = |event: &str, replayed: Option<u64>| crate::agent::HookEvent { task: repo.clone(), agent: None, event: event.into(), message: None, kind: None, file: None, said: None, replayed, session: None, guessed: false, sub: Default::default(), worktree: None, call: None, plan: None };
-        let unseen_after = |cx: &mut TestAppContext, event: crate::agent::HookEvent| {
-            cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.on_hook(event, window, cx))).unwrap();
-            workspace.update(cx, |w, cx| w.projects[0].tasks[0].view.as_ref().unwrap().read(cx).unseen)
-        };
-        assert!(!unseen_after(cx, hook("Stop", Some(90))), "a turn that ended before the last look");
-        unseen_after(cx, hook("UserPromptSubmit", None));
-        assert!(unseen_after(cx, hook("Stop", Some(200))), "one that ended after it");
-        workspace.update(cx, |w, cx| assert_eq!(w.snapshot(cx).projects[0].tasks[0].seen_at, 100, "the last look is kept"));
-        workspace.update(cx, |w, cx| {
-            for view in w.views() {
-                view.update(cx, |t, cx| t.shut_down(cx));
-            }
-        });
-        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
+/// The group of variants' screen: what it shows of each, the checks and judges run in them, what to tell them all.
+pub(crate) struct Groups {
+    /// What the group's screen shows of each variant, by worktree path.
+    pub variant_info: std::collections::HashMap<PathBuf, VariantInfo>,
+    /// Variants whose agent's answer is shown whole on the group's screen.
+    pub(super) whole_answers: std::collections::HashSet<PathBuf>,
+    /// The command run in every variant of the group in view, how it went
+    /// in each, and what runs it.
+    pub check_command: Entity<InputState>,
+    pub(super) checks: std::collections::HashMap<PathBuf, Run>,
+    pub(super) check: Option<Check>,
+    /// Groups whose check waits for the one that runs: (group, command,
+    /// whether the judge follows).
+    pub(super) check_queue: Vec<(String, String, bool)>,
+    /// What the judge said of each group; the judges that run; the groups
+    /// it was asked about by itself already; and those that changed since
+    /// it spoke.
+    pub(super) judges: std::collections::HashMap<String, Run>,
+    pub(super) judging: std::collections::HashMap<String, (RunSlot, Task<()>)>,
+    pub(super) judged: std::collections::HashSet<String>,
+    pub(super) stale_verdicts: std::collections::HashSet<String>,
+    pub(super) read_variants_again: Option<bool>,
+    /// A picture of each variant's site, taken when the judge looked: by
+    /// worktree path.
+    pub(super) shots: std::collections::HashMap<PathBuf, PathBuf>,
+    pub(super) reading_variants: bool,
+    /// What to tell every agent of the group in view.
+    pub group_message: Entity<InputState>,
 }
+
+impl Groups {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        Self {
+            group_message: {
+                let message = cx.new(|cx| InputState::new(window, cx).placeholder("To every variant: \"also cover it with a test\""));
+                cx.subscribe_in(&message, window, |this, message, event: &InputEvent, window, cx| {
+                    let (InputEvent::PressEnter { .. }, Some(group)) = (event, this.active_group.clone()) else { return };
+                    let text = message.read(cx).value().trim().to_string();
+                    if !text.is_empty() {
+                        message.update(cx, |input, cx| input.set_value("", window, cx));
+                        this.message_group(&group, text, window, cx);
+                    }
+                })
+                .detach();
+                message
+            },
+            check_command: {
+                let command = cx.new(|cx| InputState::new(window, cx).placeholder("Run in every variant: cargo test, npm run bench…"));
+                cx.subscribe_in(&command, window, |this, command, event: &InputEvent, window, cx| {
+                    let (InputEvent::PressEnter { .. }, Some(group)) = (event, this.active_group.clone()) else { return };
+                    let line = command.read(cx).value().trim().to_string();
+                    if !line.is_empty() {
+                        if let Some(&(pi, _)) = this.members(&group).first() {
+                            this.projects[pi].check = line.clone();
+                        }
+                        this.run_in_group(&group, line, false, window, cx);
+                    }
+                })
+                .detach();
+                command
+            },
+            variant_info: Default::default(),
+            whole_answers: Default::default(),
+            checks: Default::default(),
+            check: Default::default(),
+            check_queue: Default::default(),
+            judges: Default::default(),
+            judging: Default::default(),
+            judged: Default::default(),
+            stale_verdicts: Default::default(),
+            read_variants_again: Default::default(),
+            shots: Default::default(),
+            reading_variants: Default::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -206,7 +206,7 @@ impl Workspace {
 
     /// Delete…: asked first. Archive keeps a chat; this does not.
     pub fn delete_chat_dialog(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((pi, ti)) = self.find(path).filter(|&(pi, ti)| self.projects[pi].chats && self.projects[pi].tasks[ti].busy.is_none()) else { return };
+        let Some((pi, ti)) = self.find(path).filter(|&(pi, ti)| self.projects[pi].chats && self.projects[pi].tasks[ti].live.busy.is_none()) else { return };
         let title = self.projects[pi].tasks[ti].label();
         let (this, path) = (cx.weak_entity(), path.to_path_buf());
         window.open_alert_dialog(cx, move |dialog, _, _| {
@@ -226,12 +226,12 @@ impl Workspace {
     /// The chat's agent ended, its folder moved to the system's trash, then
     /// git's record of it and its branch gone. No trash (Windows): it stays.
     pub fn delete_chat(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_chat(path) || self.find(path).is_some_and(|(pi, ti)| self.projects[pi].tasks[ti].busy.is_some()) {
+        if !self.is_chat(path) || self.entry(path).is_some_and(|t| t.live.busy.is_some()) {
             return;
         }
         self.stop(path, window, cx);
         let Some(entry) = self.entry_mut(path) else { return };
-        entry.busy = Some("deleting…".into());
+        entry.live.busy = Some("deleting…".into());
         let (branch, title) = (entry.branch.clone(), entry.label());
         cx.notify();
         let path = path.to_path_buf();
@@ -261,7 +261,7 @@ impl Workspace {
                     }
                     Err(e) => {
                         if let Some(entry) = this.entry_mut(&path) {
-                            entry.busy = None;
+                            entry.live.busy = None;
                         }
                         window.push_notification(Notification::error(e).title("The chat was not deleted"), cx);
                     }
@@ -279,7 +279,7 @@ impl Workspace {
         if !self.projects[pi].chats || entry.title != UNTITLED {
             return;
         }
-        let said = entry.view.as_ref().and_then(|v| v.read(cx).agent.said.as_ref().map(|s| s.whole.to_string()));
+        let said = entry.live.view.as_ref().and_then(|v| v.read(cx).agent.said.as_ref().map(|s| s.whole.to_string()));
         let asked = entry.prompt.clone();
         let Some(said) = said.filter(|_| self.naming_tasks.insert(path.to_path_buf())) else { return };
         let path = path.to_path_buf();
@@ -435,7 +435,7 @@ impl Workspace {
     /// with its conversation (as a question becomes a task).
     fn chat_to_task(&mut self, chat: &Path, repo: &Path, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((profile, session, chat_branch, title)) = self.chat_agent(chat) else { return };
-        let Some(pi) = self.projects.iter().position(|p| p.path == repo) else { return };
+        let Some(pi) = self.project_at(repo) else { return };
         let branch = naming::branch_name_as(&title, &self.projects[pi].values().branch);
         let base = self.projects[pi].values().base.clone();
         let task = git::task_worktree_dir(repo, &branch);
@@ -454,7 +454,7 @@ impl Workspace {
             branch: branch.clone(),
             title: title.clone(),
             last_active: state::now(),
-            busy: Some("creating…".into()),
+            live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
             prompt,
             created: state::now(),
             agent: profile.id.clone(),
@@ -489,7 +489,7 @@ impl Workspace {
                 match made {
                     Ok((told, copied, chat_branch)) => {
                         if let Some(entry) = this.entry_mut(&task) {
-                            entry.busy = None;
+                            entry.live.busy = None;
                         }
                         if let Some(told) = told {
                             window.push_notification(Notification::info(told).title("On a branch there was already").autohide(false), cx);
@@ -498,7 +498,7 @@ impl Workspace {
                         this.task_made(&task, window, cx);
                         let there = format!("a task of its own, in a worktree made for it, {}, on branch {}; you may change files here", task.display(), this.entry_mut(&task).map(|e| e.branch.clone()).unwrap_or_default());
                         let told = told_moved(&from, &name, &there, &copied, &files_dest(&task, &chat_branch));
-                        if let Some(view) = this.entry_mut(&task).and_then(|e| e.view.clone()) {
+                        if let Some(view) = this.entry_mut(&task).and_then(|e| e.live.view.clone()) {
                             view.update(cx, |t, cx| t.queue_prompt(told, true, window, cx));
                         }
                         this.chat_gone(&from, format!("{name}: {title}"), window, cx);
@@ -529,7 +529,7 @@ impl Workspace {
             let copied = cx.background_spawn(async move { copy_files(&dir, &files, &to) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 // By its path: the list may have changed meanwhile.
-                let Some(pi) = this.projects.iter().position(|p| p.path == root) else { return };
+                let Some(pi) = this.project_at(&root) else { return };
                 let there = "a question asked in its main checkout, beside the project's own agent, which goes on with its work there: change files only when asked to".to_string();
                 let mut told = told_moved(&from, &name, &there, &copied, &dest);
                 // Its conversation not carried (its id never came): what it was asked, at least.
@@ -552,155 +552,9 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod ui_tests {
-    /// Chats are tasks of a project the window never shows as one: not in
-    /// the Spaces dialog, Settings' layers, the project in hand, a project's
-    /// commands; a chat of All is seen there alone, dragged onto a space it
-    /// is of that space. Its git is out of sight, its agent's git stops at
-    /// its folder, its automation never runs.
-    #[gpui_kit::test]
-    fn a_chat_is_no_project_and_is_dragged_into_a_space(cx: &mut gpui_kit::TestAppContext) {
-        use crate::state::{ProjectState, State, TaskState};
-        use crate::workspace::Workspace;
-        use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
-        use gpui_kit::{AppContext as _, Bounds, MouseButton, Point, WindowBounds, WindowOptions, px, size};
-        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("ideae-chats-ui-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        // SAFETY: set before anything of the app reads them, one window at a time.
-        unsafe {
-            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
-            std::env::set_var("IDEAE_NO_DAEMON", "1");
-        }
-        let (repo, chats) = (dir.join("repo"), dir.join("chats"));
-        let worktrees = crate::git::task_worktrees(&chats);
-        let (loose, sorted) = (worktrees.join("chat-1"), worktrees.join("chat-2"));
-        let chat = |path: &std::path::Path, title: &str, space: Option<&str>| TaskState { path: path.to_path_buf(), branch: path.file_name().unwrap().to_string_lossy().into(), title: title.into(), chat_space: space.map(str::to_string), ..Default::default() };
-        let saved = State {
-            spaces: vec![crate::workspace::spaces::Space { id: "w".into(), name: "Work".into(), ..Default::default() }],
-            projects: vec![
-                ProjectState { path: chats.clone(), tasks: vec![chat(&loose, "Loose chat", None), chat(&sorted, "Work chat", Some("w"))], ..Default::default() },
-                ProjectState { path: repo.clone(), tasks: vec![TaskState { path: repo.clone(), branch: "main".into(), main: true, ..Default::default() }], ..Default::default() },
-            ],
-            ..Default::default()
-        };
-        std::fs::create_dir_all(&repo).unwrap();
-        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_cn::init(cx);
-            crate::theme::init(cx);
-        });
-        let (handle, workspace) = cx.update(|cx| {
-            let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
-            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
-        });
-        let row = |path: &std::path::Path| gpui_kit::SharedString::from(format!("task-{}", path.display()));
-        workspace.update(cx, |w, cx| {
-            let ci = w.chats_project().expect("the chats' project");
-            assert_eq!(w.projects[ci].name, "No project");
-            assert!(!w.in_space(ci) && w.first_project().is_some_and(|pi| !w.projects[pi].chats), "never the project a new task goes to");
-            assert!(w.is_chat(&loose) && !w.is_chat(&repo));
-            // Settings: kept in its place, not offered.
-            let drafts = w.layer_drafts();
-            assert_eq!(drafts.projects.iter().map(|p| p.chats).collect::<Vec<_>>(), [true, false]);
-            // Its commands: no branch, variants or comparing.
-            let hand = crate::commands::InHand { chat: true, ..crate::commands::InHand::basic(&w.projects[ci].tasks[0]) };
-            use crate::commands::TaskCommand as T;
-            assert!(hand.allows(T::Archive) && hand.allows(T::Rename));
-            assert!(!hand.allows(T::AnotherVariant) && !hand.allows(T::CopyBranchName) && !hand.allows(T::CompareWithBranch));
-            // Shown in hand, a chat is no project in hand.
-            w.active = Some(loose.clone());
-            assert_eq!((w.active_project(), w.project_in_hand()), (None, None));
-            w.active = None;
-            cx.notify();
-        });
-        // Its agent's and terminals' git stops at the chats' folder; another task's is not told.
-        assert_eq!(super::ceiling_env(&loose), Some(("GIT_CEILING_DIRECTORIES".to_string(), worktrees.display().to_string())));
-        assert_eq!(super::ceiling_env(&repo.join("t")), None);
-        assert!(super::holds(&chats) && super::holds(&loose.join("notes")) && !super::holds(&repo));
-        assert_eq!(workspace.update(cx, |w, _| w.add_project(&chats)), None, "the chats' folder is not added as a project");
-        // All: both chats, in the block above the projects.
-        cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-            assert!(window.try_find("chats-header").is_some());
-            assert!(window.try_find(row(&loose)).is_some() && window.try_find(row(&sorted)).is_some());
-            assert!(window.try_find("chat-spaces").is_none(), "the spaces to drop on only while a chat is dragged");
-        })
-        .unwrap();
-        // The Spaces dialog sorts the projects, not the chats.
-        cx.update_window(handle.into(), |_, window, cx| {
-            workspace.update(cx, |w, cx| w.spaces_dialog(window, cx));
-            window.render_frame(cx);
-            let ci = workspace.read(cx).chats_project().unwrap();
-            assert!(window.try_find(gpui_kit::SharedString::from(format!("sort-{}-all", 1 - ci))).is_some());
-            assert!(window.try_find(gpui_kit::SharedString::from(format!("sort-{ci}-all"))).is_none(), "no row for the chats");
-            gpui_kit::component::WindowExt::close_all_dialogs(window, cx);
-        })
-        .unwrap();
-        // The loose chat dragged onto Work: of that space then.
-        cx.update_window(handle.into(), |_, window, cx| {
-            let at = window.find(row(&loose)).bounds().center();
-            window.pointer_down(at, MouseButton::Left, cx);
-            window.pointer_move(at + Point { x: px(4.), y: px(20.) }, Some(MouseButton::Left), cx);
-            let chip = window.find("chat-space-w").bounds().center();
-            window.pointer_move(chip, Some(MouseButton::Left), cx);
-            window.pointer_up(chip, MouseButton::Left, cx);
-            window.render_frame(cx);
-            assert!(window.try_find("chat-spaces").is_none(), "gone with the drag");
-        })
-        .unwrap();
-        workspace.update(cx, |w, _| {
-            let (pi, ti) = w.find(&loose).unwrap();
-            assert_eq!(w.projects[pi].tasks[ti].chat_space.as_deref(), Some("w"));
-        });
-        // In Work: both of its chats; the block goes with none to show.
-        cx.update_window(handle.into(), |_, window, cx| {
-            workspace.update(cx, |w, cx| w.switch_space(Some("w".into()), window, cx));
-            window.render_frame(cx);
-            assert!(window.try_find(row(&loose)).is_some() && window.try_find(row(&sorted)).is_some());
-            workspace.update(cx, |w, cx| {
-                for t in w.projects.iter_mut().flat_map(|p| &mut p.tasks) {
-                    t.chat_space = None;
-                }
-                cx.notify();
-            });
-            window.render_frame(cx);
-            assert!(window.try_find("chats-header").is_none(), "no chat of this space: no block");
-        })
-        .unwrap();
-        cx.quit();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "chats/tests/ui.rs"]
+mod ui_tests;
 
 #[cfg(test)]
-mod tests {
-    use super::{copy_files, files_of, prepare};
-
-    /// A chat's folder: a repository with a commit, made once; its files
-    /// but git's and ideae's, copied into a project where git leaves them out.
-    #[test]
-    fn a_chat_s_files_go_to_a_project_out_of_its_commits() {
-        let dir = std::env::temp_dir().join(format!("ideae-chats-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let (root, chat, project) = (dir.join("chats"), dir.join("chat"), dir.join("project"));
-        prepare(&root).unwrap();
-        prepare(&root).unwrap();
-        assert!(crate::git::git_status(&root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).is_ok(), "a commit to start worktrees from");
-        for (rel, text) in [("notes/plan.md", "plan"), ("run.sh", "echo"), (".git/HEAD", "x"), (".ideae/out/said.md", "x")] {
-            std::fs::create_dir_all(chat.join(rel).parent().unwrap()).unwrap();
-            std::fs::write(chat.join(rel), text).unwrap();
-        }
-        let files = files_of(&chat);
-        assert_eq!(files, vec![std::path::PathBuf::from("notes/plan.md"), "run.sh".into()]);
-        prepare(&project).unwrap();
-        let dest = project.join(".ideae/out/chat-1");
-        assert_eq!(copy_files(&chat, &files, &dest).len(), 2);
-        assert_eq!(std::fs::read_to_string(dest.join("notes/plan.md")).unwrap(), "plan");
-        let status = crate::git::git_status(&project, &["status", "--porcelain", "--untracked-files=all"]).unwrap();
-        assert!(status.trim().is_empty(), "nothing to commit: {status}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "chats/tests/chats.rs"]
+mod tests;

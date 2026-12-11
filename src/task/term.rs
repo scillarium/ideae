@@ -278,6 +278,213 @@ pub(super) fn shell_quote(s: &str) -> String {
     }
 }
 
+impl TaskView {
+    pub(super) fn make_terminal(
+        root: &PathBuf,
+        hook_socket: Option<&String>,
+        term: Term,
+        input: Option<String>,
+        extra_env: Vec<(String, String)>,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> TabItem {
+        let mut env: Vec<(String, String)> = extra_env;
+        // A remote task's terminals run in its host's daemon, which takes
+        // its reports there.
+        let remote = crate::hosts::is_remote(root);
+        #[cfg(unix)]
+        let daemon = crate::daemon::client::for_path(root);
+        #[cfg(not(unix))]
+        let daemon: Option<()> = None;
+        #[cfg(unix)]
+        let remote_socket = daemon.as_ref().filter(|_| remote).and_then(|d| d.hook_socket());
+        #[cfg(not(unix))]
+        let remote_socket: Option<String> = None;
+        let hook_socket = if remote { remote_socket.as_ref() } else { hook_socket };
+        // Every terminal of the task can reach the hook socket, so a claude
+        // started by hand reports too once given the settings file.
+        if let Some(socket) = hook_socket {
+            env.push((crate::agent::SOCK_ENV.into(), socket.clone()));
+            env.push((crate::agent::TASK_ENV.into(), root.display().to_string()));
+        }
+        // Set either way: an ideae started from an agent's terminal inherits "agent".
+        let role = match &term {
+            Term::Service { .. } => "service",
+            Term::Agent(_) => "agent",
+            Term::Shell { .. } => "terminal",
+        };
+        if let Term::Agent(who) = &term {
+            env.extend(who.tag().map(|tag| (crate::agent::AGENT_ENV.to_string(), tag)));
+        }
+        let cwd = match &term {
+            Term::Service { cwd, .. } => cwd.clone(),
+            _ => cwd.unwrap_or_else(|| root.clone()),
+        };
+        // The path on its machine.
+        let cwd = crate::hosts::there(&cwd);
+        env.push((crate::agent::ROLE_ENV.into(), role.into()));
+        // Enter is a carriage return; PowerShell's line editor takes a bare
+        // newline for a line break inside the command and waits for more.
+        let enter = if cfg!(windows) { "\r" } else { "\n" };
+        let input = input.map(|input| {
+            let (typed, run) = typed_line(input);
+            env.extend(run);
+            format!("{typed}{enter}")
+        });
+        let config = TerminalConfig::default()
+            .with_colors(crate::theme::terminal_colors(cx))
+            .with_appearance(crate::theme::terminal_appearance(&crate::state::settings()));
+        // In the daemon the program outlives the window; a restart attaches
+        // to it again under the same session name.
+        let session = format!(
+            "{}#{}",
+            root.display(),
+            match &term {
+                Term::Service { name, .. } => format!("service-{name}"),
+                Term::Agent(Who::Main) => "agent".to_string(),
+                Term::Agent(Who::Question(n)) => format!("q-{n}"),
+                Term::Shell { seq, .. } => format!("shell-{seq}"),
+            }
+        );
+        #[cfg(not(unix))]
+        let _ = &session;
+        let (state, session) = match daemon {
+            #[cfg(unix)]
+            Some(daemon) => {
+                let spec = crate::daemon::proto::Spec { cwd: cwd.clone(), env, input, program: Vec::new() };
+                let id = session.clone();
+                (cx.new(|cx| daemon.terminal(id, spec, config, window, cx)), Some(session))
+            }
+            // Its host is not connected: nothing of it runs here instead.
+            _ if remote => {
+                let told = "echo 'ideae: not connected to this task'\''s host'";
+                let options = LocalTerminalOptions::default().with_program("/bin/sh", ["-c", told]).with_engine(terminal_engine());
+                (cx.new(|cx| TerminalState::local(options, config, window, cx)), None)
+            }
+            _ => {
+                let mut options = LocalTerminalOptions::default().with_cwd(WorkingDirectory::Path(cwd.clone())).with_engine(terminal_engine());
+                for (name, value) in env {
+                    options = options.with_env(name, value);
+                }
+                if let Some(input) = input {
+                    options = options.with_input(input);
+                }
+                (cx.new(|cx| TerminalState::local(options, config, window, cx)), None)
+            }
+        };
+        state.update(cx, |state, _| state.urls_to_app = true);
+        cx.subscribe_in(&state, window, |this: &mut Self, state, event: &TerminalEvent, window, cx| match event {
+            // A shell that exits (Ctrl+D, `exit`) takes its tab with it, as in a
+            // terminal app; the agent's tab stays and shows the exit.
+            TerminalEvent::Exited(_) => {
+                let ix = this.tabs.iter().position(|t| match &t.kind {
+                    TabKind::Terminal(v) => v.read(cx).state == *state,
+                    _ => false,
+                });
+                match ix.map(|ix| (ix, this.tabs[ix].agent)) {
+                    Some((ix, None)) => {
+                        // Its thread and what it kept of the screen go with the tab.
+                        state.update(cx, |state, cx| state.close(cx));
+                        this.remove_tab(ix, window, cx)
+                    }
+                    Some((_, Some(who))) => {
+                        if let Some(agent) = this.agent_of_mut(who) {
+                            agent.status = crate::agent::AgentStatus::Exited;
+                        }
+                    }
+                    None => {}
+                }
+                cx.emit(TaskEvent::Changed);
+                cx.notify();
+            }
+            // Claude Code that crashed or was killed sends no SessionEnd.
+            TerminalEvent::ForegroundChanged => {
+                let ended = this.tabs.iter().find_map(|t| match &t.kind {
+                    TabKind::Terminal(v) if v.read(cx).state == *state && v.read(cx).agent_ended(cx) => t.agent,
+                    _ => None,
+                });
+                if let Some(agent) = ended.and_then(|who| this.agent_of_mut(who)).filter(|a| a.status != crate::agent::AgentStatus::Exited) {
+                    agent.status = crate::agent::AgentStatus::Exited;
+                    cx.emit(TaskEvent::Changed);
+                    cx.notify();
+                }
+            }
+            TerminalEvent::TitleChanged | TerminalEvent::Bell => {
+                let title = state.read(cx).title().clone();
+                let mut of_agent = None;
+                let mut changed = false;
+                if let Some(tab) = this.tabs.iter_mut().find(|t| matches!(&t.kind, TabKind::Terminal(v) if v.read(cx).state == *state)) {
+                    // Claude Code turns a mark before its title about every second while it
+                    // works: each a frame of the whole window, the sidebar and every task's row.
+                    changed = title_text(&tab.shown) != title_text(&title);
+                    tab.shown = title;
+                    of_agent = tab.agent;
+                }
+                if let (Some(who), TerminalEvent::Bell) = (of_agent, event) {
+                    this.agent_signal(who, None, cx);
+                }
+                if changed {
+                    cx.emit(TaskEvent::Changed);
+                    cx.notify();
+                }
+            }
+            TerminalEvent::Notification { title, body } => {
+                if let Some(who) = this.agent_of_terminal(state, cx) {
+                    let words = if body.is_empty() { title.to_string() } else { body.to_string() };
+                    this.agent_signal(who, Some(&words), cx);
+                }
+            }
+            TerminalEvent::OpenPath(target) => {
+                let cwd = state.read(cx).cwd().map(|p| p.to_path_buf());
+                this.open_terminal_path(target, cwd, window, cx);
+            }
+            // An agent's link to a file (Claude Code's are `file://`) opens it here.
+            TerminalEvent::OpenUrl(url) if url.starts_with("file://") => this.open_file_url(url, window, cx),
+            // A dev server's address opens in the task's Web tab, the rest as its links do.
+            TerminalEvent::OpenUrl(url) if crate::browser::is_local(url) => this.show_url(url, window, cx),
+            TerminalEvent::OpenUrl(url) => this.open_link(url, window, cx),
+            _ => {}
+        })
+        .detach();
+        let (title, seq, agent, service_name) = match term {
+            Term::Agent(who) => (if who == Who::Main { "agent".to_string() } else { "?".to_string() }, 0, Some(who), None),
+            Term::Shell { title, seq } => (title, seq, None, None),
+            Term::Service { title, seq, name, .. } => (title, seq, None, Some(name)),
+        };
+        let id = SharedString::from(match agent {
+            Some(Who::Question(n)) => format!("{}-term-q{n}", root.display()),
+            _ => format!("{}-term-{seq}", root.display()),
+        });
+        let shown = state.read(cx).title().clone();
+        let view = cx.new(|cx| TermView::new(id, state, session, seq, agent.is_some(), service_name.clone(), cx));
+        TabItem { shown, service: service_name, agent, ..TabItem::new(title, TabKind::Terminal(view)) }
+    }
+
+    /// The task's ports, and where its browser is, for what runs in it.
+    pub(super) fn terminal_env(&self) -> Vec<(String, String)> {
+        let mut env = crate::services::task_env(&self.run_panel.services, self.port_slot);
+        // Its Chrome is on this machine: a terminal elsewhere has a way to it
+        // only once it is reached from there (Settings allow it).
+        if !crate::hosts::is_remote(&self.root) || self.cdp_reached {
+            env.extend(crate::browser::task_env(&self.root));
+        }
+        env.extend(ticket_env(&self.links));
+        env.extend(crate::workspace::chats::ceiling_env(&self.root));
+        env
+    }
+
+    #[cfg(unix)]
+    pub(super) fn shell_runs(root: &std::path::Path) -> bool {
+        crate::daemon::client::for_path(root).is_some_and(|d| d.runs(&format!("{}#shell-1", root.display())))
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn shell_runs(_: &std::path::Path) -> bool {
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;

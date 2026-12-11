@@ -49,7 +49,8 @@ impl TaskView {
         let to_right = shown.and_then(|id| self.ix_of(id)).and_then(|ix| {
             self.moves_of(ix).into_iter().find(|(_, to)| to.right && !to.below).map(|_| (ix, Pane { right: true, below: false }))
         });
-        let map = in_pane.clone();
+        // By id: a tab may be gone by the time a click comes (a shell that exited, a page closed).
+        let map: Vec<usize> = in_pane.iter().map(|&ix| self.tabs[ix].id).collect();
         let menu_tab = self.menu_tab.clone();
         // Air: the row is on the pane's card, under the branch's: the tabs its segments, the one in front lighter.
         let theme = cx.theme();
@@ -215,7 +216,7 @@ impl TaskView {
             // Air draws the one in front in its segment, not with the bar's sliding line.
             .when(!look.tab_heads, |bar| bar.selected_index(selected))
             .on_click(cx.listener(move |this, pos: &usize, window, cx| {
-                let Some(&ix) = map.get(*pos) else { return };
+                let Some(ix) = map.get(*pos).and_then(|&id| this.ix_of(id)) else { return };
                 // The tab bar takes the clicks for itself, so a double click is
                 // told apart here: the same tab again within 400 ms.
                 let id = this.tabs[ix].id;
@@ -291,7 +292,7 @@ impl TaskView {
                         )
                     }),
             )
-            .children(in_pane.into_iter().map(|ix| (ix, &self.tabs[ix])).map(|(ix, tab)| {
+            .children(in_pane.into_iter().map(|ix| &self.tabs[ix]).map(|tab| {
                 let label = self.tab_label(tab);
                 let closable = closable(tab);
                 let dragged = DraggedTab { tab_id: tab.id, title: label.clone() };
@@ -333,7 +334,7 @@ impl TaskView {
                     ))
                 } else if let TabKind::File(file) = &tab.kind {
                     // As in the Files panel: the icon of its kind, and its name in the color of what git knows of it.
-                    let mark = file.read(cx).path.strip_prefix(&self.root).ok().and_then(|path| self.tree_marks.get(path.to_string_lossy().as_ref()).copied());
+                    let mark = self.rel(&file.read(cx).path).and_then(|path| self.files_tree.tree_marks.get(&path).copied());
                     let name = match mark {
                         Some(_) => marked_label(label, mark, false, cx),
                         None => StyledText::new(label),
@@ -387,7 +388,9 @@ impl TaskView {
                             MouseButton::Middle,
                             cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.close_tab(ix, window, cx)
+                                if let Some(ix) = this.ix_of(id) {
+                                    this.close_tab(ix, window, cx)
+                                }
                             }),
                         )
                     })
@@ -422,9 +425,11 @@ impl TaskView {
                             .bg(ground)
                             .invisible()
                             .group_hover(group, |cross| cross.visible())
-                            .child(Button::new(("close", ix)).xsmall().ghost().label("×").on_click(crate::learn::clicked("close_tab", cx.listener(move |this, _, window, cx| {
+                            .child(Button::new(("close", id)).xsmall().ghost().label("×").on_click(crate::learn::clicked("close_tab", cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.close_tab(ix, window, cx)
+                                if let Some(ix) = this.ix_of(id) {
+                                    this.close_tab(ix, window, cx)
+                                }
                             })))),
                     )
                 } else {
@@ -550,101 +555,6 @@ impl TaskView {
         })
     }
 
-    pub(super) fn render_structure(&self, cx: &mut Context<Self>) -> AnyElement {
-        let file = self.structure_file.and_then(|id| {
-            self.tabs.iter().find_map(|t| match &t.kind {
-                TabKind::File(f) if t.id == id => Some((id, f.clone())),
-                _ => None,
-            })
-        });
-        let Some((id, file)) = file else {
-            return div()
-                .p_3()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("Open a file to see its structure")
-                .into_any_element();
-        };
-        let (path, cursor) = {
-            let f = file.read(cx);
-            (f.path.clone(), f.cursor_line)
-        };
-        self.refresh_structure(cx);
-        let items = self.structure_items(cx);
-        let keyboard = self.side_has_focus.get();
-        // The innermost declaration the cursor is in: the last one starting at or above it.
-        let current = at_cursor(&items, cursor);
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        v_flex()
-            .id("structure")
-            .flex_1()
-            .min_h_0()
-            .child(div().px_3().py_1().text_xs().text_color(cx.theme().muted_foreground).child(name))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    // Only the declarations in view are laid out: a file can have thousands.
-                    .child(
-                        uniform_list(
-                            "declarations",
-                            items.len(),
-                            cx.processor(move |this: &mut Self, range: std::ops::Range<usize>, _, cx| {
-                                range
-                                    .map(|ix| {
-                                        let item = &items[ix];
-                                        let (file, line) = (file.clone(), item.line);
-                                        // "function open" read slowly down a list: a colored
-                                        // letter for the kind, the word in the tooltip.
-                                        let name = item.name.as_str();
-                                        let (mark, color) = crate::finder::kind_mark(&item.kind);
-                                        let color = crate::theme::readable(color, cx);
-                                        let kind = SharedString::from(item.kind.clone());
-                                        div()
-                                            .id(("decl", ix))
-                                            .w_full()
-                                            .pl(px(12. + 14. * item.depth as f32))
-                                            .pr_2()
-                                            .py_0p5()
-                                            .text_sm()
-                                            .truncate()
-                                            .cursor_pointer()
-                                            .when(Some(ix) == current, |d| d.bg(cx.theme().accent))
-                                            .when(keyboard && ix == this.side_selected, |d| d.border_l_2().border_color(cx.theme().primary))
-                                            .hover(|d| d.bg(cx.theme().accent))
-                                            .when(!kind.is_empty(), |d| {
-                                                let kind = kind.clone();
-                                                d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(kind.clone()).build(window, cx))
-                                            })
-                                            .child(
-                                                h_flex()
-                                                    .gap_1p5()
-                                                    .min_w_0()
-                                                    .child(div().w(px(12.)).flex_none().text_xs().font_semibold().text_color(color).child(mark))
-                                                    .child(div().min_w_0().truncate().child(name.to_string())),
-                                            )
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                if let Some(ix) = this.tabs.iter().position(|t| t.id == id) {
-                                                    this.activate(ix, window, cx);
-                                                }
-                                                file.update(cx, |f, cx| f.go_to_line(line, 0, window, cx));
-                                            }))
-                                            .context_menu({
-                                                let name = name.to_string();
-                                                move |menu, _, _| menu.item(crate::copying::item("Copy name", name.clone()))
-                                            })
-                                    })
-                                    .collect::<Vec<_>>()
-                            }),
-                        )
-                        .size_full()
-                        .track_scroll(&self.structure_scroll),
-                    )
-                    .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.structure_scroll)),
-            )
-            .into_any_element()
-    }
 }
 
 /// The menu of a tab: the one the pointer pressed last (`menu_tab`), in `pane`.
@@ -675,7 +585,7 @@ pub(super) fn tab_menu(
         let paths = tab.and_then(|tab| match &tab.kind {
             TabKind::File(file) => {
                 let path = file.read(cx).path.clone();
-                let relative = path.strip_prefix(&t.root).unwrap_or(&path).display().to_string();
+                let relative = t.rel_path(&path);
                 Some((path, relative))
             }
             _ => None,

@@ -336,12 +336,15 @@ impl Workspace {
             };
             use T::*;
             of_task.extend([NewTerminal, NewBrowserTab, NewUserBrowserTab, ForgetUserBrowser, RestartAgent, CompareThisFile, ServerLog, RestartServer, Star, Review, CopyTitle, CopyBranchName, Rename, AnotherVariant, KeepVariant, StartServices, StopServices, Pause, Archive, Defer, RemoveSide].into_iter().filter(|what| hand.is_some_and(|t| t.allows(*what))).map(task));
-            of_git = G::ALL.into_iter().filter(|what| hand.is_some_and(|t| t.git(*what))).map(git).collect();
+            let compare = hand.is_some_and(|t| t.allows(CompareWithBranch)).then(|| {
+                Entry::new(crate::commands::sentence(CompareWithBranch.name(false)), with_task(|t, window, cx| t.compare_with_dialog(None, window, cx))).detail("git: the working tree")
+            });
+            of_git = compare.into_iter().chain(G::ALL.into_iter().filter(|what| hand.is_some_and(|t| t.git(*what))).map(git)).collect();
         }
         // The ticket of the task in view: opened, its link and key copied.
         if let Some(path) = self.active.clone()
             && crate::state::with_settings(|s| s.tickets)
-            && let Some(ticket) = self.find(&path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].ticket().cloned())
+            && let Some(ticket) = self.entry(&path).and_then(|t| t.ticket().cloned())
         {
             let open = this.clone();
             let key = ticket.key.clone();
@@ -378,8 +381,8 @@ impl Workspace {
                 let e = crate::keymap::label("recent");
                 if e.is_empty() { e } else { format!("{e} {e}") }
             }),
-            own("Add project…", "task", |w, window, cx| w.add_project_dialog(window, cx)),
-            own("Add project on another machine…", "task", |w, window, cx| w.add_remote_project_dialog(window, cx)),
+            own("Add project…", "task", |w, window, cx| w.ask_for_project(window, cx)),
+            own("Add project on another machine…", "task", |w, window, cx| w.ask_for_remote_project(window, cx)),
             own("Archive merged tasks…", "task: of the project in hand", |w, window, cx| {
                 if let Some(project) = w.project_in_hand() {
                     w.archive_merged(project, window, cx);
@@ -416,7 +419,6 @@ impl Workspace {
             keyed("Tabs panel", "tabs_panel", "panel: the task's tabs one under another, vertical tabs"),
             keyed("Plan panel", "plan_panel", "panel: the agent's plan, todo list, steps done, reviewer's verdicts"),
             keyed("Branches…", "branches", "git: open as a task, compare, delete"),
-            Entry::new(crate::commands::sentence(crate::commands::TaskCommand::CompareWithBranch.name(false)), with_task(|t, window, cx| t.compare_with_dialog(None, window, cx))).detail("git: the working tree"),
             keyed("Complete here", "complete", "editor"),
             keyed("Quick fixes", "quick_fix", "editor: what the language server offers"),
             keyed("Rename…", "rename", "editor: the symbol, everywhere"),
@@ -506,12 +508,12 @@ impl Workspace {
         let mut tasks: Vec<Row> = Vec::new();
         for (pi, p) in self.projects.iter().enumerate() {
             for (ti, t) in p.tasks.iter().enumerate() {
-                if self.active.as_deref() == Some(t.path.as_path()) || t.busy.is_some() || !self.shows(pi, ti) {
+                if self.active.as_deref() == Some(t.path.as_path()) || t.live.busy.is_some() || !self.shows(pi, ti) {
                     continue;
                 }
                 let mut detail = vec![p.name.clone()];
                 detail.extend(Some(crate::sidebar::ago(t.last_active)).filter(|when| !when.is_empty()));
-                let (mark, paused) = match &t.view {
+                let (mark, paused) = match &t.live.view {
                     Some(view) => {
                         let v = view.read(cx);
                         let changes = v.change_count();
@@ -529,7 +531,7 @@ impl Workspace {
             }
             // Its tabs shown in the sidebar, as the task's own rows, just after it.
             for (ti, t) in p.tasks.iter().enumerate() {
-                if t.busy.is_some() || !self.shows(pi, ti) {
+                if t.live.busy.is_some() || !self.shows(pi, ti) {
                     continue;
                 }
                 let task = self.task_title(pi, ti, cx);
@@ -542,10 +544,10 @@ impl Workspace {
             // Its questions, open ones with the tasks, closed ones found as archived tasks are.
             for (ti, t) in p.tasks.iter().enumerate() {
                 // A main thread paused is not listed, its questions are.
-                if t.busy.is_some() || !self.task_in_space(pi, ti) || (!t.main && !self.shows(pi, ti)) {
+                if t.live.busy.is_some() || !self.task_in_space(pi, ti) || (!t.main && !self.shows(pi, ti)) {
                     continue;
                 }
-                let view = t.view.as_ref().map(|v| v.read(cx));
+                let view = t.live.view.as_ref().map(|v| v.read(cx));
                 for q in &t.questions {
                     let closed = q.closed > 0;
                     let status = view.filter(|_| !closed).and_then(|v| v.agent_of(task::Who::Question(q.id))).and_then(|a| task::status_glyph(&a.status, cx));
@@ -647,25 +649,32 @@ impl Workspace {
             (t.root.clone(), t.recent_files(cx))
         };
         let task = view.downgrade();
-        let entries = files
-            .into_iter()
-            .map(|path| {
-                let rel = path.strip_prefix(&root).unwrap_or(&path).to_path_buf();
-                let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let dir = rel.parent().map(|d| d.display().to_string()).unwrap_or_default();
-                let task = task.clone();
-                Entry::new(name, move |window, cx| {
-                    let path = path.clone();
-                    let _ = task.update(cx, |t, cx| t.reopen_recent(path, window, cx));
-                })
-                .detail(dir)
-            })
-            .collect();
-        let this = cx.weak_entity();
-        let again: Run = Rc::new(move |window, cx| {
-            let _ = this.update(cx, |w, cx| w.recent_tasks(window, cx));
-        });
-        open("Recent files…", entries, Some((Recent::Files, again)), window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            // Gone since: not listed. A remote task's are there to ask, not here.
+            let files: Vec<PathBuf> = cx.background_spawn(async move { files.into_iter().filter(|p| crate::hosts::is_remote(p) || p.exists()).collect() }).await;
+            let _ = this.update_in(cx, |_, window, cx| {
+                let entries = files
+                    .into_iter()
+                    .map(|path| {
+                        let rel = path.strip_prefix(&root).unwrap_or(&path).to_path_buf();
+                        let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let dir = rel.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                        let task = task.clone();
+                        Entry::new(name, move |window, cx| {
+                            let path = path.clone();
+                            let _ = task.update(cx, |t, cx| t.reopen_recent(path, window, cx));
+                        })
+                        .detail(dir)
+                    })
+                    .collect();
+                let this = cx.weak_entity();
+                let again: Run = Rc::new(move |window, cx| {
+                    let _ = this.update(cx, |w, cx| w.recent_tasks(window, cx));
+                });
+                open("Recent files…", entries, Some((Recent::Files, again)), window, cx);
+            });
+        })
+        .detach();
     }
 }
 

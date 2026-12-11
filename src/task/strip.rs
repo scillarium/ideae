@@ -325,7 +325,7 @@ impl TaskView {
             let below = Self::below(pane, cx);
             // What can be told without the panel: how many files changed (green when some are staged), how many services run.
             let told = match pane {
-                RightPane::Changes if !self.files.is_empty() => Some((self.files.len().to_string(), if self.staged_paths().is_empty() { muted } else { crate::theme::signals(cx).good })),
+                RightPane::Changes if !self.diffs.files.is_empty() => Some((self.diffs.files.len().to_string(), if self.staged_paths().is_empty() { muted } else { crate::theme::signals(cx).good })),
                 RightPane::Run => Some(self.running_services(cx).len()).filter(|running| *running > 0).map(|running| (running.to_string(), crate::theme::signals(cx).good)),
                 // Steps done of the plan, or the reviewer at work.
                 RightPane::Plan if self.reviewing() => Some(("…".to_string(), crate::theme::signals(cx).accent)),
@@ -429,8 +429,8 @@ impl TaskView {
         match pane {
             // With files in one state only, the one button for all of them is here, not on a line of its own.
             RightPane::Changes => {
-                let staged = self.files.iter().filter(|f| self.state_of(&f.path).staged).count();
-                let unstaged = self.files.iter().filter(|f| self.state_of(&f.path).unstaged).count();
+                let staged = self.diffs.files.iter().filter(|f| self.state_of(&f.path).staged).count();
+                let unstaged = self.diffs.files.iter().filter(|f| self.state_of(&f.path).unstaged).count();
                 let all = |stage: bool, cx: &mut Context<Self>| {
                     Button::new(if stage { "stage-all" } else { "unstage-all" })
                         .xsmall()
@@ -473,8 +473,8 @@ impl TaskView {
                     .into_any_element(),
                 drawn("tree-collapse", "side-icons/chevrons-down-up.svg", "Close every folder")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.expanded.clear();
-                        this.tree_stale = true;
+                        this.files_tree.expanded.clear();
+                        this.files_tree.tree_stale = true;
                         this.fill_tree(cx);
                         cx.notify();
                     }))
@@ -511,9 +511,9 @@ impl TaskView {
     fn locate_path(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         let Ok(relative) = path.strip_prefix(&self.root).map(|path| path.to_string_lossy().replace('\\', "/")) else { return };
         for (slash, _) in relative.match_indices('/') {
-            self.expanded.insert(format!("{}/", &relative[..slash]).into());
+            self.files_tree.expanded.insert(format!("{}/", &relative[..slash]).into());
         }
-        self.tree_stale = true;
+        self.files_tree.tree_stale = true;
         self.fill_tree(cx);
         let found = gpui_kit::component::tree::TreeItem::new(relative.clone(), relative);
         self.tree.update(cx, |tree, cx| {
@@ -532,9 +532,9 @@ impl TaskView {
     /// One panel: its name, what acts on it, and what it shows.
     fn render_panel(&self, pane: RightPane, cx: &mut Context<Self>) -> AnyElement {
         let name = match pane {
-            RightPane::Changes if !self.files.is_empty() => {
-                let viewed = (0..self.files.len()).filter(|&ix| self.is_viewed(ix)).count();
-                if viewed > 0 { format!("CHANGES ({}) · {viewed} viewed", self.files.len()) } else { format!("CHANGES ({})", self.files.len()) }
+            RightPane::Changes if !self.diffs.files.is_empty() => {
+                let viewed = (0..self.diffs.files.len()).filter(|&ix| self.is_viewed(ix)).count();
+                if viewed > 0 { format!("CHANGES ({}) · {viewed} viewed", self.diffs.files.len()) } else { format!("CHANGES ({})", self.diffs.files.len()) }
             }
             _ => pane.name().to_uppercase(),
         };

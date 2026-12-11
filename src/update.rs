@@ -269,6 +269,21 @@ pub fn rebuild(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A newer release or the main branch's new commits, and their install or build under way.
+#[derive(Default)]
+pub(crate) struct Updates {
+    /// A newer release, when this is a release build; and whether it is
+    /// being installed.
+    pub update: Option<Release>,
+    pub updating: bool,
+    /// A build of a checkout: the commits of its main branch it lacks, and
+    /// whether they are being pulled and built.
+    pub behind: Option<Behind>,
+    pub rebuilding: bool,
+    /// A restart under way: a second click starts no second instance.
+    pub restarting: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{newest, parse, suffix, target_dir, when};

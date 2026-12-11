@@ -1,7 +1,7 @@
 //! A task's links in the window: its ticket opened in the system's
 //! browser, its key and link copied, a link added by hand.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{
     Sizable as _, WindowExt as _,
@@ -13,7 +13,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{TestSupportExt as _, *};
 
-use super::Workspace;
+use super::{Workspace, base_hint};
 
 impl Workspace {
     /// The integrations of the project a task is of.
@@ -36,7 +36,7 @@ impl Workspace {
                     l.url = url.clone();
                 }
                 ticket.url = url;
-                if let Some(view) = &t.view {
+                if let Some(view) = &t.live.view {
                     let links = t.links.clone();
                     view.update(cx, |v, _| v.links = links);
                 }
@@ -61,7 +61,7 @@ impl Workspace {
             return cx.open_url(url);
         }
         self.switch(path, window, cx);
-        match self.find(path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].view.clone()) {
+        match self.entry(path).and_then(|t| t.live.view.clone()) {
             Some(view) => view.update(cx, |t, cx| t.show_page(url, true, window, cx)),
             // Not open (its host away): the system's browser, not nothing.
             None => cx.open_url(url),
@@ -126,7 +126,7 @@ impl Workspace {
             }
         }
         let links = t.links.clone();
-        if let Some(view) = t.view.clone() {
+        if let Some(view) = t.live.view.clone() {
             view.update(cx, |v, _| v.links = links);
         }
         self.save_later(cx);
@@ -174,7 +174,7 @@ impl Workspace {
             path: placeholder.clone(),
             title: format!("#{number}"),
             last_active: crate::state::now(),
-            busy: Some(format!("fetching #{number}…").into()),
+            live: super::TaskLive { busy: Some(format!("fetching #{number}…").into()), ..Default::default() },
             created: crate::state::now(),
             agent: super::agents_ui::pick_profile(agents.first().map_or("", String::as_str)),
             links: vec![crate::state::TaskLink { what: "pr".into(), key: format!("#{number}"), url: url.clone(), ..Default::default() }],
@@ -209,13 +209,13 @@ impl Workspace {
                         t.branch = branch;
                         // Its number is in its link, shown under it.
                         t.title = if info.title.trim().is_empty() { format!("#{number}") } else { info.title.trim().to_string() };
-                        t.busy = None;
+                        t.live.busy = None;
                         t.prompt = prompt.clone();
-                        t.pr = Some(info.pr.clone());
+                        t.live.pr = Some(info.pr.clone());
                         t.set_pr_link(&info.pr);
                         this.switch(&dir, window, cx);
                         this.task_made(&dir, window, cx);
-                        if let Some(view) = this.entry_mut(&dir).and_then(|e| e.view.clone()) {
+                        if let Some(view) = this.entry_mut(&dir).and_then(|e| e.live.view.clone()) {
                             let send = crate::state::settings().send_new_prompt || given;
                             view.update(cx, |t, cx| t.queue_prompt(prompt, send, window, cx));
                         }
@@ -241,7 +241,7 @@ impl Workspace {
     pub(super) fn move_made_task(&mut self, placeholder: &std::path::Path, dir: &std::path::Path) -> Option<&mut super::TaskEntry> {
         self.find(placeholder)?;
         for p in &mut self.projects {
-            p.tasks.retain(|t| t.path != dir || t.view.is_some() || t.busy.is_some());
+            p.tasks.retain(|t| t.path != dir || t.live.view.is_some() || t.live.busy.is_some());
         }
         let (pi, ti) = self.find(placeholder)?;
         let t = &mut self.projects[pi].tasks[ti];
@@ -347,7 +347,7 @@ impl Workspace {
         let since = crate::local_time::at(now, 0, 0);
         let mut rows: Vec<(String, String)> = Vec::new();
         for p in self.projects.iter().enumerate().filter(|(pi, _)| self.in_space(*pi)).map(|(_, p)| p) {
-            for t in p.tasks.iter().filter(|t| !t.main && t.side.is_none() && (t.last_active >= since || t.done_at >= since)) {
+            for t in p.tasks.iter().filter(|t| !t.main && t.live.side.is_none() && (t.last_active >= since || t.done_at >= since)) {
                 rows.push((t.ticket().map(|l| l.key.clone()).unwrap_or_default(), standup_line(t)));
             }
         }
@@ -543,6 +543,127 @@ impl Workspace {
         });
         window.push_notification(note, cx);
     }
+
+    /// Asks `gh` about the PRs of tasks: running ones every two minutes,
+    /// the rest every ten, merged and closed ones hourly; `now` for the
+    /// task just shown.
+    pub(super) fn refresh_prs(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::pr::PrState;
+        // Not while saving power: each asks GitHub. What is known stays on the rows.
+        if crate::lsp::POWER_SAVING.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        use std::time::Duration;
+        let mut due = Vec::new();
+        let mut reviewed = Vec::new();
+        // A remote project's too, once its host is connected: gh is asked here,
+        // of the repository its origin there names.
+        for p in self.projects.iter_mut().filter(|p| !p.chats && p.values().pull_requests && crate::hostfs::reachable(&p.path)) {
+            // One task of the repository due, and those still open are asked with it, in
+            // the one question for its branches: else each falls due on a tick of its own.
+            let mut stale = Vec::with_capacity(p.tasks.len());
+            for t in &p.tasks {
+                let every = match &t.live.pr {
+                    Some(pr) if matches!(pr.state, PrState::Merged | PrState::Closed) => Duration::from_secs(3600),
+                    _ if t.live.view.is_some() => Duration::from_secs(120),
+                    _ => Duration::from_secs(600),
+                };
+                let active = self.active.as_deref() == Some(t.path.as_path());
+                let due = t.live.pr_checked.is_none_or(|at| at.elapsed() >= every || (now && active && at.elapsed() > Duration::from_secs(20)));
+                stale.push(!t.main && t.live.busy.is_none() && due && (!now || active));
+            }
+            if !stale.contains(&true) {
+                continue;
+            }
+            for (t, stale) in p.tasks.iter_mut().zip(stale) {
+                if t.main || t.live.busy.is_some() {
+                    continue;
+                }
+                let settled = t.live.pr.as_ref().is_some_and(|pr| matches!(pr.state, PrState::Merged | PrState::Closed));
+                if stale || !settled {
+                    t.live.pr_checked = Some(std::time::Instant::now());
+                    due.push((p.path.clone(), t.path.clone(), t.branch.clone()));
+                    // A review's branch is a colleague's: what they push since, fetched with it.
+                    if t.review && stale {
+                        reviewed.push(t.path.clone());
+                    }
+                }
+            }
+        }
+        if due.is_empty() {
+            return;
+        }
+        let reviewed_now = reviewed.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let found = cx
+                .background_spawn(crate::procs::on_thread(move || {
+                    for task in &reviewed {
+                        let _ = crate::git::fetch_upstream(task);
+                    }
+                    // One question to GitHub for a repository's branches, not
+                    // two for each; each on its own where that is not answered.
+                    let mut found = Vec::with_capacity(due.len());
+                    let mut by_repo: Vec<(PathBuf, Vec<(PathBuf, String)>)> = Vec::new();
+                    for (repo, path, branch) in due {
+                        match by_repo.iter_mut().find(|(known, _)| *known == repo) {
+                            Some((_, tasks)) => tasks.push((path, branch)),
+                            None => by_repo.push((repo, vec![(path, branch)])),
+                        }
+                    }
+                    for (repo, tasks) in by_repo {
+                        let branches: Vec<String> = tasks.iter().map(|(_, branch)| branch.clone()).collect();
+                        match crate::pr::lookup_all(&repo, &branches) {
+                            Some(prs) => found.extend(tasks.into_iter().map(|(path, _)| path).zip(prs)),
+                            None => found.extend(tasks.into_iter().map(|(path, branch)| {
+                                let pr = crate::pr::lookup(&path, &branch);
+                                (path, pr)
+                            })),
+                        }
+                    }
+                    found
+                }))
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Fetched: the branch bar tells what came (Review again).
+                for task in &reviewed_now {
+                    if let Some(view) = this.entry_mut(task).and_then(|e| e.live.view.clone()) {
+                        view.read(cx).wake_refresh();
+                    }
+                }
+                for (path, pr) in found {
+                    this.note_ci(&path, pr.as_ref());
+                    if let Some(old) = this.entry(&path).and_then(|t| t.live.pr.clone()) {
+                        this.request_changed(&path, &old, pr.as_ref(), window, cx);
+                    }
+                    // A PR merged since: its branch may be left on origin.
+                    let merged = |pr: &Option<crate::pr::Pr>| pr.as_ref().is_some_and(|pr| pr.state == PrState::Merged);
+                    if merged(&pr) && this.entry_mut(&path).is_some_and(|entry| !merged(&entry.live.pr)) {
+                        if let Some((pi, _)) = this.find(&path) {
+                            this.projects[pi].merged_checked = None;
+                        }
+                    }
+                    let hint = this.find(&path).and_then(|(pi, _)| base_hint(pr.as_ref(), &this.projects[pi].values().base));
+                    if let Some(entry) = this.entry_mut(&path) {
+                        if let Some(pr) = &pr {
+                            entry.set_pr_link(pr);
+                        }
+                        if let Some(view) = &entry.live.view {
+                            let links = entry.links.clone();
+                            view.update(cx, |t, cx| {
+                                t.set_base_hint(hint);
+                                t.pr = pr.clone();
+                                t.links = links;
+                                cx.notify();
+                            });
+                        }
+                        entry.live.pr = pr;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 /// What a button of a request's notice does.
@@ -560,7 +681,7 @@ fn standup_line(t: &super::TaskEntry) -> String {
         Some(l) => format!("[{}]({}){}", l.key, l.url, title.strip_prefix(&l.key).unwrap_or(&format!(" {title}"))),
         None => title,
     };
-    match &t.pr {
+    match &t.live.pr {
         Some(pr) => format!("{title} · [{}]({})", pr.label(), pr.url),
         None => title,
     }

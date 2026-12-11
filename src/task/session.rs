@@ -14,9 +14,7 @@ impl TaskView {
             return crate::state::TaskSession { kept: self.kept.clone(), results_seen: self.results_since, steps: self.steps.clone(), reviews: self.reviews.clone(), ..session.clone() };
         }
         use crate::state::{TabSession, TaskSession};
-        let rel = |path: &std::path::Path| {
-            path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().into_owned()
-        };
+        let rel = |path: &std::path::Path| self.rel_path(path);
         let tabs: Vec<TabSession> = self
             .tabs
             .iter()
@@ -89,10 +87,10 @@ impl TaskView {
             right_below_active: index(self.active[3]),
             focus_right: self.current.right,
             focus_below: self.current.below,
-            expanded: self.expanded.iter().map(|e| e.to_string()).collect(),
+            expanded: self.files_tree.expanded.iter().map(|e| e.to_string()).collect(),
             review: self.changes.read(cx).review.clone(),
-            viewed: self.viewed.clone(),
-            branch_viewed: self.branch_viewed.clone(),
+            viewed: self.seen.viewed.clone(),
+            branch_viewed: self.seen.branch_viewed.clone(),
             bookmarks: self.all_bookmarks(cx),
             base: self.picked_base(),
             kept: self.kept.clone(),
@@ -146,7 +144,7 @@ impl TaskView {
     fn restore_read(&mut self, session: &crate::state::TaskSession, mut reads: HashMap<PathBuf, Option<super::open::Read>>, window: &mut Window, cx: &mut Context<Self>) {
         let mut ids: Vec<Option<usize>> = Vec::new();
         // Before the files open: each takes its own.
-        self.bookmarks = session.bookmarks.clone();
+        self.bookmarks = super::slashed_keys(session.bookmarks.clone());
         for saved in &session.tabs {
             let before: HashSet<usize> = self.tabs.iter().map(|t| t.id).collect();
             match saved.kind.as_str() {
@@ -225,9 +223,9 @@ impl TaskView {
         self.normalize();
         // In front and still running in the daemon: there, not its place.
         self.attach_questions_in_front(window, cx);
-        self.expanded = session.expanded.iter().map(|e| SharedString::from(e.clone())).collect();
-        self.viewed = session.viewed.clone();
-        self.branch_viewed = session.branch_viewed.clone();
+        self.files_tree.expanded = session.expanded.iter().map(|e| SharedString::from(e.clone())).collect();
+        self.seen.viewed = session.viewed.clone();
+        self.seen.branch_viewed = session.branch_viewed.clone();
         if let Some(base) = session.base.clone() {
             self.restore_base(base, cx);
         }
@@ -240,7 +238,7 @@ impl TaskView {
         self.side = [(!session.side_closed).then(|| pane(session.side_panel)), session.side_below.map(pane)];
         self.tabs_to_side(cx);
         self.keyed = self.side[0].or(self.side[1]).unwrap_or(RightPane::Changes);
-        self.structure_file = self.focused_ix().filter(|&ix| matches!(self.tabs[ix].kind, TabKind::File(_))).map(|ix| self.tabs[ix].id);
+        self.structure_panel.structure_file = self.focused_ix().filter(|&ix| matches!(self.tabs[ix].kind, TabKind::File(_))).map(|ix| self.tabs[ix].id);
         self.sync_visibility(cx);
         self.show_diff_if_seen(cx);
         cx.notify();
@@ -365,7 +363,7 @@ impl TaskView {
     /// language server; `replace` drops the server's providers first.
     pub(super) fn use_search_definitions(&self, path: &PathBuf, editor: &Entity<EditorState>, replace: bool, cx: &mut Context<Self>) {
         let search = UsagesAtDeclaration::wrap(
-            Rc::new(SearchDefinitionProvider { root: self.root.clone(), files: self.shared_files.clone() }),
+            Rc::new(SearchDefinitionProvider { root: self.root.clone(), files: self.files_tree.shared_files.clone() }),
             path,
         );
         let task_weak = cx.weak_entity();

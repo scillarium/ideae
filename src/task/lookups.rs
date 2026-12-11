@@ -1,8 +1,6 @@
 use super::*;
 
 impl TaskView {
-    /// Which of the views `show_view` knows is in front: the agent, the
-    /// changes, the history or a shell.
     /// Where in the task you are looking, for another variant to show the
     /// same: the file at the top of the diff (true), or the file open in
     /// the editor and the line the cursor is on.
@@ -14,7 +12,7 @@ impl TaskView {
             }
             TabKind::File(file) => {
                 let file = file.read(cx);
-                let path = file.path.strip_prefix(&self.root).ok()?.to_string_lossy().into_owned();
+                let path = self.rel(&file.path)?;
                 Some((false, path, file.editor.read(cx).cursor_position().line))
             }
             _ => None,
@@ -39,6 +37,8 @@ impl TaskView {
         there
     }
 
+    /// Which of the views `show_view` knows is in front: the agent, the
+    /// changes, the history or a shell.
     pub fn shown_view(&self) -> usize {
         match self.focused_ix().and_then(|ix| self.tabs.get(ix)) {
             Some(tab) => match &tab.kind {
@@ -62,7 +62,7 @@ impl TaskView {
         // A selection ending at a line's start does not take that line.
         let end = state.text().offset_to_position(range.end);
         let to = if end.character == 0 && end.line + 1 > from { end.line } else { end.line + 1 };
-        let relative = f.path.strip_prefix(&self.root).unwrap_or(&f.path).to_string_lossy().replace('\\', "/");
+        let relative = self.rel_path(&f.path);
         let reference = if range.is_empty() || to <= from { format!("{relative}:{from}") } else { format!("{relative}:{from}-{to}") };
         cx.write_to_clipboard(ClipboardItem::new_string(reference));
     }
@@ -144,7 +144,7 @@ impl TaskView {
         if !word.chars().all(|c| c.is_alphanumeric() || c == '_') {
             return;
         }
-        let (root, files, buffer) = (self.root.clone(), self.shared_files.clone(), text.to_string());
+        let (root, files, buffer) = (self.root.clone(), self.files_tree.shared_files.clone(), text.to_string());
         let query = PlacesQuery { path, pos, word: word.clone(), implementations };
         cx.spawn_in(window, async move |this, cx| {
             let places = cx

@@ -123,6 +123,18 @@ fn temporary(path: &Path) -> bool {
     places.iter().any(inside) || path.components().collect::<Vec<_>>().windows(2).any(|w| w[0].as_os_str() == ".claude" && w[1].as_os_str() == "worktrees")
 }
 
+impl super::Workspace {
+    /// A worktree its agent is about to make: folded under the task once it is there.
+    pub(super) fn worktree_heard(&mut self, event: &crate::agent::HookEvent) {
+        if let Some(made) = event.worktree.as_deref().map(PathBuf::from)
+            && let Some((pi, _)) = self.find(&event.task)
+            && made != event.task
+        {
+            self.projects[pi].made_by_agents.insert(made, event.task.clone());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{made_by_agent, project_dir, read_subagent};

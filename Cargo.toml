@@ -41,7 +41,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 webpki-roots = "1"
 # Trackers' APIs (src/integrations/http.rs): already in the tree, on its rustls.
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip", "brotli", "cookies"] }
-roxmltree = "0.20"
+roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10"
@@ -161,6 +161,7 @@ opt-level = 1
 # root.rs + lib.rs patched: WindowFontFeatures, font features for the whole window, dialogs too.
 # menu/app_menu_bar.rs patched: menus asked of a source as each opens, behind a ☰ while
 # collapsed, the title bar's size. title_bar.rs patched: its row shrinks in a narrow window.
+# Cargo.toml patched: Windows resvg 0.46, as everything else here (not a second 0.45 tree).
 [patch.crates-io]
 gpui-component = { path = "vendor/gpui-component" }
 # terminal/core.rs + engine.rs patched: report light/dark (CSI ? 996 n, mode 2031).
@@ -184,6 +185,9 @@ xkbcommon = { path = "vendor/xkbcommon" }
 # dropped the old ones; an action already listed now keeps its tag. set_menu_hooks: the app
 # tells each item's state, title and check mark when its menu opens (menuNeedsUpdate,
 # validateMenuItem), so the menus are made once, not again whenever what they show changes.
+# handle_menu_item/validate_menu_item hold the platform lock one field access at a time (0.1.22's
+# fix of gpui-kit#3938: an item not in the action table hung the main thread), and an item's tag
+# is its action's index plus one, so AppKit's own items (tag 0) are no action's.
 gpui-fast-macos = { path = "vendor/gpui-fast-macos" }
 # layout/flowchart/manual_layout.rs patched: a rank's nodes start side by side in its order, not
 # sorted by their width, which tore subgraphs of unconnected nodes apart (overlapping groups,

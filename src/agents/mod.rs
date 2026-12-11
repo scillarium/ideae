@@ -516,6 +516,53 @@ impl OneShot {
         command
     }
 
+    /// Asks `prompt` (on its input) in `cwd` and waits at most `within`: a
+    /// program that never answers is ended, not waited on for good. What it
+    /// printed and its error output, or why there is none. Not for the UI thread.
+    pub fn ask(&self, prompt: &str, cwd: Option<&std::path::Path>, within: std::time::Duration) -> Result<(String, String), String> {
+        use std::io::{Read as _, Write as _};
+        use std::process::Stdio;
+        let mut command = self.command();
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+        // Each on a thread of its own: a long prompt and a long answer both fill a pipe.
+        let stdin = child.stdin.take();
+        let prompt = prompt.to_string();
+        std::thread::spawn(move || {
+            if let Some(mut stdin) = stdin {
+                let _ = stdin.write_all(prompt.as_bytes());
+            }
+        });
+        let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+            std::thread::spawn(move || {
+                let mut out = Vec::new();
+                if let Some(mut pipe) = pipe {
+                    let _ = pipe.read_to_end(&mut out);
+                }
+                String::from_utf8_lossy(&out).into_owned()
+            })
+        };
+        let stdout = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
+        let stderr = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
+        let deadline = std::time::Instant::now() + within;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(50)),
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("no answer in {} s", within.as_secs()));
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        };
+        let (out, err) = (stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default());
+        if status.success() { Ok((out, err)) } else { Err(Some(err.trim()).filter(|e| !e.is_empty()).map_or_else(|| status.to_string(), str::to_string)) }
+    }
+
     /// The answer, and the tokens it took when told.
     pub fn read_answer(&self, printed: &str) -> (String, u64) {
         match &self.answer {
@@ -924,6 +971,20 @@ mod sessions_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A one-shot question is answered, or given up when its program never ends.
+    #[cfg(unix)]
+    #[test]
+    fn a_one_shot_question_has_an_end() {
+        let asked = |script: &str| OneShot { program: "sh".into(), args: vec!["-c".into(), script.into()], env: Vec::new(), answer: Answer::Printed };
+        let within = std::time::Duration::from_secs(5);
+        assert_eq!(asked("tr a-z A-Z").ask("title", None, within).unwrap().0, "TITLE");
+        assert_eq!(asked("echo no >&2; exit 3").ask("", None, within).unwrap_err(), "no");
+        let started = std::time::Instant::now();
+        let gave_up = asked("sleep 30").ask("", None, std::time::Duration::from_millis(300)).unwrap_err();
+        assert!(gave_up.starts_with("no answer"), "{gave_up}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
 
     fn profile(id: &str, kind: Kind, command: &str) -> Profile {
         Profile { id: id.into(), name: id.into(), kind, command: command.into(), env: BTreeMap::new(), ..Default::default() }

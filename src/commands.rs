@@ -214,13 +214,13 @@ impl InHand {
         InHand {
             main: t.main,
             remote: crate::hosts::is_remote(&t.path),
-            side: t.side.is_some(),
+            side: t.live.side.is_some(),
             chat: false,
-            ready: t.busy.is_none(),
+            ready: t.live.busy.is_none(),
             grouped: !t.group.is_empty(),
             starred: t.starred,
             review: t.review,
-            open: t.view.is_some(),
+            open: t.live.view.is_some(),
             agent: false,
             agent_ended: false,
             closable: false,
@@ -239,7 +239,7 @@ impl InHand {
     }
 
     pub(crate) fn of(t: &crate::workspace::TaskEntry, cx: &App) -> Self {
-        let Some(view) = t.view.as_ref().map(|v| v.read(cx)) else { return Self::basic(t) };
+        let Some(view) = t.live.view.as_ref().map(|v| v.read(cx)) else { return Self::basic(t) };
         let (running, waiting) = view.services_running_and_waiting(cx);
         let crate::task::TabsState { closable, file, back, forward, reopen, front, panels } = view.tabs_state();
         InHand {

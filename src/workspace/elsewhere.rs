@@ -89,9 +89,9 @@ impl Workspace {
             })
             .collect();
         if more.is_empty() {
-            self.more_elsewhere.remove(host);
+            self.hosts.more_elsewhere.remove(host);
         } else {
-            self.more_elsewhere.insert(host.to_string(), more);
+            self.hosts.more_elsewhere.insert(host.to_string(), more);
         }
     }
 
@@ -129,14 +129,14 @@ impl Workspace {
         for path in &changes.projects_removed {
             if let Some(pi) = self.projects.iter().position(|p| &p.path == path) {
                 let gone = self.projects.remove(pi);
-                for view in gone.tasks.into_iter().filter_map(|t| t.view) {
+                for view in gone.tasks.into_iter().filter_map(|t| t.live.view) {
                     view.update(cx, |t, cx| t.shut_down(cx));
                 }
             }
         }
         if was_active.as_ref().is_some_and(|a| self.find(a).is_none()) {
             self.active = None;
-            let next = self.projects.iter().flat_map(|p| &p.tasks).filter(|t| t.view.is_some()).max_by_key(|t| t.last_active).map(|t| t.path.clone());
+            let next = self.projects.iter().flat_map(|p| &p.tasks).filter(|t| t.live.view.is_some()).max_by_key(|t| t.last_active).map(|t| t.path.clone());
             if let Some(next) = next {
                 self.switch(&next, window, cx);
             }
@@ -164,18 +164,18 @@ impl Workspace {
                     "own" => crate::project_config::set_own(path, saved.own.clone()),
                     "verdicts" => {
                         for (group, verdict) in &saved.verdicts {
-                            self.judges.insert(group.clone(), verdict.clone());
-                            self.judged.insert(group.clone());
+                            self.groups.judges.insert(group.clone(), verdict.clone());
+                            self.groups.judged.insert(group.clone());
                         }
                     }
-                    "stale_verdicts" => self.stale_verdicts.extend(saved.stale_verdicts.iter().cloned()),
+                    "stale_verdicts" => self.groups.stale_verdicts.extend(saved.stale_verdicts.iter().cloned()),
                     _ => {}
                 }
             }
         }
         for path in &changes.tasks_removed {
             // One being made here is this window's yet.
-            if self.find(path).is_some_and(|(pi, ti)| self.projects[pi].tasks[ti].busy.is_none()) {
+            if self.entry(path).is_some_and(|t| t.live.busy.is_none()) {
                 self.gone_elsewhere(path, window, cx);
             }
         }
@@ -203,11 +203,11 @@ impl Workspace {
                         }
                     }
                     ("check", serde_json::Value::Null) => {
-                        self.checks.remove(path);
+                        self.groups.checks.remove(path);
                     }
                     ("check", run) => {
                         if let Ok(run) = serde_json::from_value(run.clone()) {
-                            self.checks.insert(path.clone(), run);
+                            self.groups.checks.insert(path.clone(), run);
                         }
                     }
                     (_, serde_json::Value::Null) => {
@@ -226,7 +226,7 @@ impl Workspace {
                 Ok(theirs) => {
                     // An open task's work is its view's.
                     if fields.contains_key("work") {
-                        if let Some(view) = self.projects[pi].tasks[ti].view.clone() {
+                        if let Some(view) = self.projects[pi].tasks[ti].live.view.clone() {
                             let s = &theirs.session;
                             let (review, viewed, bookmarks) = (s.review.clone(), s.viewed.clone(), s.bookmarks.clone());
                             view.update(cx, |t, cx| t.take_work(review, viewed, bookmarks, cx));
@@ -237,7 +237,7 @@ impl Workspace {
                     // Marked a review there, or the mark taken off: its view's Push and Changes follow.
                     let t = &self.projects[pi].tasks[ti];
                     if t.review != was_review
-                        && let Some(view) = t.view.clone()
+                        && let Some(view) = t.live.view.clone()
                     {
                         let review = t.review;
                         view.update(cx, |v, cx| v.set_as_review(review, cx));
@@ -264,7 +264,11 @@ impl Workspace {
                 fields.insert("agents".into(), serde_json::Value::Array(machine.profiles.clone()));
             }
             match settings.take_machine(&fields) {
-                Ok(()) => state::set_settings(settings),
+                Ok(()) => {
+                    let old = state::settings();
+                    state::set_settings(settings.clone());
+                    self.on_settings_changed(&old, &settings, false, cx);
+                }
                 Err(e) => eprintln!("ideae: the machine's settings changed elsewhere not taken in: {e}"),
             }
         }
@@ -278,13 +282,13 @@ impl Workspace {
     /// view ended (its teardown ran there).
     fn gone_elsewhere(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(path) else { return };
-        if let Some(view) = self.projects[pi].tasks[ti].view.take() {
+        if let Some(view) = self.projects[pi].tasks[ti].live.view.take() {
             view.update(cx, |t, cx| t.shut_down(cx));
         }
         self.projects[pi].tasks.remove(ti);
         if self.active.as_deref() == Some(path) {
             self.active = None;
-            let next = self.projects.iter().flat_map(|p| &p.tasks).filter(|t| t.view.is_some()).max_by_key(|t| t.last_active).map(|t| t.path.clone());
+            let next = self.projects.iter().flat_map(|p| &p.tasks).filter(|t| t.live.view.is_some()).max_by_key(|t| t.last_active).map(|t| t.path.clone());
             if let Some(next) = next {
                 self.switch(&next, window, cx);
             }
@@ -293,175 +297,4 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::Workspace;
-    use crate::state::{self, ProjectState, State};
-    use ideae_core::store::{Op, Task};
-    use std::path::Path;
-
-    /// A start that finds an older build's state.json and a store another
-    /// window changed since: the window opens (the store's tasks) and says so.
-    #[gpui_kit::test]
-    fn a_start_that_finds_both_changed_opens_and_tells(cx: &mut gpui_kit::TestAppContext) {
-        use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
-        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("ideae-both-changed-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        // SAFETY: set before anything of the app reads them, under the lock the tests that set them share.
-        unsafe {
-            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
-            std::env::set_var("IDEAE_NO_DAEMON", "1");
-        }
-        let p = dir.join("p");
-        let main = state::TaskState { path: p.clone(), branch: "main".into(), main: true, title: "Older's".into(), ..Default::default() };
-        let saved = State { projects: vec![ProjectState { path: p.clone(), tasks: vec![main], ..Default::default() }], ..Default::default() };
-        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
-        let mut machine = ideae_core::store::migrate::from_state(&serde_json::to_value(&saved).unwrap()).unwrap();
-        machine.projects[0].tasks[0].title = "Another window's".into();
-        (machine.rev, machine.mirrored) = (5, 4);
-        ideae_core::store::file::save(&dir, &machine).unwrap();
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_cn::init(cx);
-            crate::theme::init(cx);
-        });
-        let (_handle, workspace) = cx.update(|cx| {
-            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
-            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
-        });
-        cx.run_until_parked();
-        workspace.update(cx, |w, _| assert_eq!(w.projects[0].tasks[0].title, "Another window's", "the store's"));
-        assert!(std::fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("state.json.not-merged-")));
-        // SAFETY: as above.
-        unsafe {
-            std::env::remove_var("IDEAE_STATE");
-            std::env::remove_var("IDEAE_NO_DAEMON");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Another window renames, stars, adds and archives tasks: this one
-    /// shows it, and its own change after takes none of it back.
-    #[gpui_kit::test]
-    fn what_another_window_changed_shows_here(cx: &mut gpui_kit::TestAppContext) {
-        use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
-        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("ideae-elsewhere-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        // SAFETY: set before anything of the app reads them, under the lock the tests that set them share.
-        unsafe {
-            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
-            std::env::set_var("IDEAE_NO_DAEMON", "1");
-        }
-        let p = dir.join("p");
-        let task = |name: &str, slot: u32| state::TaskState { path: dir.join(name), branch: name.into(), title: name.to_uppercase(), port_slot: slot, ..Default::default() };
-        let main = state::TaskState { path: p.clone(), branch: "main".into(), main: true, ..Default::default() };
-        let saved = State { projects: vec![ProjectState { path: p.clone(), tasks: vec![main, task("a", 1), task("b", 2)], ..Default::default() }], ..Default::default() };
-        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_cn::init(cx);
-            crate::theme::init(cx);
-        });
-        let (handle, workspace) = cx.update(|cx| {
-            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
-            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
-        });
-        cx.run_until_parked();
-        let at = |name: &str| dir.join(name);
-        let (a, b) = (at("a"), at("b"));
-        // The other window: a renamed and given a review note, b archived, c made.
-        crate::machine::as_another_window(|store| {
-            let id = |store: &ideae_core::store::Store, path: &Path| store.task_at(path).unwrap().id;
-            let fields = |v: serde_json::Value| v.as_object().unwrap().clone();
-            let (ia, ib) = (id(store, &a), id(store, &b));
-            store.apply(2, Op::SetTask { id: ia, fields: fields(serde_json::json!({ "title": "A by two", "work": { "review": [{ "text": "look", "line": 1 }] } })) }).unwrap();
-            store.apply(2, Op::DeleteTask { id: ib }).unwrap();
-            let c = Task { path: at("c"), branch: "c".into(), title: "C".into(), ..Default::default() };
-            store.apply(2, Op::CreateTask { project: p.clone(), task: c, after: Some(ia) }).unwrap();
-        });
-        cx.update_window(handle.into(), |_, window, cx| {
-            workspace.update(cx, |w, cx| {
-                let machine = crate::machine::fetch().unwrap();
-                assert!(!w.take_in_store(machine, window, cx));
-            })
-        })
-        .unwrap();
-        cx.run_until_parked();
-        workspace.update(cx, |w, _| {
-            let titles: Vec<_> = w.projects[0].tasks.iter().filter(|t| !t.main).map(|t| t.title.clone()).collect();
-            assert_eq!(titles, ["A by two", "C"], "renamed, archived and made elsewhere, in the store's order");
-            let a = w.projects[0].tasks.iter().find(|t| t.path == at("a")).unwrap();
-            assert_eq!(a.session.review.first().map(|n| n.text.as_str()), Some("look"));
-        });
-        // This window's own change: the other's stay.
-        workspace.update(cx, |w, cx| {
-            w.entry_mut(&at("a")).unwrap().note = "mine".into();
-            w.save(cx);
-        });
-        let machine = crate::machine::fetch().unwrap();
-        let a = machine.projects[0].tasks.iter().find(|t| t.path == at("a")).unwrap();
-        assert_eq!((a.title.as_str(), a.note.as_str()), ("A by two", "mine"));
-        assert!(machine.projects[0].tasks.iter().all(|t| t.path != at("b")), "not brought back");
-        assert!(machine.projects[0].tasks.iter().any(|t| t.path == at("c")));
-        // Another change there, and this window saves before it has fetched it: it takes it back no more.
-        crate::machine::as_another_window(|store| {
-            let id = store.task_at(&at("a")).unwrap().id;
-            store.apply(2, Op::SetTask { id, fields: serde_json::json!({ "title": "A again by two" }).as_object().unwrap().clone() }).unwrap();
-        });
-        workspace.update(cx, |w, cx| {
-            w.entry_mut(&at("a")).unwrap().starred = true;
-            w.save(cx);
-        });
-        let machine = crate::machine::fetch().unwrap();
-        let a = machine.projects[0].tasks.iter().find(|t| t.path == at("a")).unwrap();
-        assert_eq!((a.title.as_str(), a.starred), ("A again by two", true), "its own change in, the other's kept");
-        // A store fetched before this window's own sync is not taken in: it would take that back.
-        let old = crate::machine::fetch().unwrap();
-        workspace.update(cx, |w, cx| {
-            w.entry_mut(&at("a")).unwrap().note = "newer".into();
-            w.save(cx);
-        });
-        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| assert!(w.take_in_store(old, window, cx), "stale: fetched again"))).unwrap();
-        workspace.update(cx, |w, _| assert_eq!(w.entry_mut(&at("a")).unwrap().note, "newer"));
-        // A task busy without a view (a remote one connecting) is left out of the snapshot, not deleted.
-        workspace.update(cx, |w, cx| {
-            w.entry_mut(&at("c")).unwrap().busy = Some("connecting…".into());
-            w.save(cx);
-        });
-        assert!(crate::machine::fetch().unwrap().projects[0].tasks.iter().any(|t| t.path == at("c")), "kept while busy");
-        workspace.update(cx, |w, _| w.entry_mut(&at("c")).unwrap().busy = None);
-        // A task this window made with a slot another has: the store gives another, and the window takes it in.
-        crate::machine::as_another_window(|store| {
-            let taken = Task { path: at("d"), branch: "d".into(), port_slot: 7, ..Default::default() };
-            store.apply(2, Op::CreateTask { project: p.clone(), task: taken, after: None }).unwrap();
-        });
-        workspace.update(cx, |w, cx| {
-            let mut e = super::super::TaskEntry::of_saved(&state::TaskState { path: at("e"), branch: "e".into(), port_slot: 7, ..Default::default() });
-            e.title = "E".into();
-            w.projects[0].tasks.push(e);
-            w.save(cx);
-        });
-        for _ in 0..50 {
-            cx.run_until_parked();
-            if workspace.update(cx, |w, _| w.entry_mut(&at("e")).is_some_and(|e| e.port_slot != 7)) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        workspace.update(cx, |w, _| {
-            assert_ne!(w.entry_mut(&at("e")).unwrap().port_slot, 7, "the store's slot, not one another task has");
-            assert!(w.entry_mut(&at("d")).is_some(), "and the other's task with it");
-        });
-        // SAFETY: as above.
-        unsafe {
-            std::env::remove_var("IDEAE_STATE");
-            std::env::remove_var("IDEAE_NO_DAEMON");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

@@ -136,7 +136,7 @@ impl TaskView {
                 Err(e) => {
                     let _ = this.update(cx, |t, cx| {
                         t.auto.setup = Some(RunState::Failed(None));
-                        t.services_error = Some(format!("Setup: {e}"));
+                        t.run_panel.services_error = Some(format!("Setup: {e}"));
                         cx.notify();
                     });
                     return;
@@ -361,18 +361,18 @@ impl TaskView {
         if matches!(self.message_agent(text, window, cx), Told::Now) {
             self.auto.fixes += 1;
             self.auto.fixing = true;
-            self.action = Some((true, format!("The failed check went to the agent ({} of {most})", self.auto.fixes)));
+            self.job.action = Some((true, format!("The failed check went to the agent ({} of {most})", self.auto.fixes)));
             cx.notify();
         }
     }
 
     fn tell_agent(&mut self, text: String, what: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.action = Some(match self.message_agent(text, window, cx) {
+        self.job.action = Some(match self.message_agent(text, window, cx) {
             Told::Now => (true, format!("{what} sent to the agent")),
             Told::Later => (true, format!("{what} goes to the agent when its turn ends")),
             Told::Not => (false, "The agent is not running".to_string()),
         });
-        if let Some((ok, said)) = self.action.clone() {
+        if let Some((ok, said)) = self.job.action.clone() {
             let note = if ok { Notification::info(said) } else { Notification::warning(said) };
             window.push_notification(note, cx);
         }

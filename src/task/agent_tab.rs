@@ -1476,7 +1476,7 @@ impl TaskView {
         let root = self.root.clone();
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(600)).await;
-            let Ok(changed) = this.update(cx, |this, _| this.files.iter().take(500).map(|file| file.path.to_string()).collect::<Vec<_>>()) else { return };
+            let Ok(changed) = this.update(cx, |this, _| this.diffs.files.iter().take(500).map(|file| file.path.to_string()).collect::<Vec<_>>()) else { return };
             let newest = cx
                 .background_spawn({
                     let root = root.clone();
@@ -1485,7 +1485,7 @@ impl TaskView {
                 .await;
             let Some(path) = newest else { return };
             let _ = this.update_in(cx, |this, window, cx| {
-                let line = this.uncommitted_lines.get(&path).copied().unwrap_or(1);
+                let line = this.diffs.uncommitted_lines.get(&path).copied().unwrap_or(1);
                 this.follow_file(chat, root.join(&path), line, window, cx);
             });
         })

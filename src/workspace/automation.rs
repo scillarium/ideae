@@ -84,7 +84,7 @@ impl Workspace {
         let reply = |a: Answer| {
             let _ = answer.try_send(a);
         };
-        let Some(view) = self.find(&request.root).and_then(|(pi, ti)| self.projects[pi].tasks[ti].view.clone()) else {
+        let Some(view) = self.entry(&request.root).and_then(|t| t.live.view.clone()) else {
             return reply(Answer::error("This task is not open in ideae now."));
         };
         match request.tool.as_str() {
@@ -261,7 +261,7 @@ impl Workspace {
 
     pub(super) fn view_of(&self, path: &Path) -> Option<Entity<TaskView>> {
         let (pi, ti) = self.find(path)?;
-        self.projects[pi].tasks[ti].view.clone()
+        self.projects[pi].tasks[ti].live.view.clone()
     }
 
     /// A new worktree is there and its task runs: the setup starts in it,
@@ -297,12 +297,12 @@ impl Workspace {
     /// An agent's turn ended: the project's check runs on what it left.
     pub(super) fn after_turn(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(path) else { return };
-        if self.projects[pi].tasks[ti].side.is_some() || self.projects[pi].chats {
+        if self.projects[pi].tasks[ti].live.side.is_some() || self.projects[pi].chats {
             return;
         }
         let variant = !self.projects[pi].tasks[ti].group.is_empty();
         let fixes = self.projects[pi].values().check_to_agent;
-        if let Some(view) = &self.projects[pi].tasks[ti].view {
+        if let Some(view) = &self.projects[pi].tasks[ti].live.view {
             view.update(cx, |t, cx| {
                 t.set_check_to_agent(fixes);
                 // Its reviewer's rounds counted, a review of the turn asked.
@@ -345,7 +345,7 @@ impl Workspace {
             let root = view.read(cx).root.clone();
             if let Some(entry) = self.entry_mut(&root) {
                 entry.branch = branch.clone();
-                entry.head = None;
+                entry.live.head = None;
             }
             view.update(cx, |t, cx| t.set_own_branch(branch.clone(), None, cx));
             self.save_later(cx);
@@ -443,7 +443,7 @@ impl Workspace {
     pub(super) fn teardown(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(path) else { return };
         let t = &self.projects[pi].tasks[ti];
-        if t.main || t.side.is_some() || self.projects[pi].chats || self.auto.tearing.contains_key(path) {
+        if t.main || t.live.side.is_some() || self.projects[pi].chats || self.auto.tearing.contains_key(path) {
             return;
         }
         let slot = t.port_slot;
@@ -501,7 +501,7 @@ impl Workspace {
         let mut runs = Vec::new();
         for p in self.projects.iter().filter(|p| !p.chats) {
             // A remote task whose host cannot be asked now is left: nobody waits on a dead link.
-            for t in p.tasks.iter().filter(|t| t.view.is_some() && !t.main && t.side.is_none() && !self.auto.tearing.contains_key(&t.path) && crate::hostfs::reachable(&t.path)) {
+            for t in p.tasks.iter().filter(|t| t.live.view.is_some() && !t.main && t.live.side.is_none() && !self.auto.tearing.contains_key(&t.path) && crate::hostfs::reachable(&t.path)) {
                 let (root, trusted, slot) = (t.path.clone(), p.trusted.clone(), t.port_slot);
                 // Read on its thread: a remote task's file is on its host.
                 runs.push(std::thread::spawn(move || {
@@ -558,7 +558,7 @@ impl Workspace {
                         .child(Button::new("hint-set-up").small().primary().label("Set up…").on_click(cx.listener(move |note, _, window, cx| {
                             let project = project.clone();
                             let _ = set_up.update(cx, |w, cx| {
-                                if let Some(pi) = w.projects.iter().position(|p| p.path == project) {
+                                if let Some(pi) = w.project_at(&project) {
                                     w.project_settings(pi, window, cx);
                                 }
                             });
@@ -612,7 +612,7 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(pi) = this.projects.iter().position(|p| p.path == project) {
+                if let Some(pi) = this.project_at(&project) {
                     this.project_settings_dialog(pi, file, suggested, archived, window, cx);
                 }
             });
@@ -726,7 +726,7 @@ impl Workspace {
             move |window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
                 let _ = this.update(cx, |w, cx| {
-                    if let Some(pi) = w.projects.iter().position(|p| p.path == project) {
+                    if let Some(pi) = w.project_at(&project) {
                         w.remove_project(pi, window, cx);
                     }
                 });
@@ -913,7 +913,7 @@ impl Workspace {
                             list.child(h_flex().pt_2().child(Button::new("project-open-settings").small().outline().label("Open in Settings").on_click(move |_, window, cx| {
                                 window.close_dialog(cx);
                                 let _ = this.update(cx, |w, cx| {
-                                    if let Some(pi) = w.projects.iter().position(|p| p.path == project) {
+                                    if let Some(pi) = w.project_at(&project) {
                                         w.open_project_settings_layer(pi, window, cx);
                                     }
                                 });
@@ -929,7 +929,7 @@ impl Workspace {
                                     page.child(h_flex().pt_2().child(Button::new("project-stale").small().outline().label(format!("Delete remote branches of my merged PRs ({stale})…")).on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
                                         let _ = this.update(cx, |w, cx| {
-                                            if let Some(pi) = w.projects.iter().position(|p| p.path == project) {
+                                            if let Some(pi) = w.project_at(&project) {
                                                 w.merged_branches_dialog(pi, window, cx);
                                             }
                                         });
@@ -1006,7 +1006,7 @@ impl Workspace {
 
     /// What the settings dialog changed of what the project keeps here.
     fn apply_local_project_settings(&mut self, project: &Path, local: Local, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pi) = self.projects.iter().position(|p| p.path == project) else { return };
+        let Some(pi) = self.project_at(project) else { return };
         if self.projects[pi].space != local.space {
             self.set_project_space(pi, local.space, window, cx);
         }
@@ -1075,7 +1075,7 @@ impl Workspace {
     /// The project's tasks read their settings again.
     fn settings_changed(&mut self, project: &Path, cx: &mut Context<Self>) {
         if let Some(p) = self.projects.iter().find(|p| p.path == project) {
-            for view in p.tasks.iter().filter_map(|t| t.view.clone()) {
+            for view in p.tasks.iter().filter_map(|t| t.live.view.clone()) {
                 view.update(cx, |t, cx| t.reread_settings(cx));
             }
         }
@@ -1160,150 +1160,4 @@ url = \"http://localhost:{port}\"
 Read the README, the build files and the CI configuration to choose. Leave out what does not apply, keep what is there already, and do not commit: I will review it.";
 
 #[cfg(all(test, unix))]
-mod tests {
-    use crate::state::{ProjectState, State};
-    use crate::workspace::Workspace;
-    use gpui_kit::{AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
-    use std::time::Duration;
-
-    /// A task of a repository whose `.ideae.toml` sets it up, checks it and
-    /// tears it down: setup in a terminal, the check after each turn, the
-    /// teardown before the worktree goes.
-    #[gpui_kit::test]
-    #[ignore]
-    fn a_task_is_set_up_checked_and_torn_down(cx: &mut TestAppContext) {
-        use crate::agent::HookEvent;
-        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-        cx.executor().allow_parking();
-        let dir = std::env::temp_dir().join(format!("ideae-setup-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("repo")).unwrap();
-        let torn = dir.join("torn.txt");
-        // The setup also leaves a process in a session of its own: no terminal
-        // ends it, the task's end has to find it.
-        let stray = if cfg!(target_os = "linux") { r#", "setsid sh -c 'echo $$ > stray.pid; exec sleep 300' </dev/null >/dev/null 2>&1 &""# } else { "" };
-        let toml = format!(
-            "[task]\nsetup = [\"echo made > setup.txt\"{stray}]\nteardown = [\"pwd > '{}'\"]\ncheck = \"test -f ok.txt || (echo no ok.txt; exit 1)\"\ncopy = [\".env\"]\n",
-            torn.display()
-        );
-        std::fs::write(dir.join("repo/.ideae.toml"), &toml).unwrap();
-        let script = "cd repo; git init -q -b main; git config user.email t@t; git config user.name t; echo .env > .gitignore; echo A=1 > .env; \
-            git add .gitignore .ideae.toml; git commit -qm base";
-        assert!(std::process::Command::new("sh").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success());
-        let repo = dir.join("repo").canonicalize().unwrap();
-        // SAFETY: set before anything of the app reads them.
-        unsafe {
-            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
-            std::env::set_var("IDEAE_NO_DAEMON", "1");
-        }
-        // The file's commands were allowed before.
-        let key = crate::project_config::trust_key(&crate::project_config::parse(&toml).unwrap().task).unwrap();
-        let project = ProjectState { path: repo.clone(), trusted: [(key, true)].into(), check_to_agent: 2, ..Default::default() };
-        let saved = State { projects: vec![project], ..Default::default() };
-        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
-        crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, ..Default::default() });
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_cn::init(cx);
-            crate::theme::init(cx);
-        });
-        let (handle, workspace) = cx.update(|cx| {
-            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
-            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
-        });
-        let step = |cx: &mut TestAppContext, act: &mut dyn FnMut(&mut Workspace, &mut gpui_kit::Window, &mut gpui_kit::Context<Workspace>)| {
-            cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| act(w, window, cx))).unwrap();
-            cx.run_until_parked();
-        };
-        // Terminals, checks and teardowns run on threads of their own; the
-        // setup's terminal is looked at every second of the app's clock.
-        // A ceiling of 30 s: a loaded machine (a parallel build) is slow to start the stray.
-        let until = |cx: &mut TestAppContext, what: &str, done: &mut dyn FnMut(&mut TestAppContext) -> bool| {
-            for _ in 0..3000 {
-                if done(cx) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-                cx.executor().advance_clock(Duration::from_millis(250));
-                cx.run_until_parked();
-            }
-            panic!("waited in vain for {what}");
-        };
-        let mark = |cx: &mut TestAppContext| {
-            workspace.update(cx, |w, cx| {
-                let marks = w.projects[0].tasks.iter().find(|t| !t.main).and_then(|t| Some(t.view.as_ref()?.read(cx).auto_marks(cx))).unwrap_or_default();
-                marks.iter().map(|m| m.0).collect::<Vec<_>>().join(" ")
-            })
-        };
-
-        step(cx, &mut |w, window, cx| w.create_task(0, "Fix login".into(), String::new(), vec![String::new()], Vec::new(), window, cx));
-        let mut path = None;
-        until(cx, "the worktree", &mut |cx| {
-            path = workspace.update(cx, |w, _| w.projects[0].tasks.iter().find(|t| !t.main && t.busy.is_none() && t.view.is_some()).map(|t| t.path.clone()));
-            path.is_some()
-        });
-        let path = path.unwrap();
-        assert_eq!(std::fs::read_to_string(path.join(".env")).unwrap(), "A=1\n", "the ignored file it names is copied");
-        until(cx, "the setup", &mut |cx| path.join("setup.txt").exists() && mark(cx).is_empty());
-        let stray_pid = cfg!(target_os = "linux").then(|| {
-            let file = path.join("stray.pid");
-            let mut pid = None;
-            until(cx, "the stray to start", &mut |_| {
-                pid = std::fs::read_to_string(&file).ok().and_then(|p| p.trim().parse::<i32>().ok());
-                pid.is_some()
-            });
-            pid.unwrap()
-        });
-
-        let hook = |event: &str| HookEvent { task: path.clone(), agent: None, event: event.into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, sub: Default::default(), worktree: None, call: None, plan: None };
-        let turn = |cx: &mut TestAppContext| {
-            step(cx, &mut |w, window, cx| w.on_hook(hook("UserPromptSubmit"), window, cx));
-            step(cx, &mut |w, window, cx| w.on_hook(hook("Stop"), window, cx));
-        };
-        let fixes = |cx: &mut TestAppContext| workspace.update(cx, |w, cx| w.projects[0].tasks.iter().find(|t| !t.main).and_then(|t| Some(t.view.as_ref()?.read(cx).check_fixes())).unwrap_or_default());
-        turn(cx);
-        until(cx, "the check to fail", &mut |cx| mark(cx) == "✗ check");
-        // Failed, it goes back to the agent by itself: twice, as the file says, then no more.
-        until(cx, "the failure to go to the agent", &mut |cx| fixes(cx) == 1);
-        for (n, file) in [(2, "try.txt"), (3, "again.txt")] {
-            std::fs::write(path.join(file), "").unwrap();
-            turn(cx);
-            until(cx, "the next failure", &mut |cx| fixes(cx) == n);
-        }
-        std::fs::write(path.join("ok.txt"), "").unwrap();
-        turn(cx);
-        until(cx, "the check to pass", &mut |cx| mark(cx) == "✓ check");
-        assert_eq!(fixes(cx), 0, "a check that passes starts the count again");
-
-        // A worktree its agent makes beside the repository, where nothing
-        // else tells whose it is, folds under the task.
-        // As the hook says it: the folder's links followed, as git lists it.
-        let beside = dir.canonicalize().unwrap().join("repo-beside");
-        let made = HookEvent { worktree: Some(beside.display().to_string()), ..hook("PreToolUse") };
-        step(cx, &mut |w, window, cx| w.on_hook(made.clone(), window, cx));
-        step(cx, &mut |w, window, cx| w.on_hook(hook("Stop"), window, cx));
-        assert!(std::process::Command::new("git").args(["worktree", "add", "-q", "-b", "beside"]).arg(&beside).current_dir(&repo).status().unwrap().success());
-        step(cx, &mut |w, window, cx| w.sync_worktrees(window, cx));
-        until(cx, "the agent's worktree under its task", &mut |cx| {
-            workspace.update(cx, |w, _| w.projects[0].tasks.iter().any(|t| t.path == beside && t.side.as_ref().is_some_and(|s| s.parent.as_ref() == Some(&path))))
-        });
-        assert!(std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&beside).current_dir(&repo).status().unwrap().success());
-        step(cx, &mut |w, window, cx| w.sync_worktrees(window, cx));
-        until(cx, "it to be forgotten once removed", &mut |cx| {
-            workspace.update(cx, |w, _| w.projects[0].made_by_agents.is_empty() && w.projects[0].tasks.iter().all(|t| t.path != beside))
-        });
-
-        step(cx, &mut |w, window, cx| w.archive_task(&path, window, cx));
-        until(cx, "the task to go", &mut |cx| workspace.update(cx, |w, _| w.projects[0].tasks.iter().all(|t| t.main)));
-        assert!(!path.exists(), "the worktree is gone");
-        if let Some(pid) = stray_pid {
-            // SAFETY: kill with signal 0 only asks whether it is there.
-            let alive = || unsafe { libc::kill(pid, 0) } == 0 && std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
-            until(cx, "what the task left behind to end", &mut |_| !alive());
-        }
-        let torn_in = std::fs::read_to_string(&torn).expect("the teardown ran");
-        assert_eq!(std::path::Path::new(torn_in.trim()), path, "in the worktree, before it went");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

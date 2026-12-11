@@ -143,7 +143,7 @@ impl Workspace {
     }
 
     fn insight_tabs_read(&mut self, project: &Path, tab: Entity<crate::task::InsightsView>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pi) = self.projects.iter().position(|p| p.path == project) else { return };
+        let Some(pi) = self.project_at(project) else { return };
         let Some(job) = self.insight_job(pi) else { return };
         tab.update(cx, |v, cx| v.reading(cx));
         let root = project.to_path_buf();
@@ -223,7 +223,7 @@ impl Workspace {
 
     /// A card's button.
     pub fn insight_action(&mut self, project: &Path, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pi) = self.projects.iter().position(|p| p.path == project) else { return };
+        let Some(pi) = self.project_at(project) else { return };
         match action {
             Action::Task { title, prompt } => self.new_task_dialog_with(pi, Some((title, prompt)), window, cx),
             Action::Rule { text } => self.insight_rule(pi, text, window, cx),
@@ -403,7 +403,7 @@ impl Workspace {
     pub(super) fn note_ci(&mut self, task: &Path, pr: Option<&crate::pr::Pr>) {
         use crate::pr::Checks;
         let Some(pr) = pr.filter(|pr| matches!(pr.checks, Checks::Passed | Checks::Failed)) else { return };
-        let before = self.entry_mut(task).and_then(|e| e.pr.clone());
+        let before = self.entry_mut(task).and_then(|e| e.live.pr.clone());
         if before.is_some_and(|b| b.checks == pr.checks && b.failed == pr.failed) {
             return;
         }
@@ -421,7 +421,7 @@ impl Workspace {
     /// Pairs of tasks newly found to conflict.
     pub(super) fn note_clashes(&mut self, found: &HashMap<(PathBuf, PathBuf), std::sync::Arc<Vec<String>>>) {
         for ((a, b), files) in found {
-            if files.is_empty() || self.clashes.get(&(a.clone(), b.clone())) == Some(files) {
+            if files.is_empty() || self.overlap.clashes.get(&(a.clone(), b.clone())) == Some(files) {
                 continue;
             }
             let (Some((project, ta)), Some((_, tb))) = (self.insight_of(a), self.insight_of(b)) else { continue };

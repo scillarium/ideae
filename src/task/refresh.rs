@@ -22,18 +22,248 @@ pub(super) struct Scoped {
 }
 
 impl TaskView {
+    /// The task's files watched, here or (a remote task's) by its daemon there, each change a poke of the
+    /// refresh; and whether all of its folders are, when they are watched here.
+    pub(super) fn watch(root: &std::path::Path, remote: bool, watch_tx: async_channel::Sender<()>) -> (Arc<std::sync::Mutex<Watching>>, Option<Arc<std::sync::atomic::AtomicBool>>) {
+        #[cfg(not(unix))]
+        let _ = (root, remote);
+        // A remote task's files are watched there, by its daemon, which tells of their changes.
+        #[cfg(unix)]
+        let watching = if remote {
+            Watching::there(root, watch_tx)
+        } else {
+            Watching::Here(ideae_core::watch::Watch::new(move || {
+                let _ = watch_tx.try_send(());
+            }))
+        };
+        #[cfg(not(unix))]
+        let watching = Watching::Here(ideae_core::watch::Watch::new(move || {
+            let _ = watch_tx.try_send(());
+        }));
+        let watched_here = match &watching {
+            Watching::Here(here) => Some(here.whole()),
+            #[cfg(unix)]
+            Watching::There { .. } => None,
+        };
+        let watching = Arc::new(std::sync::Mutex::new(watching));
+        (watching, watched_here)
+    }
+
+    /// Fallback for anything the watcher misses (new directories, remotes).
+    /// Out of view a task is looked at once a minute: every open task pays
+    /// for its refresh with a handful of git processes. In view, every half
+    /// minute where all its folders are watched, every ten seconds where not.
+    pub(super) fn refresh_now_and_then(root_tick: PathBuf, watched_here: Option<Arc<std::sync::atomic::AtomicBool>>, tick_tx: async_channel::Sender<()>, cx: &mut Context<Self>) {
+    cx.spawn(async move |this, cx| {
+        let mut n = 0u32;
+        loop {
+            cx.background_executor().timer(Duration::from_secs(10)).await;
+            n += 1;
+            let Ok(visible) = this.read_with(cx, |t, _| t.visible) else { break };
+            if n % 6 == 0 {
+                let _ = this.update(cx, |t, cx| t.rest_unseen_files(cx));
+            }
+            // A remote task's daemon tells of its changes: in view, looked at again every half
+            // minute alone, should its watching there fail (too many folders for the system);
+            // every ten seconds where the daemon there watches nothing.
+            let watched = match &watched_here {
+                Some(whole) => whole.load(std::sync::atomic::Ordering::Relaxed),
+                None => crate::hostfs::watched_there(&root_tick),
+            };
+            let due = if watched { n % 3 == 0 } else { true };
+            if ((visible && due) || n % 6 == 0) && tick_tx.send(()).await.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+    }
+
+    /// The refresh: git read in the background at each poke of `refresh_rx`, what it read applied here.
+    pub(super) fn refresh_loop(
+        poll_root: PathBuf,
+        poll_watching: Arc<std::sync::Mutex<Watching>>,
+        poll_base: Arc<std::sync::Mutex<Option<String>>>,
+        poll_hint: Arc<std::sync::Mutex<Option<String>>>,
+        refresh_rx: async_channel::Receiver<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+    cx.spawn_in(window, async move |this, cx| {
+        // The patches shown, by hash: only a new one is parsed.
+        let mut seen = (text_hash(""), text_hash(""), text_hash(""));
+        let mut known = git::Known::default();
+        // The commit and the diff's options Since review was read at: it changes with them alone.
+        let mut since_at = String::new();
+        loop {
+            let root = poll_root.clone();
+            let picked = poll_base.lock().unwrap().clone();
+            known.base_hint = poll_hint.lock().unwrap().clone();
+            let Ok((open, open_known)) = this.update(cx, |this, cx| this.open_files_known(cx)) else { break };
+            let Ok(light) = this.read_with(cx, |this, _| !this.visible) else { break };
+            // A review's diff since it was read to, in view: when HEAD, its base or the mark moved.
+            let Ok((review, asked)) = this.update(cx, |this, _| (this.review && !light, this.review && !light && std::mem::take(&mut this.diffs.since_asked))) else { break };
+            let was_at = since_at.clone();
+            // A remote project's main thread: when its team's file there was last changed.
+            let Ok(team_file) = this.read_with(cx, |this, _| (this.main_thread && crate::hosts::is_remote(&this.root)).then(|| this.root.join(crate::services::FILE))) else { break };
+            let watching = poll_watching.clone();
+            let (read, patch, branch, shared, staged, since, on_disk, now_seen, now_known, team_stamp) = cx
+                .background_spawn(async move {
+                    let mut read = git::refresh(&root, picked, light, &mut known);
+                    let base_at = review.then(|| read.info.base.as_deref().and_then(|base| git::commit_of(&root, base))).flatten().unwrap_or_default();
+                    let at = format!("{} {} {base_at}", read.info.last_hash, git::ignore_whitespace());
+                    // Not read (git did not answer): asked again at the next refresh.
+                    let since = (review && (asked || at != was_at)).then(|| match (!read.failed).then(|| git::since_review(&root, read.info.base.as_deref()).ok()).flatten() {
+                        Some(Some(since)) => Some((at, Some((since.mark, since.from)), parse_patch(since.patch, &mut seen.2, &root))),
+                        Some(None) => {
+                            seen.2 = text_hash("");
+                            Some((at, None, None))
+                        }
+                        None => None,
+                    });
+                    // Here, not on the UI thread: a call for every directory that came or went.
+                    watching.lock().unwrap().sync(std::mem::take(&mut read.watch));
+                    // None of them when the patches are those of the refresh before.
+                    let (patch, branch, shared, staged) = match read.patches.take() {
+                        Some(git::Patches { working, branch, staged }) => {
+                            // Nothing committed on the branch yet: one patch, parsed
+                            // once and kept once (`shared`).
+                            let same = branch == working;
+                            let patch = parse_patch(working, &mut seen.0, &root);
+                            let (branch, shared) = match &patch {
+                                Some(_) if same => {
+                                    seen.1 = seen.0;
+                                    (None, true)
+                                }
+                                _ => (parse_patch(branch, &mut seen.1, &root), false),
+                            };
+                            let staged: HashSet<u64> = git::hunks(&staged).iter().map(|hunk| changes::staged_key(&hunk.path, &hunk.changes)).collect();
+                            (patch, branch, shared, Some(staged))
+                        }
+                        None => (None, None, false, None),
+                    };
+                    // Made or gone counts as a change; a host that did not answer, as nothing seen.
+                    let team_stamp = team_file.and_then(|file| match crate::hostfs::stat(&file) {
+                        Ok(stat) => Some(Some(stat.modified)),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+                        Err(_) => None,
+                    });
+                    (read, patch, branch, shared, staged, since, changed_on_disk(open_known), seen, known, team_stamp)
+                })
+                .await;
+            let git::Refreshed { files, ignored, info, states, base, stashes, failed, light, made_of, .. } = read;
+            known = now_known;
+            seen = now_seen;
+            let since = match since {
+                Some(Some((at, mark, parsed))) => {
+                    since_at = at;
+                    Some((mark, parsed))
+                }
+                Some(None) => {
+                    let _ = this.update(cx, |this, _| this.diffs.since_asked = true);
+                    None
+                }
+                None => None,
+            };
+            let applied = this.update_in(cx, |this, window, cx| {
+                // Known before and changed since: read again (the first is read with the project).
+                if team_stamp.is_some() && this.team_stamp.is_some() && this.team_stamp != team_stamp {
+                    cx.emit(TaskEvent::TeamFile);
+                }
+                if team_stamp.is_some() {
+                    this.team_stamp = team_stamp;
+                }
+                for (file, change) in open.iter().zip(on_disk) {
+                    if let Some(change) = change {
+                        let _ = file.update(cx, |f, cx| f.apply_disk(change, window, cx));
+                    }
+                }
+                // Git did not answer: what was read before stays, rather
+                // than an empty tree and no changes in its place.
+                if failed {
+                    return;
+                }
+                if this.file_states != states {
+                    this.file_states = states;
+                    if this.mark_tree() {
+                        this.files_tree.tree_stale = true;
+                        this.fill_tree(cx);
+                    }
+                    cx.notify();
+                }
+                if this.job.stashes != stashes {
+                    this.job.stashes = stashes;
+                    cx.notify();
+                }
+                this.worktree_mark = made_of;
+                if let Some(patch) = patch {
+                    this.apply_patch(patch, cx);
+                }
+                if this.light != light {
+                    let outdated = light.is_some();
+                    this.light = light;
+                    this.changes.update(cx, |changes, cx| {
+                        if changes.outdated != outdated {
+                            changes.outdated = outdated;
+                            cx.notify();
+                        }
+                    });
+                    cx.emit(TaskEvent::Changed);
+                    cx.notify();
+                }
+                if let Some(staged) = staged.filter(|staged| this.changes.read(cx).staged.as_ref() != staged) {
+                    this.changes.update(cx, |changes, cx| {
+                        changes.staged = Rc::new(staged);
+                        cx.notify();
+                    });
+                }
+                this.apply_branch_patch(base, branch, shared, cx);
+                if let Some((mark, parsed)) = since {
+                    this.apply_since(mark, parsed, cx);
+                }
+                this.apply_files(files, cx);
+                if let Some(ignored) = ignored {
+                    this.apply_ignored(ignored, cx);
+                }
+                this.apply_branch(info, cx);
+                this.sync_pr_threads(cx);
+                // Asked to start its servers before git was read in full: now it knows what changed (or asks again).
+                if std::mem::take(&mut this.lsp_warm_pending) {
+                    this.warm_language_servers(cx);
+                }
+            });
+            if applied.is_err() {
+                break;
+            }
+            // Wait for a change, then let a burst of events settle. A
+            // task out of view (its agent writing away) waits longer,
+            // unless it comes into view meanwhile.
+            if refresh_rx.recv().await.is_err() {
+                break;
+            }
+            for _ in 0..HIDDEN_REFRESH_WAITS {
+                cx.background_executor().timer(Duration::from_millis(150)).await;
+                if !matches!(this.read_with(cx, |t, _| t.visible), Ok(false)) {
+                    break;
+                }
+            }
+            while refresh_rx.try_recv().is_ok() {}
+        }
+    })
+    }
+
     pub(super) fn apply_patch(&mut self, parsed: ParsedPatch, cx: &mut Context<Self>) {
         let ParsedPatch { files, first_lines, hashes, hunks, marked, tests } = parsed;
         let retest = self.told_by_old_rules(&tests);
         self.patch_gen += 1;
-        self.uncommitted_hunks = Rc::new(hunks);
+        self.diffs.uncommitted_hunks = Rc::new(hunks);
         // Never 0, which is no key to the diff view.
-        self.uncommitted_keys = Rc::new(hashes.iter().map(|(path, hash)| (path.clone(), *hash | 1)).collect());
-        if self.conflict_marked != marked {
-            self.conflict_marked = marked;
-            self.markers_accepted = false;
+        self.diffs.uncommitted_keys = Rc::new(hashes.iter().map(|(path, hash)| (path.clone(), *hash | 1)).collect());
+        if self.diffs.conflict_marked != marked {
+            self.diffs.conflict_marked = marked;
+            self.diffs.markers_accepted = false;
         }
-        self.files = files
+        self.diffs.files = files
             .iter()
             .map(|f| ChangedFile {
                 path: f.path().clone(),
@@ -46,11 +276,11 @@ impl TaskView {
             })
             .collect();
         // A file that is no longer changed is no longer viewed either.
-        let changed: HashSet<SharedString> = self.files.iter().map(|f| f.path.clone()).collect();
-        self.viewed.retain(|path, _| changed.contains(path.as_str()));
+        let changed: HashSet<SharedString> = self.diffs.files.iter().map(|f| f.path.clone()).collect();
+        self.seen.viewed.retain(|path, _| changed.contains(path.as_str()));
         self.changed_paths = Rc::new(changed);
-        self.uncommitted_diff = files;
-        self.uncommitted_lines = Rc::new(first_lines);
+        self.diffs.uncommitted_diff = files;
+        self.diffs.uncommitted_lines = Rc::new(first_lines);
         self.refresh_scope(DiffScope::Uncommitted, cx);
         if retest {
             self.tests_changed(cx);
@@ -72,24 +302,24 @@ impl TaskView {
         if parsed.is_none() && !shared && !base_changed {
             return;
         }
-        self.branch_gen += 1;
+        self.steps_view.branch_gen += 1;
         let mut retest = false;
         let paths = |files: &[DiffFile]| Rc::new(files.iter().map(|f| f.path().to_string()).filter(|path| !git::is_lockfile(path)).collect());
         if shared {
-            self.branch_paths = paths(&self.uncommitted_diff);
-            self.branch_diff = self.uncommitted_diff.clone();
-            (self.branch_lines, self.branch_hunks, self.branch_keys) = (self.uncommitted_lines.clone(), self.uncommitted_hunks.clone(), self.uncommitted_keys.clone());
+            self.diffs.branch_paths = paths(&self.diffs.uncommitted_diff);
+            self.diffs.branch_diff = self.diffs.uncommitted_diff.clone();
+            (self.diffs.branch_lines, self.diffs.branch_hunks, self.diffs.branch_keys) = (self.diffs.uncommitted_lines.clone(), self.diffs.uncommitted_hunks.clone(), self.diffs.uncommitted_keys.clone());
         } else if let Some(parsed) = parsed {
             retest = self.told_by_old_rules(&parsed.tests);
-            self.branch_paths = paths(&parsed.files);
-            self.branch_diff = parsed.files;
-            self.branch_lines = Rc::new(parsed.first_lines);
-            self.branch_hunks = Rc::new(parsed.hunks);
-            self.branch_keys = Rc::new(parsed.hashes.into_iter().map(|(path, hash)| (path, hash | 1)).collect());
+            self.diffs.branch_paths = paths(&parsed.files);
+            self.diffs.branch_diff = parsed.files;
+            self.diffs.branch_lines = Rc::new(parsed.first_lines);
+            self.diffs.branch_hunks = Rc::new(parsed.hunks);
+            self.diffs.branch_keys = Rc::new(parsed.hashes.into_iter().map(|(path, hash)| (path, hash | 1)).collect());
         }
         // A file the branch no longer changes is no longer viewed in it either.
-        let keys = self.branch_keys.clone();
-        self.branch_viewed.retain(|path, _| keys.contains_key(path));
+        let keys = self.diffs.branch_keys.clone();
+        self.seen.branch_viewed.retain(|path, _| keys.contains_key(path));
         self.changes.update(cx, |c, _| c.base = base);
         self.refresh_scope(DiffScope::Branch, cx);
         self.sync_commits(cx);
@@ -103,27 +333,27 @@ impl TaskView {
     /// another one.
     pub(super) fn apply_since(&mut self, marked: Option<(String, String)>, parsed: Option<ParsedPatch>, cx: &mut Context<Self>) {
         let (read_to, from) = marked.unzip();
-        self.since_from = from;
-        if self.read_to != read_to {
-            self.read_to = read_to;
-            if self.read_to.is_none() {
-                self.since_diff.clear();
-                (self.since_lines, self.since_hunks, self.since_keys) = Default::default();
+        self.diffs.since_from = from;
+        if self.diffs.read_to != read_to {
+            self.diffs.read_to = read_to;
+            if self.diffs.read_to.is_none() {
+                self.diffs.since_diff.clear();
+                (self.diffs.since_lines, self.diffs.since_hunks, self.diffs.since_keys) = Default::default();
             }
         }
         let mut retest = false;
-        if let Some(parsed) = parsed.filter(|_| self.read_to.is_some()) {
+        if let Some(parsed) = parsed.filter(|_| self.diffs.read_to.is_some()) {
             retest = self.told_by_old_rules(&parsed.tests);
-            self.since_diff = parsed.files;
-            self.since_lines = Rc::new(parsed.first_lines);
-            self.since_hunks = Rc::new(parsed.hunks);
-            self.since_keys = Rc::new(parsed.hashes.into_iter().map(|(path, hash)| (path, hash | 1)).collect());
+            self.diffs.since_diff = parsed.files;
+            self.diffs.since_lines = Rc::new(parsed.first_lines);
+            self.diffs.since_hunks = Rc::new(parsed.hunks);
+            self.diffs.since_keys = Rc::new(parsed.hashes.into_iter().map(|(path, hash)| (path, hash | 1)).collect());
         }
-        let keys = self.since_keys.clone();
-        self.since_viewed.retain(|path, _| keys.contains_key(path));
+        let keys = self.diffs.since_keys.clone();
+        self.seen.since_viewed.retain(|path, _| keys.contains_key(path));
         self.show_review_marks(cx);
         // Asked for by Review again, now that what came since is read.
-        if self.read_to.is_some() && std::mem::take(&mut self.turn_to_since) {
+        if self.diffs.read_to.is_some() && std::mem::take(&mut self.diffs.turn_to_since) {
             self.turn_changes_to(DiffScope::Since, cx);
         }
         self.refresh_scope(DiffScope::Since, cx);
@@ -135,7 +365,7 @@ impl TaskView {
     /// Changes as the task is a review or not: Mark reviewed offered, and
     /// Since review where it was marked; out of a scope that is not there.
     fn show_review_marks(&mut self, cx: &mut Context<Self>) {
-        let (review_task, read_to) = (self.review, self.read_to.as_ref().filter(|_| self.review).map(|mark| mark.chars().take(10).collect::<String>()));
+        let (review_task, read_to) = (self.review, self.diffs.read_to.as_ref().filter(|_| self.review).map(|mark| mark.chars().take(10).collect::<String>()));
         let differs = {
             let c = self.changes.read(cx);
             c.review_task != review_task || c.read_to != read_to
@@ -159,10 +389,10 @@ impl TaskView {
     pub(crate) fn set_as_review(&mut self, review: bool, cx: &mut Context<Self>) {
         self.review = review;
         if review {
-            self.since_asked = true;
+            self.diffs.since_asked = true;
             let _ = self.refresh_tx.try_send(());
         } else {
-            self.turn_to_since = false;
+            self.diffs.turn_to_since = false;
         }
         self.show_review_marks(cx);
         cx.notify();
@@ -182,7 +412,7 @@ impl TaskView {
         if let Some(old) = shown.original_path().filter(|old| **old != path) {
             paths.insert(0, old.to_string());
         }
-        let (root, since_from, wanted, asked_commit) = (self.root.clone(), self.since_from.clone(), path.clone(), commit.clone());
+        let (root, since_from, wanted, asked_commit) = (self.root.clone(), self.diffs.since_from.clone(), path.clone(), commit.clone());
         cx.spawn_in(window, async move |this, cx| {
             let whole = cx
                 .background_spawn(async move {
@@ -216,7 +446,7 @@ impl TaskView {
             };
             let _ = this.update(cx, |this, cx| {
                 // Another scope turned to meanwhile shows other files.
-                if this.changes.read(cx).scope != scope || (scope == DiffScope::Commit && Some(&this.commit_shown.tree) != asked_commit.as_ref()) {
+                if this.changes.read(cx).scope != scope || (scope == DiffScope::Commit && Some(&this.steps_view.commit_shown.tree) != asked_commit.as_ref()) {
                     return;
                 }
                 diff.update(cx, |d, cx| {
@@ -233,11 +463,11 @@ impl TaskView {
     /// of each, its single changes and the files' keys.
     pub(super) fn scope_data(&self, scope: DiffScope) -> Scoped {
         let (files, lines, hunks, keys) = match scope {
-            DiffScope::Uncommitted => (&self.uncommitted_diff, &self.uncommitted_lines, &self.uncommitted_hunks, &self.uncommitted_keys),
-            DiffScope::Branch => (&self.branch_diff, &self.branch_lines, &self.branch_hunks, &self.branch_keys),
-            DiffScope::Step => (&self.step_shown.files, &self.step_shown.lines, &self.step_shown.hunks, &self.step_shown.keys),
-            DiffScope::Commit => (&self.commit_shown.files, &self.commit_shown.lines, &self.commit_shown.hunks, &self.commit_shown.keys),
-            DiffScope::Since => (&self.since_diff, &self.since_lines, &self.since_hunks, &self.since_keys),
+            DiffScope::Uncommitted => (&self.diffs.uncommitted_diff, &self.diffs.uncommitted_lines, &self.diffs.uncommitted_hunks, &self.diffs.uncommitted_keys),
+            DiffScope::Branch => (&self.diffs.branch_diff, &self.diffs.branch_lines, &self.diffs.branch_hunks, &self.diffs.branch_keys),
+            DiffScope::Step => (&self.steps_view.step_shown.files, &self.steps_view.step_shown.lines, &self.steps_view.step_shown.hunks, &self.steps_view.step_shown.keys),
+            DiffScope::Commit => (&self.steps_view.commit_shown.files, &self.steps_view.commit_shown.lines, &self.steps_view.commit_shown.hunks, &self.steps_view.commit_shown.keys),
+            DiffScope::Since => (&self.diffs.since_diff, &self.diffs.since_lines, &self.diffs.since_hunks, &self.diffs.since_keys),
         };
         Scoped { files: files.clone(), lines: lines.clone(), hunks: hunks.clone(), keys: keys.clone() }
     }
@@ -251,7 +481,7 @@ impl TaskView {
         }
         let scoped = self.scope_data(scope);
         self.changes.update(cx, |c, cx| c.show_scoped(scope, scoped, cx));
-        self.folded_viewed.clear();
+        self.seen.folded_viewed.clear();
         let diff = self.changes.read(cx).diff.clone();
         self.fold_viewed(&diff, cx);
     }
@@ -260,10 +490,10 @@ impl TaskView {
     /// so scrolling the other one is not reset.
     pub(super) fn refresh_scope(&mut self, changed: DiffScope, cx: &mut Context<Self>) {
         if self.changes.read(cx).scope == changed {
-            self.diff_stale = true;
+            self.diffs.diff_stale = true;
             self.show_diff_if_seen(cx);
         }
-        let counts = (self.uncommitted_diff.len(), self.branch_diff.len(), self.since_diff.len());
+        let counts = (self.diffs.uncommitted_diff.len(), self.diffs.branch_diff.len(), self.diffs.since_diff.len());
         self.changes.update(cx, |c, cx| {
             if c.counts != counts {
                 c.counts = counts;
@@ -289,16 +519,16 @@ impl TaskView {
             *items = order.into_iter().filter_map(|ix| taken.get_mut(ix)?.take()).collect();
             true
         }
-        let diffs = ordered(&mut self.uncommitted_diff, shown, |file| (file.path().as_ref(), file.is_test()))
-            | ordered(&mut self.branch_diff, shown, |file| (file.path().as_ref(), file.is_test()))
-            | ordered(&mut self.since_diff, shown, |file| (file.path().as_ref(), file.is_test()));
+        let diffs = ordered(&mut self.diffs.uncommitted_diff, shown, |file| (file.path().as_ref(), file.is_test()))
+            | ordered(&mut self.diffs.branch_diff, shown, |file| (file.path().as_ref(), file.is_test()))
+            | ordered(&mut self.diffs.since_diff, shown, |file| (file.path().as_ref(), file.is_test()));
         // The panel's own list is of the same files, and is in the same order.
-        let list = ordered(&mut self.files, shown, |file| (file.path.as_ref(), file.test));
+        let list = ordered(&mut self.diffs.files, shown, |file| (file.path.as_ref(), file.test));
         if list {
             self.side_selected = 0;
         }
         if diffs {
-            self.diff_stale = true;
+            self.diffs.diff_stale = true;
             self.show_diff_if_seen(cx);
         }
         if diffs || list {
@@ -326,7 +556,7 @@ impl TaskView {
     pub fn tests_changed(&mut self, cx: &mut Context<Self>) {
         let tests = crate::test_files::of_root(&self.root);
         let mut changed = false;
-        for files in [&mut self.uncommitted_diff, &mut self.branch_diff, &mut self.since_diff] {
+        for files in [&mut self.diffs.uncommitted_diff, &mut self.diffs.branch_diff, &mut self.diffs.since_diff] {
             for file in files.iter_mut() {
                 let test = tests.is_test(file.path());
                 if file.is_test() != test {
@@ -335,11 +565,11 @@ impl TaskView {
                 }
             }
         }
-        for file in &mut self.files {
+        for file in &mut self.diffs.files {
             changed |= std::mem::replace(&mut file.test, tests.is_test(&file.path)) != file.test;
         }
         if changed {
-            self.diff_stale = true;
+            self.diffs.diff_stale = true;
             self.reorder_diffs(cx);
             self.show_diff_if_seen(cx);
             cx.notify();
@@ -349,8 +579,8 @@ impl TaskView {
     pub(super) fn show_diff_if_seen(&mut self, cx: &mut Context<Self>) {
         let seen = self.visible
             && self.tabs.iter().any(|t| matches!(t.kind, TabKind::Changes) && self.is_shown(t.id));
-        if self.diff_stale && seen {
-            self.diff_stale = false;
+        if self.diffs.diff_stale && seen {
+            self.diffs.diff_stale = false;
             self.show_scope(cx);
         }
     }
@@ -400,7 +630,7 @@ impl TaskView {
 
     /// Puts the selected scope's files into the Changes diff.
     pub(super) fn show_scope(&mut self, cx: &mut Context<Self>) {
-        let counts = (self.uncommitted_diff.len(), self.branch_diff.len(), self.since_diff.len());
+        let counts = (self.diffs.uncommitted_diff.len(), self.diffs.branch_diff.len(), self.diffs.since_diff.len());
         let Scoped { files, lines, hunks, keys } = self.scope_data(self.changes.read(cx).scope);
         let diff = self.changes.read(cx).diff.clone();
         // The same diff a moment later: it stays where it is read.
@@ -444,11 +674,11 @@ impl TaskView {
 
     pub(super) fn apply_files(&mut self, files: Arc<Vec<String>>, cx: &mut Context<Self>) {
         // The list read is the one held unless a file came or went: nothing to compare then.
-        if Arc::ptr_eq(&files, &self.tree_files) || *files == *self.tree_files {
+        if Arc::ptr_eq(&files, &self.files_tree.tree_files) || *files == *self.files_tree.tree_files {
             return;
         }
         // One list, shared by the tree, the finder and the lookups off the UI thread.
-        *self.shared_files.write().unwrap() = files.clone();
+        *self.files_tree.shared_files.write().unwrap() = files.clone();
         self.find_http_files(&files);
         // Class names for terminal links: `Profit` in output links to Profit.kt.
         gpui_cn::terminal::add_known_names(files.iter().filter_map(|f| {
@@ -456,10 +686,10 @@ impl TaskView {
             let stem = name.split('.').next()?;
             (stem.len() > 2 && stem.chars().next()?.is_ascii_uppercase()).then(|| stem.to_string())
         }));
-        self.tree_files = files;
+        self.files_tree.tree_files = files;
         self.check_kept(cx);
         let _ = self.mark_tree();
-        self.tree_stale = true;
+        self.files_tree.tree_stale = true;
         if crate::workspace::present::on() {
             self.veil_ignored(cx);
         }
@@ -492,9 +722,51 @@ impl TaskView {
         self.sync_commits(cx);
         // Pushed meanwhile: what is pushed is not amended.
         if !self.can_amend() {
-            self.amend = None;
+            self.job.amend = None;
         }
         cx.emit(TaskEvent::Changed);
         cx.notify();
     }
+}
+
+/// What the refresh read of the changes: the files, the diffs against the base and since review, their lines,
+/// keys and hunks.
+#[derive(Default)]
+pub(super) struct Diffs {
+    pub(super) files: Vec<ChangedFile>,
+    /// Parsed diffs of both scopes; the Changes tab shows one of them.
+    pub(super) uncommitted_diff: Vec<DiffFile>,
+    pub(super) branch_diff: Vec<DiffFile>,
+    /// What came since the review was read to (`git::since_review`): the
+    /// commit marked, the commit its diff is from (the mark with what the
+    /// branch took in from its base since), and the diff with its lines, keys
+    /// and single changes.
+    pub(super) read_to: Option<String>,
+    pub(super) since_from: Option<String>,
+    pub(super) since_diff: Vec<DiffFile>,
+    pub(super) since_lines: Rc<HashMap<String, u32>>,
+    pub(super) since_keys: Rc<HashMap<String, u64>>,
+    pub(super) since_hunks: Rc<Vec<git::Hunk>>,
+    /// Read again at the next refresh, whatever else changed: marked anew.
+    pub(super) since_asked: bool,
+    /// Review again's: Changes turns to Since review once that is read.
+    pub(super) turn_to_since: bool,
+    /// The first changed line of each file, per scope, for "open".
+    pub(super) uncommitted_lines: Rc<HashMap<String, u32>>,
+    pub(super) branch_lines: Rc<HashMap<String, u32>>,
+    /// Each file's part of the patch, hashed: what tells the diff view which
+    /// files are as they were.
+    pub(super) uncommitted_keys: Rc<HashMap<String, u64>>,
+    pub(super) branch_keys: Rc<HashMap<String, u64>>,
+    /// The files the branch changed since its base, lock files aside.
+    pub(super) branch_paths: Rc<BTreeSet<String>>,
+    /// The single changes of each, to take back or stage one alone.
+    pub(super) uncommitted_hunks: Rc<Vec<git::Hunk>>,
+    /// Files with conflict markers left in them, and whether committing
+    /// them as they are was asked for a second time.
+    pub(super) conflict_marked: Vec<(String, u32)>,
+    pub(super) markers_accepted: bool,
+    pub(super) branch_hunks: Rc<Vec<git::Hunk>>,
+    /// The Changes tab shows an older diff than the one read last.
+    pub(super) diff_stale: bool,
 }

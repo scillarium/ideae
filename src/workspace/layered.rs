@@ -40,25 +40,25 @@ impl Workspace {
             crate::layers::set_project(&p.path, p.resolved.clone());
             if before.values.base != now.base {
                 for t in p.tasks.iter().filter(|t| !t.main) {
-                    if let Some(view) = &t.view {
-                        view.read(cx).set_base_hint(super::base_hint(t.pr.as_ref(), &now.base));
+                    if let Some(view) = &t.live.view {
+                        view.read(cx).set_base_hint(super::base_hint(t.live.pr.as_ref(), &now.base));
                     }
                 }
             }
             if (&before.values.review_steps, before.values.review_to_agent) != (&now.review_steps, now.review_to_agent) {
                 let when = crate::task::reviewer::ReviewWhen::of(&now.review_steps);
-                for view in p.tasks.iter().filter_map(|t| t.view.clone()) {
+                for view in p.tasks.iter().filter_map(|t| t.live.view.clone()) {
                     view.update(cx, |t, _| t.set_review(when, now.review_to_agent));
                 }
             }
             if before.values.tests != now.tests {
-                for view in p.tasks.iter().filter_map(|t| t.view.clone()) {
+                for view in p.tasks.iter().filter_map(|t| t.live.view.clone()) {
                     view.update(cx, |t, cx| t.tests_changed(cx));
                 }
             }
             if before.values.language_servers != now.language_servers {
                 let on = now.language_servers;
-                for view in p.tasks.iter().filter_map(|t| t.view.clone()) {
+                for view in p.tasks.iter().filter_map(|t| t.live.view.clone()) {
                     view.update(cx, |t, cx| {
                         t.lsp_off = !on;
                         t.set_language_servers(false, cx);
@@ -268,7 +268,7 @@ impl Workspace {
         let mut any = false;
         for p in self.projects.iter_mut().filter(|p| p.team_read.is_some()) {
             let integrations = crate::integrations::of_resolved(&p.resolved);
-            for t in p.tasks.iter_mut().filter(|t| !t.links_read && !t.main && t.side.is_none()) {
+            for t in p.tasks.iter_mut().filter(|t| !t.links_read && !t.main && t.live.side.is_none()) {
                 t.links = crate::integrations::tickets::links_of_old_task(&t.prompt, &t.branch, &integrations);
                 t.links_read = true;
                 any = true;
@@ -340,7 +340,7 @@ impl Workspace {
         let mut told = Vec::new();
         for (pi, p) in self.projects.iter().enumerate() {
             for (ti, t) in p.tasks.iter().enumerate() {
-                if let Some(view) = &t.view {
+                if let Some(view) = &t.live.view {
                     told.push((view.clone(), self.commit_key(pi, ti)));
                 }
             }

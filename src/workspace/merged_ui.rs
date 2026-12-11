@@ -149,7 +149,7 @@ impl Workspace {
     /// Deletes `branches` from the project's origin, in the background,
     /// and tells what went and what did not.
     fn delete_merged_branches(&mut self, repo: PathBuf, branches: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pi) = self.projects.iter().position(|p| p.path == repo) else { return };
+        let Some(pi) = self.project_at(&repo) else { return };
         // A task may have taken one of them since the list was made.
         let in_use = self.branches_in_use(pi);
         let branches: Vec<String> = branches.into_iter().filter(|b| !in_use.contains(b)).collect();

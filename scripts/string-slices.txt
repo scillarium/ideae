@@ -21,10 +21,13 @@ src/sysmon.rs 2
 src/task/annotate.rs 1
 src/task/branches.rs 1
 src/task/chat.rs 4
+src/task/diff_list.rs 1
+src/task/editing.rs 13
 src/task/file.rs 2
 src/task/file_tree.rs 2
-src/task/helpers.rs 20
+src/task/helpers.rs 2
 src/task/lookups.rs 4
+src/task/places.rs 4
 src/task/preview.rs 2
 src/task/sql.rs 4
 src/task/sql_schema.rs 2

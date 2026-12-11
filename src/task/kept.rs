@@ -64,8 +64,8 @@ impl TaskView {
     pub(super) fn kept_of(&self, tab: &TabItem, cx: &App) -> Option<Kept> {
         match &tab.kind {
             // With `/` on every system: the state is the same, and the name is after the last one.
-            TabKind::File(file) => Some(Kept { path: Some(self.rel_path(&file.read(cx).path).replace('\\', "/")), ..Default::default() }),
-            TabKind::Binary(view) => Some(Kept { path: Some(self.rel_path(&view.read(cx).path).replace('\\', "/")), ..Default::default() }),
+            TabKind::File(file) => Some(Kept { path: Some(self.rel_path(&file.read(cx).path)), ..Default::default() }),
+            TabKind::Binary(view) => Some(Kept { path: Some(self.rel_path(&view.read(cx).path)), ..Default::default() }),
             // The user's own Chrome's pages are theirs, signed in there: not opened again in the task's.
             TabKind::Browser(view) if !view.read(cx).is_user() => {
                 let view = view.read(cx);
