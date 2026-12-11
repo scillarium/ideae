@@ -112,7 +112,7 @@ pub fn server_release(target: crate::daemon::install::Target) -> Option<Result<P
 
 /// Downloads `release` and puts it in place of the running binary.
 pub fn install(release: &Release) -> Result<PathBuf, String> {
-    let exe = crate::desktop::exe().map_err(|e| e.to_string())?;
+    let exe = ideae_core::paths::exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().ok_or("no directory")?;
     let download = dir.join(format!(".{}.download", release.asset));
     let fetched = Fetch::new(&release.url).within(600).to_file(&download);
@@ -236,7 +236,7 @@ pub fn rebuild(dir: &Path) -> Result<(), String> {
     }
     // The base that was counted, not whatever the branch tracks.
     git(dir, &["merge", "--ff-only", "--quiet", &base])?;
-    let exe = crate::desktop::exe().map_err(|e| e.to_string())?;
+    let exe = ideae_core::paths::exe().map_err(|e| e.to_string())?;
     let mut cargo = crate::procs::command("cargo");
     cargo.current_dir(dir).args(["build", "--release"]);
     if let Some(target) = target_dir(&exe) {

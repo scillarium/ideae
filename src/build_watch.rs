@@ -49,7 +49,7 @@ pub struct BuildWatch {
 
 impl BuildWatch {
     pub fn new() -> Self {
-        let exe = crate::desktop::exe().ok();
+        let exe = ideae_core::paths::exe().ok();
         let running = exe.as_ref().and_then(stamp);
         Self { exe, last: running.clone(), running, probed: None, new: None }
     }
