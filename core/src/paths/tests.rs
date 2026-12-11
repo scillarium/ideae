@@ -14,6 +14,9 @@ fn a_name_of_before_is_kept_while_it_is_there() {
     assert_eq!(super::per_state(&dir, "daemon", ".sock", state.as_encoded_bytes(), state), old, "an older build's daemon is found");
     std::fs::remove_file(&old).unwrap();
     assert_eq!(super::per_state(&dir, "daemon", ".sock", state.as_encoded_bytes(), state), new);
+    // Where there are no sockets (Windows), the address written beside the name tells it is there.
+    std::fs::write(old.with_extension("addr"), "").unwrap();
+    assert_eq!(super::per_state(&dir, "daemon", ".sock", state.as_encoded_bytes(), state), old);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

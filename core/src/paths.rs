@@ -148,7 +148,8 @@ pub fn per_state(dir: &Path, prefix: &str, ext: &str, of: &[u8], before: impl st
     let mut h = std::collections::hash_map::DefaultHasher::new();
     before.hash(&mut h);
     let old = dir.join(format!("{prefix}-{:016x}{ext}", h.finish()));
-    if std::fs::symlink_metadata(&old).is_ok() {
+    // Windows has no socket there: the window's address is written beside its name.
+    if std::fs::symlink_metadata(&old).is_ok() || std::fs::symlink_metadata(old.with_extension("addr")).is_ok() {
         return old;
     }
     dir.join(format!("{prefix}-{:016x}{ext}", stable_hash(of)))
