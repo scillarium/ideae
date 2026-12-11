@@ -286,7 +286,6 @@ pub fn reachable(path: &Path) -> bool {
 
 /// An id no other run of the app gives: for sessions a daemon keeps
 /// after this window has gone.
-#[cfg_attr(not(unix), allow(dead_code))]
 pub fn unique() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);

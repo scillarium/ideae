@@ -248,11 +248,18 @@ pub(super) fn worktree_commit(root: &Path) -> Option<String> {
 /// `worktree_commit`, with files git does not follow yet when `new` (not
 /// those it ignores).
 pub(super) fn worktree_snapshot(root: &Path, new: bool) -> Option<String> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // In its git folder, on the machine the worktree is on: git there reads it by its path there.
     let git_dir = PathBuf::from(git(root, &["rev-parse", "--absolute-git-dir"])?.trim());
-    let index = std::env::temp_dir().join(format!("ideae-index-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    std::fs::copy(git_dir.join("index"), &index).ok()?;
-    let index_file = index.to_str()?;
+    let (from, there) = (git_dir.join("index"), git_dir.join(format!("ideae-index-{}", crate::hostfs::unique())));
+    let index = crate::hostfs::rekey(root, there.clone());
+    let copied = match crate::hosts::split(root) {
+        Some(_) => crate::hostfs::run(root, "cp", &[&from.to_string_lossy(), &there.to_string_lossy()], &[], None).is_ok_and(|out| out.success()),
+        None => std::fs::copy(&from, &index).is_ok(),
+    };
+    if !copied {
+        return None;
+    }
+    let index_file = there.to_str()?;
     let run = |args: &[&str]| Some(as_ideae(Git::new(root, args).env("GIT_INDEX_FILE", index_file)).text().ok()?.trim().to_string());
     let made = (|| {
         run(&["add", if new { "-A" } else { "-u" }])?;
@@ -262,7 +269,7 @@ pub(super) fn worktree_snapshot(root: &Path, new: bool) -> Option<String> {
         }
         run(&["commit-tree", &tree, "-p", "HEAD", "-m", "worktree"])
     })();
-    let _ = std::fs::remove_file(&index);
+    let _ = crate::hostfs::remove(&index);
     made
 }
 
