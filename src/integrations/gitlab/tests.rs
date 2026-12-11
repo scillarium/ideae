@@ -1,0 +1,336 @@
+/// Open merge requests: yours and those asking your review by your name.
+#[test]
+fn open_merge_requests_are_marked_yours_or_asking_you() {
+    let v: serde_json::Value = serde_json::from_str(r#"[
+            {"iid":3,"title":"Fix","web_url":"https://gitlab.com/g/p/-/merge_requests/3","source_branch":"DEV-3","author":{"username":"ann"},"source_project_id":1,"target_project_id":1,"draft":false,"reviewers":[{"username":"me"}]},
+            {"iid":4,"title":"Mine","web_url":"https://gitlab.com/g/p/-/merge_requests/4","source_branch":"x","author":{"username":"me"},"source_project_id":2,"target_project_id":1,"work_in_progress":true,"reviewers":[]}
+        ]"#).unwrap();
+    let open = super::parse_open_rest(&v, "me");
+    assert_eq!(open.iter().map(|r| (r.number, r.for_me, r.mine, r.draft, r.cross)).collect::<Vec<_>>(), [(3, true, false, false, false), (4, false, true, true, true)]);
+    assert!(super::parse_open_rest(&v, "").iter().all(|r| !r.for_me && !r.mine), "nobody known: nothing marked");
+}
+
+use super::*;
+
+#[test]
+fn a_project_in_groups_of_groups() {
+    let gl = GitLab::for_remote("ssh://git@gitlab.example.com:2222/group/sub/app.git").unwrap();
+    assert_eq!((gl.host.as_str(), gl.path.as_str(), gl.project()), ("gitlab.example.com", "group/sub/app", "projects/group%2Fsub%2Fapp".to_string()));
+    assert!(GitLab::for_remote("/srv/app").is_err());
+    assert_eq!(query_value("feature/DEV-1 ä"), "feature%2FDEV-1%20%C3%A4");
+}
+
+/// An older server that knows no `jobs` of a pipeline, or not its
+/// arguments, is asked again without them; another error is not.
+#[test]
+fn an_older_server_refuses_the_fields_it_does_not_know() {
+    let said = |m: &str| serde_json::json!({ "data": { "project": null }, "errors": [{ "message": m }] });
+    assert!(refuses_review_fields(&said("Field 'jobs' doesn't exist on type 'Pipeline'")));
+    assert!(refuses_review_fields(&said("Field 'jobs' doesn't accept argument 'statuses'")));
+    assert!(refuses_review_fields(&said("Field 'approved' doesn't exist on type 'MergeRequest'")));
+    assert!(!refuses_review_fields(&said("The resource that you are attempting to access does not exist")));
+}
+
+#[test]
+fn merge_requests_of_branches() {
+    let v: Value = serde_json::from_str(
+        r#"{"iid":"12","webUrl":"https://gitlab.example.com/g/s/a/-/merge_requests/12","state":"opened","draft":true,"sourceBranch":"fix",
+            "headPipeline":{"status":"FAILED","jobs":{"nodes":[{"name":"rspec"},{"name":"lint","allowFailure":true},{"name":"flaky","retried":true}]}},"discussions":{"nodes":[{"resolvable":true,"resolved":false},{"resolvable":true,"resolved":true},{"resolvable":false,"resolved":false}]}}"#,
+    )
+    .unwrap();
+    let pr = parse_listed(&v).unwrap();
+    assert_eq!(pr.failed, ["rspec"], "a job allowed to fail or retried is no failure");
+    assert_eq!((pr.number, pr.state, pr.checks, pr.open_feedback), (12, PrState::Draft, Checks::Failed, 1));
+    assert_eq!(pr.label(), "#12 draft");
+    let merged: Value = serde_json::from_str(r#"{"iid":"3","webUrl":"u","state":"merged","draft":false,"headPipeline":null}"#).unwrap();
+    assert_eq!(parse_listed(&merged).map(|pr| (pr.state, pr.checks)), Some((PrState::Merged, Checks::None)));
+    assert_eq!(checks(Some("RUNNING")), Checks::Pending);
+    assert_eq!(checks(Some("SUCCESS")), Checks::Passed);
+    // What its reviewers decided, and a conflict.
+    let review = |rest: &str| parse_listed(&serde_json::from_str(&format!(r#"{{"iid":"4","webUrl":"u","state":"opened","draft":false{rest}}}"#)).unwrap()).unwrap();
+    assert_eq!(review("").review, crate::pr::Review::Waiting);
+    assert_eq!(review(r#","approved":true,"approvedBy":{"nodes":[{"username":"a"}]}"#).review, crate::pr::Review::Approved);
+    assert_eq!(review(r#","approved":false,"approvedBy":{"nodes":[{"username":"a"}]}"#).review, crate::pr::Review::Waiting, "its rules ask for more");
+    assert_eq!(review(r#","approved":true,"approvedBy":{"nodes":[]}"#).review, crate::pr::Review::Waiting, "no rule, and nobody approved");
+    assert_eq!(review(r#","approvedBy":{"nodes":[{"username":"a"}]}"#).review, crate::pr::Review::Waiting, "not told whether its rules are met");
+    assert_eq!(review(r#","approved":true,"approvedBy":{"nodes":[{"username":"a"}]},"detailedMergeStatus":"REQUESTED_CHANGES""#).review, crate::pr::Review::ChangesRequested);
+    assert!(review(r#","conflicts":true"#).conflicts && !review(r#","conflicts":false"#).conflicts);
+    // The branch it goes into.
+    assert_eq!(review(r#","targetBranch":"production""#).target, "production");
+}
+
+#[test]
+fn unresolved_discussions_are_its_feedback() {
+    let v: Value = serde_json::from_str(
+        r#"[
+            {"notes":[{"system":true,"body":"added 1 commit","resolvable":false}]},
+            {"id":"d1","notes":[{"id":11,"type":"DiffNote","resolvable":true,"resolved":false,"body":"rename this","author":{"username":"rev"},
+                "position":{"base_sha":"ba5e","start_sha":"57a7","head_sha":"c0ffee","old_path":"src/a.rs","new_path":"src/a.rs","position_type":"text","old_line":null,"new_line":7,"line_range":null}},
+                      {"resolvable":true,"resolved":false,"body":"agreed","author":{"username":"me"}}]},
+            {"notes":[{"resolvable":true,"resolved":true,"body":"done","author":{"username":"rev"},"position":{"new_path":"b.rs","new_line":1}}]},
+            {"notes":[{"resolvable":true,"resolved":false,"body":"Needs tests","author":{"username":"lead"}}]},
+            {"id":"d2","notes":[{"id":12,"type":"DiffNote","resolvable":true,"resolved":false,"body":"why gone?","author":{"username":"rev"},
+                "position":{"base_sha":"ba5e","start_sha":"57a7","head_sha":"c0ffee","old_path":"c.rs","new_path":"c.rs","position_type":"text","old_line":3,"new_line":null}}]},
+            {"id":"d3","notes":[{"id":13,"type":"DiffNote","resolvable":true,"resolved":false,"body":"old","author":{"username":"rev"},
+                "position":{"base_sha":"ba5e","start_sha":"57a7","head_sha":"0ld","old_path":"c.rs","new_path":"c.rs","position_type":"text","old_line":null,"new_line":9}}]},
+            {"id":"d4","notes":[{"id":14,"type":"DiffNote","resolvable":true,"resolved":false,"body":"on the base before","author":{"username":"rev"},
+                "position":{"base_sha":"01d","start_sha":"01d","head_sha":"c0ffee","old_path":"c.rs","new_path":"c.rs","position_type":"text","old_line":null,"new_line":2}}]}
+        ]"#,
+    )
+    .unwrap();
+    // The request as the API tells it: its newest diff's version, and the branch's last commit, pushed after it.
+    let mr: Value = serde_json::from_str(r#"{"iid":9,"sha":"f00d","diff_refs":{"base_sha":"ba5e","head_sha":"c0ffee","start_sha":"57a7"}}"#).unwrap();
+    let f = parse_discussions(&v, &mr, "https://gitlab.example.com/g/s/a/-/merge_requests/9");
+    assert_eq!(f.len(), 5);
+    assert_eq!((f.threads[0].path.as_str(), f.threads[0].line, f.threads[0].comments.len()), ("src/a.rs", Some(7), 2));
+    assert_eq!((f.threads[0].id.as_str(), f.threads[0].line_in_head(), f.head.as_str()), ("d1", Some(7), "c0ffee"));
+    assert_eq!(f.threads[0].url, "https://gitlab.example.com/g/s/a/-/merge_requests/9#note_11");
+    // A removed line's, and one left at an older version: not in the code.
+    assert_eq!((f.threads[1].left, f.threads[1].line_in_head()), (true, None));
+    assert_eq!((f.threads[2].outdated, f.threads[2].line_in_head()), (true, None));
+    assert!(f.threads[3].outdated, "of a version on another base");
+    // No diff told yet: by the request's last commit alone.
+    let bare: Value = serde_json::from_str(r#"{"iid":9,"sha":"c0ffee","diff_refs":null}"#).unwrap();
+    let g = parse_discussions(&v, &bare, "u");
+    assert_eq!(g.head, "c0ffee");
+    assert_eq!(g.threads.iter().map(|t| t.outdated).collect::<Vec<_>>(), [false, false, true, false]);
+    // Pushed, and GitLab has not yet made the new version: the threads are of the one there is, its head.
+    assert!(!f.threads[0].outdated);
+    assert_eq!(f.head, "c0ffee", "the diff's head, not the branch's newer one");
+    assert_eq!(f.reviews, vec![("lead".to_string(), "Needs tests".to_string())]);
+}
+
+#[test]
+fn merged_requests_listed() {
+    let v: Value = serde_json::from_str(
+        r#"[{"iid":5,"title":"Fix","source_branch":"fix","sha":"abc","merged_at":"2026-11-17T10:00:00Z","source_project_id":1,"target_project_id":1},
+               {"iid":6,"title":"From a fork","source_branch":"main","sha":"def","merged_at":"2026-11-18T10:00:00Z","source_project_id":2,"target_project_id":1}]"#,
+    )
+    .unwrap();
+    let all = parse_listed_rest(&v);
+    assert_eq!(all.iter().map(|p| (p.head.as_str(), p.number, p.cross)).collect::<Vec<_>>(), [("fix", 5, false), ("main", 6, true)]);
+}
+
+#[test]
+fn a_trace_without_its_sections() {
+    let trace = "\x1b[0Ksection_start:1700000000:step_script\r\x1b[0K\x1b[0K\x1b[36;1mExecuting \"step_script\"\x1b[0;m\nerror: it broke\nsection_end:1700000001:step_script\r\x1b[0K\n";
+    let plain = without_sections(trace);
+    assert!(!plain.contains("section_"), "{plain:?}");
+    assert!(plain.contains("error: it broke"));
+}
+
+/// A stand-in `glab` answers from files: the request of a branch and
+/// the log of its failed pipeline go through the program as they would.
+#[cfg(unix)]
+#[test]
+fn a_stand_in_glab_is_asked() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("ideae-glab-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("glab");
+    // The endpoint is the sixth word: api --hostname H --method M ENDPOINT.
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+case "$6" in
+  graphql) echo '{"data":{"project":{"mergeRequests":{"nodes":[{"iid":"9","webUrl":"https://gitlab.example.com/g/s/a/-/merge_requests/9","state":"opened","draft":false,"sourceBranch":"fix","headPipeline":{"status":"SUCCESS"},"discussions":{"nodes":[]}}]}}}}' ;;
+  *pipelines\?ref=*) echo '[{"id":77,"status":"failed","web_url":"https://gitlab.example.com/g/s/a/-/pipelines/77"}]' ;;
+  */pipelines/77/jobs*) echo '[{"id":5,"name":"test","stage":"test"}]' ;;
+  */jobs/5/trace) printf 'compiling\nerror[E0308]: mismatched types\n' ;;
+  *) echo "404 Not Found" >&2; exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let gl = GitLab { program: script.display().to_string(), host: "gitlab.example.com".into(), path: "g/s/a".into() };
+    let root = Path::new("/nowhere");
+    let prs = gl.prs_for_branches(root, &["fix".into(), "other".into(), String::new()]).unwrap();
+    assert_eq!(prs.iter().map(|p| p.as_ref().map(|p| (p.number, p.checks))).collect::<Vec<_>>(), [Some((9, Checks::Passed)), None, None]);
+    let (url, log) = gl.failed_ci_log(root, "fix").unwrap();
+    assert!(url.ends_with("/pipelines/77"));
+    assert!(log.contains("mismatched types"), "{log}");
+    assert_eq!(gl.issue(root, 1), Err(IntError::NotFound));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A review posted on a merge request: its refs read, each comment a
+/// discussion on its line, the text a note, an approval only when asked.
+#[cfg(unix)]
+#[test]
+fn a_review_is_posted_on_a_merge_request() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("ideae-glab-review-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("glab");
+    let log = dir.join("calls");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+body=""
+case " $* " in *" --input - "*) body=$(cat) ;; esac
+printf '%s %s %s\n' "$5" "$6" "$body" >> '{}'
+case "$6" in
+  */merge_requests/9) echo '{{"diff_refs":{{"base_sha":"b1","start_sha":"s1","head_sha":"h1"}}}}' ;;
+  *) echo '{{}}' ;;
+esac
+"#,
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let gl = GitLab { program: script.display().to_string(), host: "gitlab.example.com".into(), path: "g/a".into() };
+    let (root, pr) = (Path::new("/nowhere"), Pr {
+        number: 9,
+        url: "https://gitlab.example.com/g/a/-/merge_requests/9".into(),
+        state: crate::pr::PrState::Open,
+        checks: Checks::None,
+        open_feedback: 0,
+        open_threads: 0,
+        review: crate::pr::Review::Waiting,
+        conflicts: false,
+        target: "main".into(),
+        failed: Vec::new(),
+    });
+    let refs = gl.review_refs(root, &pr).unwrap();
+    assert_eq!(refs, super::super::ReviewRefs { base: "b1".into(), start: "s1".into(), head: "h1".into() });
+    let comments = [
+        super::super::ReviewComment { path: "src/a.rs".into(), line: 12, body: "the token leaks".into(), ..Default::default() },
+        super::super::ReviewComment { path: "src/b.rs".into(), old_path: "src/old.rs".into(), line: 4, old_line: Some(3), body: "unchanged".into(), ..Default::default() },
+    ];
+    gl.post_review(root, &pr, &refs, super::super::ReviewEvent::RequestChanges, "Two things.", &comments).unwrap();
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let calls: Vec<&str> = calls.lines().collect();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert!(calls[0].starts_with("GET projects/g%2Fa/merge_requests/9"), "{calls:?}");
+    let discussion: serde_json::Value = serde_json::from_str(calls[1].trim_start_matches("POST projects/g%2Fa/merge_requests/9/discussions ")).unwrap();
+    assert_eq!(discussion["position"]["new_line"], 12);
+    assert!(discussion["position"].get("old_line").is_none(), "an added line by its new number alone");
+    assert_eq!((discussion["position"]["head_sha"].as_str(), discussion["position"]["new_path"].as_str(), discussion["body"].as_str()), (Some("h1"), Some("src/a.rs"), Some("the token leaks")));
+    let unchanged: serde_json::Value = serde_json::from_str(calls[2].trim_start_matches("POST projects/g%2Fa/merge_requests/9/discussions ")).unwrap();
+    assert_eq!((unchanged["position"]["old_line"].as_u64(), unchanged["position"]["new_line"].as_u64()), (Some(3), Some(4)), "a line left as it was by both");
+    assert_eq!((unchanged["position"]["old_path"].as_str(), unchanged["position"]["new_path"].as_str()), (Some("src/old.rs"), Some("src/b.rs")));
+    assert!(calls[3].starts_with("POST projects/g%2Fa/merge_requests/9/notes ") && calls[3].contains("Changes requested.\\n\\nTwo things."), "{calls:?}");
+    std::fs::remove_file(&log).unwrap();
+    gl.post_review(root, &pr, &refs, super::super::ReviewEvent::Approve, "", &[]).unwrap();
+    assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), "POST projects/g%2Fa/merge_requests/9/approve", "no empty note, an approval");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A review whose second comment is refused: the first is told as
+/// posted, so a retry sends the others alone; one refused after all its
+/// comments went on tells them all.
+#[cfg(unix)]
+#[test]
+fn a_review_failed_part_way_tells_what_was_posted() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("ideae-glab-part-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (script, log) = (dir.join("glab"), dir.join("calls"));
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+body=""
+case " $* " in *" --input - "*) body=$(cat) ;; esac
+case "$body" in *refused*) echo "500 Internal Server Error" >&2; exit 1 ;; esac
+printf '%s %s %s\n' "$5" "$6" "$body" >> '{}'
+echo '{{}}'
+"#,
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let gl = GitLab { program: script.display().to_string(), host: "gitlab.example.com".into(), path: "g/a".into() };
+    let pr = Pr { number: 9, url: "https://gitlab.example.com/g/a/-/merge_requests/9".into(), state: crate::pr::PrState::Open, failed: Default::default(), checks: Checks::None, open_feedback: 0, open_threads: 0, review: crate::pr::Review::Waiting, conflicts: false, target: "main".into() };
+    let refs = super::super::ReviewRefs { base: "b".into(), start: "s".into(), head: "h".into() };
+    let comment = |line: usize, body: &str| super::super::ReviewComment { path: "a.rs".into(), line, body: body.into(), note: line, ..Default::default() };
+    let comments = [comment(1, "first"), comment(2, "refused here"), comment(3, "third")];
+    let failed = gl.post_review(Path::new("/nowhere"), &pr, &refs, super::super::ReviewEvent::Comment, "", &comments).unwrap_err();
+    assert_eq!(failed.comments_posted, 1);
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1, "the third not tried after the second failed");
+    let failed = gl.post_review(Path::new("/nowhere"), &pr, &refs, super::super::ReviewEvent::Comment, "refused text", &comments[2..]).unwrap_err();
+    assert_eq!(failed.comments_posted, 1, "its comment on, its text refused");
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(calls.matches("\"first\"").count(), 1, "{calls}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A GitLab older than the review fields refuses the query that names them (glab failing, the errors on its
+/// output): its requests, CI and threads are still read, without the review's mark, and it is not asked for them
+/// again. A server that fails otherwise (offline here) fails as before, at once, and is not taken for an old one.
+#[cfg(unix)]
+#[test]
+fn an_older_gitlab_is_asked_without_the_review_fields() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("ideae-glab-old-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (script, asked) = (dir.join("glab"), dir.join("asked"));
+    // The host is the third word, the query the eighth: api --hostname H --method M graphql -f query=…
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+echo "$3 $8" >> '{}'
+case "$3 $8" in
+  down.*) echo 'dial tcp: connection refused' >&2; exit 1 ;;
+  *detailedMergeStatus*) echo '{{"errors":[{{"message":"Field '"'"'detailedMergeStatus'"'"' doesn'"'"'t exist on type '"'"'MergeRequest'"'"'"}}]}}'; exit 1 ;;
+  *) echo '{{"data":{{"project":{{"mergeRequests":{{"nodes":[{{"iid":"9","webUrl":"u","state":"opened","draft":false,"sourceBranch":"fix","headPipeline":{{"status":"FAILED"}},"discussions":{{"nodes":[{{"resolvable":true,"resolved":false}}]}}}}]}}}}}}}}' ;;
+esac
+"#,
+            asked.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A test on another thread that forks while the script is written holds it open for writing until its child
+    // runs its own program: run before then, it is busy (ETXTBSY). Tried until it runs; its line is of no host.
+    for _ in 0..200 {
+        match std::process::Command::new(&script).args(["-", "-", "ready"]).output() {
+            Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(5)),
+            _ => break,
+        }
+    }
+    let gitlab = |host: &str| GitLab { program: script.display().to_string(), host: host.into(), path: "g/s/a".into() };
+    let old = gitlab("old.gitlab.example.com");
+    for _ in 0..2 {
+        let prs = old.prs_for_branches(Path::new("/nowhere"), &["fix".into()]).unwrap();
+        let pr = prs[0].as_ref().expect("its request");
+        assert_eq!((pr.checks, pr.open_feedback, pr.review, pr.conflicts), (Checks::Failed, 1, crate::pr::Review::Waiting, false));
+    }
+    let down = gitlab("down.gitlab.example.com");
+    for _ in 0..2 {
+        assert!(matches!(down.prs_for_branches(Path::new("/nowhere"), &["fix".into()]), Err(IntError::Network(_))));
+    }
+    let asked = std::fs::read_to_string(&asked).unwrap();
+    let of = |host: &str| asked.lines().filter(|q| q.starts_with(host)).map(|q| q.contains("detailedMergeStatus")).collect::<Vec<_>>();
+    assert_eq!(of("old."), [true, false, false], "refused once, not asked again: {asked}");
+    assert_eq!(of("down."), [true, true], "once a time, the fields still asked: {asked}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Against a real GitLab, signed in with glab: `IDEAE_LIVE_GITLAB=host/group/project`
+/// and `IDEAE_LIVE_GITLAB_BRANCHES=a,b`, then
+/// `cargo test a_real_gitlab -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn a_real_gitlab() {
+    let Ok(at) = std::env::var("IDEAE_LIVE_GITLAB") else { return };
+    let gl = GitLab::for_remote(&format!("https://{at}")).expect("host/group/project");
+    let branches: Vec<String> = std::env::var("IDEAE_LIVE_GITLAB_BRANCHES").unwrap_or_else(|_| "main".into()).split(',').map(str::to_string).collect();
+    let root = Path::new(".");
+    let prs = gl.prs_for_branches(root, &branches).expect("glab answered");
+    for (branch, pr) in branches.iter().zip(&prs) {
+        println!("{branch}: {pr:?}");
+        if let Some(pr) = pr {
+            println!("{}", gl.feedback(root, pr).expect("discussions").message(pr));
+        }
+    }
+    let (merged, open) = gl.merged_and_open(root).expect("lists");
+    println!("{} merged, {} open", merged.len(), open.len());
+}
