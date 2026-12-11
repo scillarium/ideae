@@ -55,7 +55,10 @@ impl From<io::Error> for NoClone {
 /// Whether a file of `from` can be cloned into `to` (both existing
 /// folders): a small file is tried, and both copies removed.
 pub fn probe(from: &Path, to: &Path) -> Result<(), NoClone> {
-    let name = format!(".ideae-clone-probe-{}", std::process::id());
+    // Variants clone at once: each probe its own file.
+    static PROBES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!(".ideae-clone-probe-{}-{n}", std::process::id());
     let (source, dest) = (from.join(&name), to.join(&name));
     std::fs::write(&source, b"probe")?;
     let _ = std::fs::remove_file(&dest);
@@ -278,6 +281,8 @@ pub fn checkouts(repo: &Path) -> io::Result<Vec<Checkout>> {
     let out = git(repo, &["worktree", "list", "--porcelain", "-z"])?;
     let mut list = Vec::new();
     let mut current: Option<Checkout> = None;
+    // The first is the main one, or the bare repository that has none.
+    let mut first = true;
     for field in out.split(|&b| b == 0) {
         if field.is_empty() {
             list.extend(current.take());
@@ -285,8 +290,9 @@ pub fn checkouts(repo: &Path) -> io::Result<Vec<Checkout>> {
         }
         if let Some(path) = field.strip_prefix(b"worktree ") {
             list.extend(current.take());
+            let main = std::mem::replace(&mut first, false);
             let Some(path) = path_of(path) else { continue };
-            current = Some(Checkout { path, head: String::new(), main: list.is_empty() });
+            current = Some(Checkout { path, head: String::new(), main });
         } else if let (Some(head), Some(checkout)) = (field.strip_prefix(b"HEAD "), current.as_mut()) {
             checkout.head = String::from_utf8_lossy(head).into_owned();
         } else if field == b"bare" {

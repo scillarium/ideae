@@ -125,6 +125,19 @@ fn checkouts_are_listed_with_their_heads() {
 }
 
 #[test]
+fn a_bare_repository_s_worktrees_are_none_of_them_main() {
+    let root = temp("bare");
+    let (main, _) = repo_and_worktree(&root, &[("a", "a")]);
+    let bare = root.join("bare.git");
+    run_git(&root, &["clone", "-q", "--bare", main.to_str().unwrap(), bare.to_str().unwrap()]);
+    run_git(&bare, &["worktree", "add", "-q", "--detach", root.join("w").to_str().unwrap()]);
+    let list = checkouts(&bare).unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(!list[0].main);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn a_tree_is_cloned_with_its_times_and_links_where_the_disk_can() {
     let root = temp("tree");
     let from = root.join("from");
@@ -153,6 +166,7 @@ fn a_tree_is_cloned_with_its_times_and_links_where_the_disk_can() {
     assert_eq!(std::fs::read_to_string(from.join("top")).unwrap(), "top", "a clone is its own");
     assert!(clone_tree(&from, &to, &[]).is_err(), "never into what is there");
     assert!(to.join("top").exists(), "what was there is left");
-    assert!(!from.join(format!(".ideae-clone-probe-{}", std::process::id())).exists());
+    let probes = std::fs::read_dir(&from).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".ideae-clone-probe")).count();
+    assert_eq!(probes, 0, "the probe's file is gone");
     let _ = std::fs::remove_dir_all(&root);
 }
