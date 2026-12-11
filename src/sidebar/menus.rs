@@ -1,6 +1,7 @@
 //! The rows' menus: a project's and a task's, their items' marks, waiting while one is up.
 
 use super::*;
+use crate::commands::ProjectCommand;
 
 impl Workspace {
     /// What a project's menu offers: from its row in the list (a right click, and its +) and from the rail.
@@ -47,8 +48,8 @@ impl Workspace {
                 let _ = ask.update(cx, |w, cx| w.ask_question_dialog(pi, window, cx));
                 crate::learn::used("ask_question", window, cx);
             }))
-            .item(PopupMenuItem::new("Review…").icon(menu_icon("eye")).on_click(move |_, window, cx| {
-                let _ = review.update(cx, |w, cx| w.review_dialog(pi, window, cx));
+            .item(PopupMenuItem::new(crate::commands::sentence(ProjectCommand::Review.name())).icon(menu_icon("eye")).on_click(move |_, window, cx| {
+                let _ = review.update(cx, |w, cx| w.project_command_at(pi, ProjectCommand::Review, window, cx));
             }))
             // What was: closed questions, archived tasks.
             .separator()
@@ -64,7 +65,7 @@ impl Workspace {
             .when(merged > 0 || stale > 0, |menu| menu.separator())
             .when(merged > 0, |menu| {
                 menu.item(PopupMenuItem::new(format!("Archive {merged} merged task{}…", if merged == 1 { "" } else { "s" })).icon(menu_icon("archive")).on_click(move |_, window, cx| {
-                    let _ = d.update(cx, |w, cx| w.archive_merged(pi, window, cx));
+                    let _ = d.update(cx, |w, cx| w.project_command_at(pi, ProjectCommand::ArchiveMerged, window, cx));
                 }))
             })
             .when(stale > 0, |menu| {
@@ -114,7 +115,7 @@ impl Workspace {
         let can_continue = several && t.live.side.is_none() && ready;
         let hand = crate::commands::InHand { chat: self.projects[pi].chats, ..crate::commands::InHand::basic(t) };
         let can = move |what| hand.allows(what);
-        let named = move |what: T| crate::commands::sentence(what.name(hand.on(what)));
+        let named = move |what: T| what.in_row(hand.on(what));
         use crate::commands::TaskCommand as T;
         let menu_path = path.clone();
         let branch = t.branch.clone();
@@ -134,28 +135,22 @@ impl Workspace {
         let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
             let (ticket, open_w, open_p, link_w, link_p) = (ticket.clone(), this.clone(), menu_path.clone(), this.clone(), menu_path.clone());
             let (follow_w, follow_p) = (this.clone(), menu_path.clone());
-            let (a, b, c, d) = (this.clone(), this.clone(), this.clone(), this.clone());
-            let (pa, pb, pc, pd) = (menu_path.clone(), menu_path.clone(), menu_path.clone(), menu_path.clone());
-            let (e, f, pe, pf) = (this.clone(), this.clone(), menu_path.clone(), menu_path.clone());
             let (g, pg) = (this.clone(), menu_path.clone());
-            let (h, ph) = (this.clone(), menu_path.clone());
             let branch = branch.clone();
+            // The model's commands (commands.rs) on this row's task.
+            let run = |what: T| {
+                let (w, p) = (this.clone(), menu_path.clone());
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    let _ = w.update(cx, |w, cx| w.task_command_at(&p, what, window, cx));
+                }
+            };
             // What it is called and how it is found; its variants; its end.
             menu.when(can(T::Rename), |m| {
-                m.item(PopupMenuItem::new(named(T::Rename)).icon(menu_icon("pencil")).on_click(move |_, window, cx| {
-                    let _ = d.update(cx, |w, cx| w.rename_task_dialog(&pd, window, cx));
-                }))
+                m.item(PopupMenuItem::new(named(T::Rename)).icon(menu_icon("pencil")).on_click(run(T::Rename)))
             })
-            .item(PopupMenuItem::new(named(T::Star)).icon(menu_icon(if starred { "star-off" } else { "star" })).on_click(move |_, _, cx| {
-                let _ = a.update(cx, |w, cx| w.toggle_star(&pa, cx));
-            }))
+            .item(PopupMenuItem::new(named(T::Star)).icon(menu_icon(if starred { "star-off" } else { "star" })).on_click(run(T::Star)))
             // A colleague's branch made a task of outside Review…, or a review no more.
-            .when(can(T::Review), |m| {
-                let (w, p) = (this.clone(), menu_path.clone());
-                m.item(PopupMenuItem::new(named(T::Review)).icon(menu_icon("eye")).on_click(move |_, _, cx| {
-                    let _ = w.update(cx, |w, cx| w.toggle_review(&p, cx));
-                }))
-            })
+            .when(can(T::Review), |m| m.item(PopupMenuItem::new(named(T::Review)).icon(menu_icon("eye")).on_click(run(T::Review))))
             .item(crate::copying::item(named(T::CopyTitle), task_title.clone()).icon(menu_icon("copy")))
             .when(can(T::CopyBranchName), |m| {
                 m.item(PopupMenuItem::new(named(T::CopyBranchName)).on_click(move |_, _, cx| {
@@ -164,7 +159,7 @@ impl Workspace {
             })
             .when(chat, |m| {
                 let (w, p) = (this.clone(), menu_path.clone());
-                let mut m = m.separator().item(PopupMenuItem::new("To a Project…").icon(menu_icon("folder-open")).on_click(move |_, window, cx| {
+                let mut m = m.separator().item(PopupMenuItem::new("To a project…").icon(menu_icon("folder-open")).on_click(move |_, window, cx| {
                     let _ = w.update(cx, |w, cx| w.to_project_dialog(&p, window, cx));
                 }));
                 // Of more than All: which space shows it.
@@ -179,7 +174,7 @@ impl Workspace {
                 // Into the system's trash, which Windows has none of here: archived there.
                 if ready && !cfg!(windows) {
                     let (w, p) = (this.clone(), menu_path.clone());
-                    m = m.item(PopupMenuItem::new("Delete Chat…").icon(menu_icon("trash")).on_click(move |_, window, cx| {
+                    m = m.item(PopupMenuItem::new("Delete chat…").icon(menu_icon("trash")).on_click(move |_, window, cx| {
                         let _ = w.update(cx, |w, cx| w.delete_chat_dialog(&p, window, cx));
                     }));
                 }
@@ -192,27 +187,21 @@ impl Workspace {
                     .item(PopupMenuItem::new(format!("Open {key}")).icon(menu_icon("external-link")).on_click(move |_, window, cx| {
                         let _ = open_w.update(cx, |w, cx| w.open_ticket(&open_p, window, cx));
                     }))
-                    .when(!ticket.url.is_empty(), |m| m.item(crate::copying::item("Copy Ticket Link", ticket.url.clone())))
-                    .item(crate::copying::item("Copy Ticket Key", key.clone()))
-                    .item(PopupMenuItem::new("New Task for This Ticket…").on_click(move |_, window, cx| {
+                    .when(!ticket.url.is_empty(), |m| m.item(crate::copying::item("Copy ticket link", ticket.url.clone())))
+                    .item(crate::copying::item("Copy ticket key", key.clone()))
+                    .item(PopupMenuItem::new("New task for this ticket…").on_click(move |_, window, cx| {
                         let _ = follow_w.update(cx, |w, cx| w.new_task_for_ticket(&follow_p, window, cx));
                     }))
             })
             .when(!main && !side, |m| {
-                m.item(PopupMenuItem::new("Add a Link…").on_click(move |_, window, cx| {
+                m.item(PopupMenuItem::new("Add a link…").on_click(move |_, window, cx| {
                     let _ = link_w.update(cx, |w, cx| w.add_link_dialog(&link_p, window, cx));
                 }))
             })
             .when(can(T::AnotherVariant), |m| {
                 m.separator()
-                    .item(PopupMenuItem::new(named(T::AnotherVariant)).icon(menu_icon("git-fork")).on_click(move |_, window, cx| {
-                        let _ = e.update(cx, |w, cx| w.another_variant_dialog(&pe, window, cx));
-                    }))
-                    .when(can(T::KeepVariant), |m| {
-                        m.item(PopupMenuItem::new(named(T::KeepVariant)).on_click(move |_, window, cx| {
-                            let _ = f.update(cx, |w, cx| w.keep_variant_dialog(&pf, window, cx));
-                        }))
-                    })
+                    .item(PopupMenuItem::new(named(T::AnotherVariant)).icon(menu_icon("git-fork")).on_click(run(T::AnotherVariant)))
+                    .when(can(T::KeepVariant), |m| m.item(PopupMenuItem::new(named(T::KeepVariant)).on_click(run(T::KeepVariant))))
             })
             .when(can_continue, |m| {
                 m.when(main, |m| m.separator()).item(PopupMenuItem::new("Continue with another agent…").icon(menu_icon("bot")).on_click(move |_, window, cx| {
@@ -222,22 +211,12 @@ impl Workspace {
             .when(can(T::Pause) || can(T::Archive) || can(T::RemoveSide), |m| m.separator())
             // Pause stops what runs and keeps the task; Archive is the end
             // of one, which a restore takes up again.
-            .when(can(T::Pause), |m| {
-                m.item(PopupMenuItem::new("Pause").icon(menu_icon("pause")).on_click(move |_, window, cx| {
-                    let _ = b.update(cx, |w, cx| w.end_with_children(&pb, false, window, cx));
-                }))
-            })
+            .when(can(T::Pause), |m| m.item(PopupMenuItem::new(named(T::Pause)).icon(menu_icon("pause")).on_click(run(T::Pause))))
             // Archived and kept, back on a day: a task to come back to.
-            .when(can(T::Defer), |m| {
-                m.item(PopupMenuItem::new("Defer…").icon(menu_icon("clock")).on_click(move |_, window, cx| {
-                    let _ = h.update(cx, |w, cx| w.defer_task(&ph, window, cx));
-                }))
-            })
+            .when(can(T::Defer), |m| m.item(PopupMenuItem::new(named(T::Defer)).icon(menu_icon("clock")).on_click(run(T::Defer))))
             .when(can(T::Archive) || can(T::RemoveSide), |m| {
-                // In a row of its own the task needs no naming: "Pause", not "Pause task".
-                m.item(PopupMenuItem::new(if side { "Remove" } else { "Archive" }).icon(menu_icon(if side { "trash" } else { "archive" })).on_click(move |_, window, cx| {
-                    let _ = c.update(cx, |w, cx| if side { w.remove_side(&pc, window, cx) } else { w.end_with_children(&pc, true, window, cx) });
-                }))
+                let end = if side { T::RemoveSide } else { T::Archive };
+                m.item(PopupMenuItem::new(named(end)).icon(menu_icon(if side { "trash" } else { "archive" })).on_click(run(end)))
             })
         };
         menu

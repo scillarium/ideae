@@ -334,10 +334,8 @@ impl Workspace {
             own("New chat", "task: of no project, in a folder of its own; taken into a project later", |w, window, cx| w.new_chat(String::new(), String::new(), String::new(), window, cx)),
             keyed("Ask a question…", "ask_question", "task: beside the main thread's agent, which goes on"),
             own("Insert snippet…", "agent: a prompt kept, into its input, $1…$n asked", |w, window, cx| w.snippets_palette(window, cx)),
-            own("Review…", "task: a colleague's request or branch, in a task of its own", |w, window, cx| {
-                if let Some(project) = w.project_in_hand() {
-                    w.review_dialog(project, window, cx);
-                }
+            own(&crate::commands::sentence(crate::commands::ProjectCommand::Review.name()), "task: a colleague's request or branch, in a task of its own", |w, window, cx| {
+                w.project_command(crate::commands::ProjectCommand::Review, window, cx)
             }),
             own("Insights", "project: a tab of what its agents' sessions and its tasks show, each with what to do, and tokens and money by day", |w, window, cx| {
                 if let Some(project) = w.project_in_hand() {
@@ -352,10 +350,8 @@ impl Workspace {
             }),
             own("Add project…", "task", |w, window, cx| w.ask_for_project(window, cx)),
             own("Add project on another machine…", "task", |w, window, cx| w.ask_for_remote_project(window, cx)),
-            own("Archive merged tasks…", "task: of the project in hand", |w, window, cx| {
-                if let Some(project) = w.project_in_hand() {
-                    w.archive_merged(project, window, cx);
-                }
+            own(&crate::commands::sentence(crate::commands::ProjectCommand::ArchiveMerged.name()), "task: of the project in hand", |w, window, cx| {
+                w.project_command(crate::commands::ProjectCommand::ArchiveMerged, window, cx)
             }),
             own("Archived tasks…", "task: search, restore, delete", |w, window, cx| w.archived_dialog(None, window, cx)),
             keyed("Go to file…", "go_to_file", "go to"),

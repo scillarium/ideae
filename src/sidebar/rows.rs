@@ -202,11 +202,12 @@ impl Workspace {
         let this = cx.weak_entity();
         let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
             let (a, b, another, stop) = (this.clone(), this.clone(), another.clone(), stop.clone());
-            menu.item(PopupMenuItem::new("Another variant…").on_click(move |_, window, cx| {
-                let _ = a.update(cx, |w, cx| w.another_variant_dialog(&another, window, cx));
+            let another_variant = crate::commands::TaskCommand::AnotherVariant;
+            menu.item(PopupMenuItem::new(another_variant.in_row(false)).on_click(move |_, window, cx| {
+                let _ = a.update(cx, |w, cx| w.task_command_at(&another, another_variant, window, cx));
             }))
-            .item(PopupMenuItem::new("Stop all").on_click(move |_, window, cx| {
-                let _ = b.update(cx, |w, cx| w.stop_group(&stop, window, cx));
+            .item(PopupMenuItem::new(crate::commands::sentence(crate::commands::GroupCommand::Stop.name())).on_click(move |_, window, cx| {
+                let _ = b.update(cx, |w, cx| w.group_command_at(&stop, crate::commands::GroupCommand::Stop, window, cx));
             }))
         };
         let cards = crate::style::look().cards;
