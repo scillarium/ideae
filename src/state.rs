@@ -113,314 +113,329 @@ pub const DIFF_FILL: (u32, u32, u32) = (0, 12, 40);
 /// The unchanged lines an arrow of a diff's gap shows: the least, the usual, the most.
 pub const DIFF_EXPAND: (u32, u32, u32) = (1, 20, 100);
 
-/// What the user set in Settings (Ctrl+,).
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
-#[serde(default)]
-pub struct Settings {
-    /// The default agent's command, as older versions read it: kept in step
-    /// with `agents`, of which it is the first when a state has none.
-    pub agent: String,
-    /// Trackers and code hosts for every project (crate::integrations),
-    /// the Global layer of the list a space and a project add to.
+/// A struct and its Default from one list: each field with its default beside it.
+macro_rules! with_defaults {
+    ($(#[$meta:meta])* $vis:vis struct $name:ident { $($(#[$fmeta:meta])* $fvis:vis $field:ident: $ty:ty = $default:expr),* $(,)? }) => {
+        $(#[$meta])* $vis struct $name { $($(#[$fmeta])* $fvis $field: $ty),* }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self { $($field: $default),* }
+            }
+        }
+    };
+}
+
+with_defaults! {
+    /// What the user set in Settings (Ctrl+,).
+    #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
     #[serde(default)]
-    pub integrations: Vec<crate::layers::Entry>,
-    /// Snippets of prompts for every project: the Global layer of `[prompts]`.
-    #[serde(default)]
-    pub prompts: Vec<crate::layers::Snippet>,
-    /// Tickets off: no marks, questions, variables or tools of tickets,
-    /// and the integrations of a team's file stay silent.
-    #[serde(default = "yes")]
-    pub tickets: bool,
-    /// Global's layer of how a ticket's task names its branch, its request's
-    /// title, and what the request says of its tickets (crate::layers).
-    #[serde(default)]
-    pub branch_template: String,
-    #[serde(default)]
-    pub pr_title: String,
-    #[serde(default)]
-    pub pr_closes: String,
-    /// Hosts of dev stands a new task's browser is signed in to besides
-    /// those found (browser/seed.rs): Global's layer of `stand_hosts`.
-    #[serde(default)]
-    pub stand_hosts: String,
-    /// Global's layer of `links_open_in`: system, tab; empty for the default.
-    #[serde(default)]
-    pub links_open_in: String,
-    /// Global's layer of `review`: how Review… has the agent review, a
-    /// method in words or a skill of the agent's (`skill:<name>`); empty
-    /// for ideae's.
-    #[serde(default)]
-    pub review_method: String,
-    /// Globs of files that are tests' besides those told by themselves:
-    /// Global's layer of `tests`.
-    #[serde(default)]
-    pub test_files: Vec<String>,
-    /// Sites a task's links always open in the system's browser, whatever
-    /// `links_open_in` says: ones the user's own browser cannot sign in to.
-    #[serde(default)]
-    pub system_hosts: Vec<String>,
-    /// The agents to choose from (agents/mod.rs); none, and tasks get a
-    /// plain shell. `--agent` and `--no-agent` on the command line win.
-    #[serde(default)]
-    pub agents: Vec<crate::agents::Profile>,
-    /// The one new tasks run, by its id.
-    #[serde(default)]
-    pub default_agent: String,
-    /// The one asked one-shot questions (commit messages, the variants'
-    /// judge); empty for the default.
-    #[serde(default)]
-    pub quick_agent: String,
-    /// Language servers (program names) never started.
-    pub lsp_off: Vec<String>,
-    /// Where tasks' worktrees go, a folder of each project's name in it;
-    /// empty: beside each repository.
-    pub worktrees_dir: String,
-    /// The hints said no more of, in every project ("check", "setup").
-    pub hints_off: Vec<String>,
-    /// For a language with more than one server (`lsp::ALTERNATIVES`), the
-    /// one it runs, by the language's key; none, the first.
-    pub lsp_choice: std::collections::BTreeMap<String, String>,
-    /// A licence key typed in Settings, on its way to the sealed store
-    /// (`secrets`), never written here: empty to remove the one kept.
-    #[serde(skip)]
-    pub lsp_licence: Option<String>,
-    /// Every task has its own language servers, not one for the project's
-    /// tasks (`lsp_share`).
-    pub lsp_separate: bool,
-    /// The servers ideae installed are updated (`lsp_update`).
-    pub lsp_update: bool,
-    /// Only when the user says so, from the server's menu.
-    pub lsp_update_ask: bool,
-    /// Minutes a task out of view keeps its language servers.
-    pub lsp_idle_minutes: u32,
-    /// Minutes a chat agent with nothing to do keeps running in a task out
-    /// of view; 0: no end.
-    pub agent_idle_minutes: u32,
-    /// A terminal agent too, when it can be resumed and nothing of its own
-    /// runs on (`TaskView::put_agent_to_sleep`).
-    pub sleep_terminal_agents: bool,
-    /// A task's agent may ask other agents of its project and propose tasks
-    /// (workspace/crew.rs): its MCP server lists those tools.
-    pub agents_start_agents: bool,
-    /// Minutes a question's agent with nothing to do keeps running out of
-    /// sight, and days an open question nobody came back to stays open; 0:
-    /// no end.
-    pub question_sleep_minutes: u32,
-    pub question_close_days: u32,
-    /// Minutes a chat agent's question waits before it is declined; 0: it
-    /// waits for you.
-    pub agent_unanswered_minutes: u32,
-    pub notifications: bool,
-    /// A notification has the agent's words (its answer, its question);
-    /// off, only "Finished" or "Needs your answer".
-    pub notify_said: bool,
-    /// A prompt you sent that you wrote in three other tasks of the
-    /// project, on two days: offered to keep as a rule.
-    pub offer_rules: bool,
-    /// The window's corner its notices show in: top-left, top-right,
-    /// bottom-left, bottom-right.
-    pub notices_at: String,
-    /// Copy the main checkout's ignored `.env*` files into new worktrees.
-    pub copy_env: bool,
-    pub pr_status: bool,
-    /// Minutes between background fetches of each project's base branch;
-    /// 0 for never.
-    pub fetch_minutes: u32,
-    /// Release builds ask GitHub for newer releases.
-    pub check_updates: bool,
-    /// Words in code end at the humps of camelCase and the underscores of
-    /// snake_case, for moving, selecting and deleting by word.
-    pub hump_words: bool,
-    /// The editor's gutter marks what the branch changed since it left its
-    /// base, not only since the last commit.
-    pub gutter_since_base: bool,
-    /// Agents keep Claude Code's LSP plugins (a rust-analyzer per agent…).
-    pub agent_lsp: bool,
-    /// A session that has used this many thousand tokens is told of, once;
-    /// 0 for never.
-    pub token_warn_k: u32,
-    /// While presenting, code and terminals are this many percent of their size.
-    pub present_zoom: u32,
-    /// Milliseconds the pointer rests on the sidebar's rail before the
-    /// whole sidebar opens; 0 for never.
-    pub rail_open_ms: u32,
-    /// Usages and implementations in tests listed too (their window's Tests).
-    pub places_tests: bool,
-    /// The theme drawn while light, by the name of its family: "Ayu", "Gruvbox"…
-    pub theme: String,
-    /// The one drawn while dark; empty for the same family as [`Self::theme`].
-    pub dark_theme: String,
-    /// A new task's prompt is sent once its agent is up, not left in the
-    /// agent's input to finish.
-    pub send_new_prompt: bool,
-    /// A review's task first opens with Changes on its branch in the
-    /// column beside its agent; off, as a tab behind the agent's (by default).
-    pub review_changes_beside: bool,
-    /// The family code is drawn in: one built in, or one installed.
-    pub code_font: String,
-    /// Pairs such as `->` and `!=` are drawn as one sign where the font has one.
-    pub ligatures: bool,
-    /// The interface text's size in points, the whole window drawn to it (ui_scale.rs); None: as the system's
-    /// text is scaled.
-    pub interface_text: Option<f32>,
-    /// Red and green told apart for eyes that do not (theme.rs `apart`): green drawn blue, red orange, and git's
-    /// marks of a file in letters beside its name.
-    pub color_blind: bool,
-    /// A terminal's cell, in percent of the font's own width and height.
-    pub terminal_letter_spacing: u32,
-    pub terminal_line_height: u32,
-    /// Pixels between a terminal's text and its edges.
-    pub terminal_padding: u32,
-    /// The title bar shows the machine's load, and what the agents took.
-    pub show_load: bool,
-    pub show_tokens: bool,
-    /// A task in the sidebar shows how full its agent's context is.
-    pub context_dial: bool,
-    /// The language server's completions come up as you type, not only
-    /// when asked for; its colors for names are drawn; a file is
-    /// reformatted when saved by hand.
-    pub complete_as_typed: bool,
-    pub semantic_colors: bool,
-    /// The language server's hints in the code: types after names,
-    /// parameter names before arguments.
-    pub inlay_hints: bool,
-    /// Who last changed the cursor's line is told at the end of that line;
-    /// off, in the file's header.
-    pub blame_at_line_end: bool,
-    /// Who last changed the cursor's line is told at all (where, blame_at_line_end says).
-    pub line_blame: bool,
-    /// An editor's line numbers, its spaces and tabs drawn, its indent guides, a map of the whole file beside it.
-    pub line_numbers: bool,
-    pub show_whitespace: bool,
-    pub indent_guides: bool,
-    pub minimap: bool,
-    /// Files with these extensions (lowercase, no dot; "" for none) wrap their long lines.
-    pub wrap_kinds: Vec<String>,
-    pub format_on_save: bool,
-    /// A command with keys, chosen with the pointer, says its keys (learn.rs).
-    pub learn_keys: bool,
-    /// `.http` files: seconds a request may take, whether it follows
-    /// redirects, checks the server's certificate and runs its scripts.
-    pub http_timeout_secs: u32,
-    pub http_follow_redirects: bool,
-    pub http_verify_tls: bool,
-    pub http_scripts: bool,
-    /// The worktrees agents make for themselves are listed, folded under
-    /// the task they came from.
-    pub show_side_worktrees: bool,
-    /// The subagents of an agent listed open under its row, not folded into one.
-    pub subagents_open: bool,
-    /// How much room a row of the sidebar takes: "compact" (one line a
-    /// task), "default", "comfortable" (a title on two lines).
-    pub sidebar_density: String,
-    /// A project's rows under heads: its tasks, its reviews, and the questions of the tasks not listed (the
-    /// paused ones'). Unset, as the style has it: on in Air.
-    pub sidebar_groups: Option<bool>,
-    /// How the window is laid out: "" Classic, dense; "air" Air, with more
-    /// room, the sidebar's rows as cards and the task's parts plates on a
-    /// darker ground (`crate::style`).
-    pub style: String,
-    /// Air: pixels between a grip that is dragged (between regions, two
-    /// columns, a pane and the one under it) and the plates either side.
-    pub grip_room: u32,
-    /// What the agent said shows under its task in Needs you, in the row's
-    /// tooltip and in the notification.
-    pub show_said: bool,
-    /// A file opened to look at (a jump, a search result) takes the place of
-    /// the one opened that way before, until it is edited.
-    pub preview_tabs: bool,
-    /// File tabs kept open; past it, those left longest close. 0 for no limit.
-    pub tab_limit: u32,
-    /// The side has a Tabs panel: the task's tabs listed one under another.
-    pub tabs_in_side: bool,
-    /// While that panel is in view, the panes have no row of tabs: a small
-    /// label over each tells what it shows.
-    pub no_tab_row: bool,
-    /// The Changes tab starts with old and new one under the other.
-    pub diff_unified: bool,
-    /// Diffs leave out changes of whitespace and blank lines.
-    pub diff_ignore_whitespace: bool,
-    /// How strongly a diff tints the lines added and removed, in percent
-    /// of their color: 0 leaves only their bar.
-    pub diff_fill: u32,
-    /// How many unchanged lines an arrow of a diff's gap shows at a time.
-    pub diff_expand_lines: u32,
-    /// Diffs show their files in a column beside them.
-    pub diff_files: bool,
-    /// Its width, as last dragged.
-    pub diff_files_width: f32,
-    /// How much of a file's room its text takes beside its drawing, by what
-    /// it is drawn as ("markdown", "svg", "table", "mermaid"), as last dragged.
-    pub split_shares: std::collections::BTreeMap<String, f32>,
-    /// How a file is shown when it opens, by what it is drawn as, as last
-    /// chosen: "code", "split", "preview".
-    pub file_looks: std::collections::BTreeMap<String, String>,
-    /// Changed files as a list of paths, not a tree of folders: in the
-    /// Changes panel and beside a diff.
-    pub changes_flat: bool,
-    /// Tests apart: in the changed files' list (and so in a diff) the tests'
-    /// after all the rest, under a heading of their own.
-    #[serde(default)]
-    pub changes_tests_apart: bool,
-    /// A page of the task's own site is loaded again when its agent's turn ends.
-    pub web_reload_after_turn: bool,
-    /// An agent on another machine drives the task's Chrome here: its
-    /// DevTools port is reached there, where that machine's other users
-    /// reach it too. Off unless asked for.
-    pub remote_browser: bool,
-    /// Motion in Web tabs: "reduce" (a stream of frames slows with each
-    /// animation), "full", or "" as the system asks.
-    pub web_motion: String,
-    /// Said once as the battery runs low: there is a power save mode.
-    pub battery_hint: bool,
-    /// The system does not go to sleep while an agent works, a setup or a
-    /// check runs; the screen still dims and locks.
-    pub keep_awake: bool,
-    /// Nor while on the battery; off, only while plugged in.
-    pub keep_awake_on_battery: bool,
-    /// The Files panel goes to the file in the editor by itself.
-    pub tree_follows: bool,
-    /// What the Structure panel leaves out, and whether it is in the
-    /// order of the names instead of the file's.
-    pub structure_public: bool,
-    pub structure_no_fields: bool,
-    pub structure_sorted: bool,
-    /// A pull, rebase, pick or revert that would conflict asks the agent
-    /// to do it and resolve the conflicts.
-    pub conflicts_to_agent: bool,
-    /// While presenting: the sidebar is a rail, the files git ignores are
-    /// not shown, the load and token readouts are hidden.
-    pub present_rail: bool,
-    pub present_veil: bool,
-    pub present_hide_readouts: bool,
-    /// Shortcuts set by hand, by id (keymap.rs): keystrokes such as
-    /// "ctrl-e", empty for none.
-    pub keys: std::collections::BTreeMap<String, String>,
-    /// A restored task's agent starts a new session told a summary, not
-    /// its whole conversation again.
-    pub restore_summary: bool,
-    /// Days an archived task is kept; 0 for always.
-    pub archive_keep_days: u32,
-    /// The first start's word on which agents are installed was answered.
-    /// A state from before it had its agents set up already.
-    #[serde(default = "yes")]
-    pub agents_welcomed: bool,
-    /// Agents' own files (`~/.kimi-code/config.toml`) not to be offered
-    /// ideae's hooks again (agents/own_config.rs).
-    #[serde(default)]
-    pub agent_hooks_declined: Vec<String>,
-    /// Edit prediction by a local model (predict/): None until the offer
-    /// to turn it on is answered.
-    pub edit_prediction: Option<bool>,
-    /// "auto", or the id of a model (predict::assets::Model).
-    pub prediction_model: String,
-    /// Linux and Windows: the menu names stay in the title bar; off, they are behind ☰.
-    pub menu_bar_shown: bool,
-    /// The settings chosen, by their names in the state: written even at
-    /// their default, which the others follow when it changes. ↺ takes
-    /// one out (`Settings::reset`).
-    #[serde(skip)]
-    pub chosen: std::collections::BTreeSet<String>,
+    pub struct Settings {
+        /// The default agent's command, as older versions read it: kept in step
+        /// with `agents`, of which it is the first when a state has none.
+        pub agent: String = "claude".into(),
+        /// Trackers and code hosts for every project (crate::integrations),
+        /// the Global layer of the list a space and a project add to.
+        #[serde(default)]
+        pub integrations: Vec<crate::layers::Entry> = Vec::new(),
+        /// Snippets of prompts for every project: the Global layer of `[prompts]`.
+        #[serde(default)]
+        pub prompts: Vec<crate::layers::Snippet> = Vec::new(),
+        /// Tickets off: no marks, questions, variables or tools of tickets,
+        /// and the integrations of a team's file stay silent.
+        #[serde(default = "yes")]
+        pub tickets: bool = true,
+        /// Global's layer of how a ticket's task names its branch, its request's
+        /// title, and what the request says of its tickets (crate::layers).
+        #[serde(default)]
+        pub branch_template: String = String::new(),
+        #[serde(default)]
+        pub pr_title: String = String::new(),
+        #[serde(default)]
+        pub pr_closes: String = String::new(),
+        /// Hosts of dev stands a new task's browser is signed in to besides
+        /// those found (browser/seed.rs): Global's layer of `stand_hosts`.
+        #[serde(default)]
+        pub stand_hosts: String = String::new(),
+        /// Global's layer of `links_open_in`: system, tab; empty for the default.
+        #[serde(default)]
+        pub links_open_in: String = String::new(),
+        /// Global's layer of `review`: how Review… has the agent review, a
+        /// method in words or a skill of the agent's (`skill:<name>`); empty
+        /// for ideae's.
+        #[serde(default)]
+        pub review_method: String = String::new(),
+        /// Globs of files that are tests' besides those told by themselves:
+        /// Global's layer of `tests`.
+        #[serde(default)]
+        pub test_files: Vec<String> = Vec::new(),
+        /// Sites a task's links always open in the system's browser, whatever
+        /// `links_open_in` says: ones the user's own browser cannot sign in to.
+        #[serde(default)]
+        pub system_hosts: Vec<String> = Vec::new(),
+        /// The agents to choose from (agents/mod.rs); none, and tasks get a
+        /// plain shell. `--agent` and `--no-agent` on the command line win.
+        #[serde(default)]
+        pub agents: Vec<crate::agents::Profile> = vec![crate::agents::Profile::claude_code()],
+        /// The one new tasks run, by its id.
+        #[serde(default)]
+        pub default_agent: String = crate::agents::DEFAULT_ID.into(),
+        /// The one asked one-shot questions (commit messages, the variants'
+        /// judge); empty for the default.
+        #[serde(default)]
+        pub quick_agent: String = String::new(),
+        /// Language servers (program names) never started.
+        pub lsp_off: Vec<String> = Vec::new(),
+        /// Where tasks' worktrees go, a folder of each project's name in it;
+        /// empty: beside each repository.
+        pub worktrees_dir: String = String::new(),
+        /// The hints said no more of, in every project ("check", "setup").
+        pub hints_off: Vec<String> = Vec::new(),
+        /// For a language with more than one server (`lsp::ALTERNATIVES`), the
+        /// one it runs, by the language's key; none, the first.
+        pub lsp_choice: std::collections::BTreeMap<String, String> = Default::default(),
+        /// A licence key typed in Settings, on its way to the sealed store
+        /// (`secrets`), never written here: empty to remove the one kept.
+        #[serde(skip)]
+        pub lsp_licence: Option<String> = None,
+        /// Every task has its own language servers, not one for the project's
+        /// tasks (`lsp_share`).
+        pub lsp_separate: bool = false,
+        /// The servers ideae installed are updated (`lsp_update`).
+        pub lsp_update: bool = true,
+        /// Only when the user says so, from the server's menu.
+        pub lsp_update_ask: bool = false,
+        /// Minutes a task out of view keeps its language servers.
+        pub lsp_idle_minutes: u32 = 15,
+        /// Minutes a chat agent with nothing to do keeps running in a task out
+        /// of view; 0: no end.
+        pub agent_idle_minutes: u32 = 30,
+        /// A terminal agent too, when it can be resumed and nothing of its own
+        /// runs on (`TaskView::put_agent_to_sleep`).
+        pub sleep_terminal_agents: bool = false,
+        /// A task's agent may ask other agents of its project and propose tasks
+        /// (workspace/crew.rs): its MCP server lists those tools.
+        pub agents_start_agents: bool = true,
+        /// Minutes a question's agent with nothing to do keeps running out of
+        /// sight, and days an open question nobody came back to stays open; 0:
+        /// no end.
+        pub question_sleep_minutes: u32 = 15,
+        pub question_close_days: u32 = 3,
+        /// Minutes a chat agent's question waits before it is declined; 0: it
+        /// waits for you.
+        pub agent_unanswered_minutes: u32 = 0,
+        pub notifications: bool = true,
+        /// A notification has the agent's words (its answer, its question);
+        /// off, only "Finished" or "Needs your answer".
+        pub notify_said: bool = true,
+        /// A prompt you sent that you wrote in three other tasks of the
+        /// project, on two days: offered to keep as a rule.
+        pub offer_rules: bool = true,
+        /// The window's corner its notices show in: top-left, top-right,
+        /// bottom-left, bottom-right.
+        pub notices_at: String = "bottom-right".into(),
+        /// Copy the main checkout's ignored `.env*` files into new worktrees.
+        pub copy_env: bool = true,
+        pub pr_status: bool = true,
+        /// Minutes between background fetches of each project's base branch;
+        /// 0 for never.
+        pub fetch_minutes: u32 = 5,
+        /// Release builds ask GitHub for newer releases.
+        pub check_updates: bool = true,
+        /// Words in code end at the humps of camelCase and the underscores of
+        /// snake_case, for moving, selecting and deleting by word.
+        pub hump_words: bool = false,
+        /// The editor's gutter marks what the branch changed since it left its
+        /// base, not only since the last commit.
+        pub gutter_since_base: bool = false,
+        /// Agents keep Claude Code's LSP plugins (a rust-analyzer per agent…).
+        pub agent_lsp: bool = false,
+        /// A session that has used this many thousand tokens is told of, once;
+        /// 0 for never.
+        pub token_warn_k: u32 = 0,
+        /// While presenting, code and terminals are this many percent of their size.
+        pub present_zoom: u32 = 125,
+        /// Milliseconds the pointer rests on the sidebar's rail before the
+        /// whole sidebar opens; 0 for never.
+        pub rail_open_ms: u32 = 750,
+        /// Usages and implementations in tests listed too (their window's Tests).
+        pub places_tests: bool = true,
+        /// The theme drawn while light, by the name of its family: "Ayu", "Gruvbox"…
+        pub theme: String = "Ayu".into(),
+        /// The one drawn while dark; empty for the same family as [`Self::theme`].
+        pub dark_theme: String = String::new(),
+        /// A new task's prompt is sent once its agent is up, not left in the
+        /// agent's input to finish.
+        pub send_new_prompt: bool = false,
+        /// A review's task first opens with Changes on its branch in the
+        /// column beside its agent; off, as a tab behind the agent's (by default).
+        pub review_changes_beside: bool = false,
+        /// The family code is drawn in: one built in, or one installed.
+        pub code_font: String = CODE_FONT.into(),
+        /// Pairs such as `->` and `!=` are drawn as one sign where the font has one.
+        pub ligatures: bool = true,
+        /// The interface text's size in points, the whole window drawn to it (ui_scale.rs); None: as the system's
+        /// text is scaled.
+        pub interface_text: Option<f32> = None,
+        /// Red and green told apart for eyes that do not (theme.rs `apart`): green drawn blue, red orange, and git's
+        /// marks of a file in letters beside its name.
+        pub color_blind: bool = false,
+        /// A terminal's cell, in percent of the font's own width and height.
+        pub terminal_letter_spacing: u32 = 100,
+        pub terminal_line_height: u32 = 100,
+        /// Pixels between a terminal's text and its edges.
+        pub terminal_padding: u32 = 2,
+        /// The title bar shows the machine's load, and what the agents took.
+        pub show_load: bool = false,
+        pub show_tokens: bool = false,
+        /// A task in the sidebar shows how full its agent's context is.
+        pub context_dial: bool = true,
+        /// The language server's completions come up as you type, not only
+        /// when asked for; its colors for names are drawn; a file is
+        /// reformatted when saved by hand.
+        pub complete_as_typed: bool = true,
+        pub semantic_colors: bool = true,
+        /// The language server's hints in the code: types after names,
+        /// parameter names before arguments.
+        pub inlay_hints: bool = true,
+        /// Who last changed the cursor's line is told at the end of that line;
+        /// off, in the file's header.
+        pub blame_at_line_end: bool = true,
+        /// Who last changed the cursor's line is told at all (where, blame_at_line_end says).
+        pub line_blame: bool = true,
+        /// An editor's line numbers, its spaces and tabs drawn, its indent guides, a map of the whole file beside it.
+        pub line_numbers: bool = true,
+        pub show_whitespace: bool = false,
+        pub indent_guides: bool = true,
+        pub minimap: bool = false,
+        /// Files with these extensions (lowercase, no dot; "" for none) wrap their long lines.
+        pub wrap_kinds: Vec<String> = Vec::new(),
+        pub format_on_save: bool = false,
+        /// A command with keys, chosen with the pointer, says its keys (learn.rs).
+        pub learn_keys: bool = false,
+        /// `.http` files: seconds a request may take, whether it follows
+        /// redirects, checks the server's certificate and runs its scripts.
+        pub http_timeout_secs: u32 = 60,
+        pub http_follow_redirects: bool = true,
+        pub http_verify_tls: bool = true,
+        pub http_scripts: bool = true,
+        /// The worktrees agents make for themselves are listed, folded under
+        /// the task they came from.
+        pub show_side_worktrees: bool = true,
+        /// The subagents of an agent listed open under its row, not folded into one.
+        pub subagents_open: bool = false,
+        /// How much room a row of the sidebar takes: "compact" (one line a
+        /// task), "default", "comfortable" (a title on two lines).
+        pub sidebar_density: String = "default".into(),
+        /// A project's rows under heads: its tasks, its reviews, and the questions of the tasks not listed (the
+        /// paused ones'). Unset, as the style has it: on in Air.
+        pub sidebar_groups: Option<bool> = None,
+        /// How the window is laid out: "" Classic, dense; "air" Air, with more
+        /// room, the sidebar's rows as cards and the task's parts plates on a
+        /// darker ground (`crate::style`).
+        pub style: String = String::new(),
+        /// Air: pixels between a grip that is dragged (between regions, two
+        /// columns, a pane and the one under it) and the plates either side.
+        pub grip_room: u32 = 4,
+        /// What the agent said shows under its task in Needs you, in the row's
+        /// tooltip and in the notification.
+        pub show_said: bool = true,
+        /// A file opened to look at (a jump, a search result) takes the place of
+        /// the one opened that way before, until it is edited.
+        pub preview_tabs: bool = true,
+        /// File tabs kept open; past it, those left longest close. 0 for no limit.
+        pub tab_limit: u32 = 12,
+        /// The side has a Tabs panel: the task's tabs listed one under another.
+        pub tabs_in_side: bool = false,
+        /// While that panel is in view, the panes have no row of tabs: a small
+        /// label over each tells what it shows.
+        pub no_tab_row: bool = false,
+        /// The Changes tab starts with old and new one under the other.
+        pub diff_unified: bool = false,
+        /// Diffs leave out changes of whitespace and blank lines.
+        pub diff_ignore_whitespace: bool = false,
+        /// How strongly a diff tints the lines added and removed, in percent
+        /// of their color: 0 leaves only their bar.
+        pub diff_fill: u32 = DIFF_FILL.1,
+        /// How many unchanged lines an arrow of a diff's gap shows at a time.
+        pub diff_expand_lines: u32 = DIFF_EXPAND.1,
+        /// Diffs show their files in a column beside them.
+        pub diff_files: bool = false,
+        /// Its width, as last dragged.
+        pub diff_files_width: f32 = 240.,
+        /// How much of a file's room its text takes beside its drawing, by what
+        /// it is drawn as ("markdown", "svg", "table", "mermaid"), as last dragged.
+        pub split_shares: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new(),
+        /// How a file is shown when it opens, by what it is drawn as, as last
+        /// chosen: "code", "split", "preview".
+        pub file_looks: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new(),
+        /// Changed files as a list of paths, not a tree of folders: in the
+        /// Changes panel and beside a diff.
+        pub changes_flat: bool = false,
+        /// Tests apart: in the changed files' list (and so in a diff) the tests'
+        /// after all the rest, under a heading of their own.
+        #[serde(default)]
+        pub changes_tests_apart: bool = false,
+        /// A page of the task's own site is loaded again when its agent's turn ends.
+        pub web_reload_after_turn: bool = true,
+        /// An agent on another machine drives the task's Chrome here: its
+        /// DevTools port is reached there, where that machine's other users
+        /// reach it too. Off unless asked for.
+        pub remote_browser: bool = false,
+        /// Motion in Web tabs: "reduce" (a stream of frames slows with each
+        /// animation), "full", or "" as the system asks.
+        pub web_motion: String = "reduce".into(),
+        /// Said once as the battery runs low: there is a power save mode.
+        pub battery_hint: bool = true,
+        /// The system does not go to sleep while an agent works, a setup or a
+        /// check runs; the screen still dims and locks.
+        pub keep_awake: bool = true,
+        /// Nor while on the battery; off, only while plugged in.
+        pub keep_awake_on_battery: bool = true,
+        /// The Files panel goes to the file in the editor by itself.
+        pub tree_follows: bool = false,
+        /// What the Structure panel leaves out, and whether it is in the
+        /// order of the names instead of the file's.
+        pub structure_public: bool = false,
+        pub structure_no_fields: bool = false,
+        pub structure_sorted: bool = false,
+        /// A pull, rebase, pick or revert that would conflict asks the agent
+        /// to do it and resolve the conflicts.
+        pub conflicts_to_agent: bool = true,
+        /// While presenting: the sidebar is a rail, the files git ignores are
+        /// not shown, the load and token readouts are hidden.
+        pub present_rail: bool = true,
+        pub present_veil: bool = true,
+        pub present_hide_readouts: bool = true,
+        /// Shortcuts set by hand, by id (keymap.rs): keystrokes such as
+        /// "ctrl-e", empty for none.
+        pub keys: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new(),
+        /// A restored task's agent starts a new session told a summary, not
+        /// its whole conversation again.
+        pub restore_summary: bool = false,
+        /// Days an archived task is kept; 0 for always.
+        pub archive_keep_days: u32 = 90,
+        /// The first start's word on which agents are installed was answered.
+        /// A state from before it had its agents set up already.
+        #[serde(default = "yes")]
+        pub agents_welcomed: bool = false,
+        /// Agents' own files (`~/.kimi-code/config.toml`) not to be offered
+        /// ideae's hooks again (agents/own_config.rs).
+        #[serde(default)]
+        pub agent_hooks_declined: Vec<String> = Vec::new(),
+        /// Edit prediction by a local model (predict/): None until the offer
+        /// to turn it on is answered.
+        pub edit_prediction: Option<bool> = None,
+        /// "auto", or the id of a model (predict::assets::Model).
+        pub prediction_model: String = "auto".into(),
+        /// Linux and Windows: the menu names stay in the title bar; off, they are behind ☰.
+        pub menu_bar_shown: bool = false,
+        /// The settings chosen, by their names in the state: written even at
+        /// their default, which the others follow when it changes. ↺ takes
+        /// one out (`Settings::reset`).
+        #[serde(skip)]
+        pub chosen: std::collections::BTreeSet<String> = Default::default(),
+    }
 }
 
 fn yes() -> bool {
@@ -448,132 +463,6 @@ pub fn plate_gap() -> f32 {
 /// Air: the room between the window's edges (its sides, its title bar, its foot; the strip of the side's marks on the
 /// right) and the plates there. The right panel is a region of that edge, against the strip, not a plate off it.
 pub const AIR_EDGE: f32 = 10.;
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            agent: "claude".into(),
-            integrations: Vec::new(),
-            prompts: Vec::new(),
-            tickets: true,
-            branch_template: String::new(),
-            pr_title: String::new(),
-            pr_closes: String::new(),
-            stand_hosts: String::new(),
-            links_open_in: String::new(),
-            review_method: String::new(),
-            test_files: Vec::new(),
-            system_hosts: Vec::new(),
-            agents: vec![crate::agents::Profile::claude_code()],
-            default_agent: crate::agents::DEFAULT_ID.into(),
-            quick_agent: String::new(),
-            lsp_off: Vec::new(),
-            worktrees_dir: String::new(),
-            hints_off: Vec::new(),
-            lsp_choice: Default::default(),
-            lsp_licence: None,
-            lsp_separate: false,
-            lsp_update: true,
-            lsp_update_ask: false,
-            lsp_idle_minutes: 15,
-            agent_idle_minutes: 30,
-            sleep_terminal_agents: false,
-            agents_start_agents: true,
-            question_sleep_minutes: 15,
-            question_close_days: 3,
-            agent_unanswered_minutes: 0,
-            notifications: true,
-            notify_said: true,
-            offer_rules: true,
-            copy_env: true,
-            pr_status: true,
-            fetch_minutes: 5,
-            preview_tabs: true,
-            show_side_worktrees: true,
-            subagents_open: false,
-            sidebar_density: "default".into(),
-            sidebar_groups: None,
-            style: String::new(),
-            grip_room: 4,
-            show_said: true,
-            tab_limit: 12,
-            tabs_in_side: false,
-            no_tab_row: false,
-            check_updates: true,
-            hump_words: false,
-            gutter_since_base: false,
-            agent_lsp: false,
-            token_warn_k: 0,
-            present_zoom: 125,
-            rail_open_ms: 750,
-            theme: "Ayu".into(),
-            dark_theme: String::new(),
-            send_new_prompt: false,
-            review_changes_beside: false,
-            code_font: CODE_FONT.into(),
-            ligatures: true,
-            interface_text: None,
-            color_blind: false,
-            terminal_letter_spacing: 100,
-            terminal_line_height: 100,
-            terminal_padding: 2,
-            show_load: false,
-            show_tokens: false,
-            context_dial: true,
-            places_tests: true,
-            complete_as_typed: true,
-            semantic_colors: true,
-            inlay_hints: true,
-            blame_at_line_end: true,
-            line_blame: true,
-            line_numbers: true,
-            show_whitespace: false,
-            indent_guides: true,
-            minimap: false,
-            wrap_kinds: Vec::new(),
-            notices_at: "bottom-right".into(),
-            format_on_save: false,
-            learn_keys: false,
-            http_timeout_secs: 60,
-            http_follow_redirects: true,
-            http_verify_tls: true,
-            http_scripts: true,
-            diff_unified: false,
-            diff_ignore_whitespace: false,
-            diff_fill: DIFF_FILL.1,
-            diff_expand_lines: DIFF_EXPAND.1,
-            diff_files: false,
-            changes_flat: false,
-            changes_tests_apart: false,
-            web_reload_after_turn: true,
-            remote_browser: false,
-            web_motion: "reduce".into(),
-            battery_hint: true,
-            keep_awake: true,
-            keep_awake_on_battery: true,
-            tree_follows: false,
-            structure_public: false,
-            structure_no_fields: false,
-            structure_sorted: false,
-            diff_files_width: 240.,
-            split_shares: std::collections::BTreeMap::new(),
-            file_looks: std::collections::BTreeMap::new(),
-            conflicts_to_agent: true,
-            present_rail: true,
-            present_veil: true,
-            present_hide_readouts: true,
-            keys: std::collections::BTreeMap::new(),
-            restore_summary: false,
-            archive_keep_days: 90,
-            agents_welcomed: false,
-            agent_hooks_declined: Vec::new(),
-            edit_prediction: None,
-            prediction_model: "auto".into(),
-            menu_bar_shown: false,
-            chosen: Default::default(),
-        }
-    }
-}
 
 impl Settings {
     /// A state of before profiles: its agent command becomes the one
