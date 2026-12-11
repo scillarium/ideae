@@ -558,15 +558,15 @@ impl Workspace {
     pub(super) fn watch_children(&mut self, cx: &mut Context<Self>) {
         let any = !self.watched(cx).is_empty();
         if !any {
-            self.children_poll = Task::ready(());
-            self.children_polling = false;
+            self.polling.children_poll = Task::ready(());
+            self.polling.children_polling = false;
             return;
         }
-        if self.children_polling {
+        if self.polling.children_polling {
             return;
         }
-        self.children_polling = true;
-        self.children_poll = cx.spawn(async move |this, cx| {
+        self.polling.children_polling = true;
+        self.polling.children_poll = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
                 let more = this
@@ -582,7 +582,7 @@ impl Workspace {
                         }
                         let more = !tasks.is_empty();
                         if !more {
-                            this.children_polling = false;
+                            this.polling.children_polling = false;
                         }
                         more
                     })
@@ -634,6 +634,22 @@ fn read_children(root: &Path, sessions: &Sessions) -> Vec<(Who, Child, bool)> {
         out.extend(children.into_iter().map(|c| (*who, c, by_token)));
     }
     out
+}
+
+/// Subagents' files read again while some are at work.
+pub(crate) struct Polling {
+    /// Reads them again while some are at work.
+    pub(crate) children_poll: Task<()>,
+    pub(crate) children_polling: bool,
+}
+
+impl Default for Polling {
+    fn default() -> Self {
+        Self {
+            children_poll: Task::ready(()),
+            children_polling: Default::default(),
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

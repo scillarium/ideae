@@ -113,12 +113,7 @@ pub struct Workspace {
     send_next_prompt: bool,
     /// Tasks named by a ticket's key alone, named once from their agent.
     naming_tasks: std::collections::HashSet<PathBuf>,
-    /// Conversations copied for a question to start from, until it has.
-    fork_copies: std::collections::HashMap<(PathBuf, u32), Vec<PathBuf>>,
-    /// What questions' sessions were last read at, for how full they are.
-    question_usage: std::collections::HashMap<(PathBuf, u32), Option<std::time::SystemTime>>,
-    /// An answer read from its row: the pointer stayed on it.
-    answer_hover: Task<()>,
+    pub(crate) asides: questions::Asides,
     _subscriptions: Vec<Subscription>,
     _tick: Task<()>,
     pub build: crate::build_watch::BuildWatch,
@@ -148,20 +143,8 @@ pub struct Workspace {
     /// On the group's screen, the variant the menu bar's task items act on: the one clicked last.
     pub group_card: Option<PathBuf>,
     pub(crate) groups: variants::Groups,
-    /// What each task's agent has used, by worktree, with when the
-    /// transcript it is read from was last written to.
-    pub usage: std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, crate::usage::Usage)>,
-    /// The title bar's sums of `usage` for the space in the window, made again when it, the space or the settings
-    /// change (`recount_usage`), not at each frame.
-    pub usage_shown: UsageShown,
-    /// The tasks the sums were last made of, in the list's order (`tell_what_is_hidden`).
-    usage_seen: Vec<PathBuf>,
-    reading_usage: bool,
-    /// Sessions already told of as over the limit set.
-    usage_warned: std::collections::HashSet<PathBuf>,
-    /// Subagents' files read again while some are at work (children.rs).
-    children_poll: Task<()>,
-    children_polling: bool,
+    pub(crate) used: usage_ui::Used,
+    pub(crate) polling: children::Polling,
     /// Setups, teardowns, checks and what they wait for.
     auto: automation::AutoState,
     /// Where tasks are archived (archive.rs).

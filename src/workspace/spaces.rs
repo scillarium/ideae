@@ -117,11 +117,11 @@ impl Workspace {
         // The tasks the sums are of, as they choose them (of the space, whatever a presentation keeps).
         let this = &*self;
         let counted = this.projects.iter().enumerate().flat_map(|(pi, p)| p.tasks.iter().enumerate().filter(move |&(ti, _)| this.task_in_space(pi, ti)).map(|(_, t)| &t.path));
-        if counted.clone().eq(this.usage_seen.iter()) {
+        if counted.clone().eq(this.used.usage_seen.iter()) {
             return false;
         }
         let counted: Vec<PathBuf> = counted.cloned().collect();
-        self.usage_seen = counted;
+        self.used.usage_seen = counted;
         self.recount_usage()
     }
 

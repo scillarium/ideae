@@ -1569,7 +1569,7 @@ impl Workspace {
                 let task = &project.tasks[ti];
                 let path = task.path.clone();
                 let title = self.task_title(pi, ti, cx);
-                let fill = self.usage.get(&path).map_or(0., |(_, usage)| usage.fill());
+                let fill = self.used.usage.get(&path).map_or(0., |(_, usage)| usage.fill());
                 let in_hand = self.active.as_deref() == Some(path.as_path());
                 // Paused: no agent runs for it. Told apart from one that rests, which has the same circle in the list.
                 let paused = task.paused();
@@ -3251,7 +3251,7 @@ impl Workspace {
             details.push(format!("{} review comment{}", pr.open_feedback, if pr.open_feedback == 1 { "" } else { "s" }));
         }
         // How full its agent's context is, once that is worth knowing.
-        let fill = self.usage.get(&path).map_or(0., |(_, usage)| usage.fill());
+        let fill = self.used.usage.get(&path).map_or(0., |(_, usage)| usage.fill());
         let dialed = crate::state::with_settings(|s| s.context_dial);
         if t.live.locked.is_some() {
             details.push("locked".into());
@@ -3700,7 +3700,7 @@ impl Workspace {
         if guessed {
             told.push_str("\nIts status is guessed from its terminal: this agent does not report it.");
         }
-        if let Some((_, usage)) = self.usage.get(&path).filter(|(_, usage)| usage.context > 0) {
+        if let Some((_, usage)) = self.used.usage.get(&path).filter(|(_, usage)| usage.context > 0) {
             let window = match usage.window() {
                 1_000_000 => "1M".to_string(),
                 w => crate::usage::tokens(w),

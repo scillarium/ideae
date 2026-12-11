@@ -29,7 +29,7 @@ impl Workspace {
         let entry = self.entry_mut(path)?;
         let (root, branch, session, pr, links, review) = (entry.path.clone(), entry.branch.clone(), entry.session.clone(), entry.live.pr.clone(), entry.links.clone(), entry.review);
         let commit_key = self.find(path).and_then(|(pi, ti)| self.commit_key(pi, ti));
-        let fill = self.usage.get(path).map_or(0., |(_, usage)| usage.fill());
+        let fill = self.used.usage.get(path).map_or(0., |(_, usage)| usage.fill());
         let main = self.entry_mut(path).is_some_and(|entry| entry.main);
         let chat = self.find(path).is_some_and(|(pi, _)| self.projects[pi].chats);
         let kept: Vec<String> = self.find(path).map(|(pi, _)| self.projects[pi].hints_off.iter().filter_map(|key| key.strip_prefix(automation::KEPT_BRANCH)).map(str::to_string).collect()).unwrap_or_default();

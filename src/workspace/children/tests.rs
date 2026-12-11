@@ -96,7 +96,7 @@ fn agents_start_subagents(cx: &mut gpui_kit::TestAppContext) {
     wait(cx, "its files read", &mut |cx| rows(cx).first().is_some_and(|r| r.2.is_some()));
     // What it does, from its transcript till its hooks say.
     assert_eq!(rows(cx), [("c1".to_string(), ChildState::Running, Some("Find the login form".to_string()), Some("Reading f.txt".to_string()))]);
-    assert!(workspace.update(cx, |w, _| w.children_polling), "its files read again while it works");
+    assert!(workspace.update(cx, |w, _| w.polling.children_polling), "its files read again while it works");
     // Claude Code's own after a turn: of no kind, never started: no row. One known goes on without its kind.
     step(cx, &mut |w, window, cx| w.on_hook(HookEvent { sub: Sub { child: Some("a9f1".into()), ..Default::default() }, ..hook("SubagentStop") }, window, cx));
     assert_eq!(rows(cx).len(), 1, "not the harness's own");
@@ -189,7 +189,7 @@ fn agents_start_subagents(cx: &mut gpui_kit::TestAppContext) {
     wait(cx, "the turn over", &mut |cx| status(cx).is_some_and(|s| s.0 == AgentStatus::Done));
     let said = workspace.update(cx, |w, cx| w.projects[0].tasks[0].live.view.as_ref().unwrap().read(cx).agent.said.as_ref().map(|s| s.whole.to_string()));
     assert_eq!(said.as_deref(), Some("Started the tests."));
-    assert!(!workspace.update(cx, |w, _| w.children_polling), "none at work: no polling, and the next one starts it again");
+    assert!(!workspace.update(cx, |w, _| w.polling.children_polling), "none at work: no polling, and the next one starts it again");
     // Its stop heard before the turn's end that still lists it (two processes): not at work again, and the turn over.
     step(cx, &mut |w, window, cx| w.on_hook(HookEvent { said: Some("Again".into()), ..hook("UserPromptSubmit") }, window, cx));
     step(cx, &mut |w, window, cx| w.on_hook(of("SubagentStart", "c41"), window, cx));

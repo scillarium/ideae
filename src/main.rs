@@ -237,7 +237,7 @@ impl Render for Workspace {
                                             .child(self.sysmon.clone()),
                                     )
                                 })
-                                .when(shown.show_tokens && !quiet && self.usage_shown.tokens > 0, |row| {
+                                .when(shown.show_tokens && !quiet && self.used.usage_shown.tokens > 0, |row| {
                                     row.child(
                                         div()
                                             .id("tokens-day")
@@ -245,9 +245,9 @@ impl Render for Workspace {
                                             .mr_2()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child(format!("tokens 24h {}", usage::tokens(self.usage_shown.tokens)))
+                                            .child(format!("tokens 24h {}", usage::tokens(self.used.usage_shown.tokens)))
                                             .tooltip({
-                                                let by_agent = self.usage_shown.by_agent.clone();
+                                                let by_agent = self.used.usage_shown.by_agent.clone();
                                                 move |window, cx| {
                                                     let mut told = "What the agents of the tasks open here took in the last 24 hours: input not read from the cache, and output".to_string();
                                                     for (name, n) in by_agent.iter() {
@@ -547,10 +547,10 @@ impl Workspace {
         }
         let now = state::now();
         let most = |at: u64, limits: &[meter::Limit]| live(at, limits, now).map(|l| l.used).fold(0., f32::max);
-        let (_, at, shown) = self.usage_shown.limits.iter().filter(|(_, at, l)| live(*at, l, now).next().is_some()).max_by(|a, b| most(a.1, &a.2).total_cmp(&most(b.1, &b.2)))?;
+        let (_, at, shown) = self.used.usage_shown.limits.iter().filter(|(_, at, l)| live(*at, l, now).next().is_some()).max_by(|a, b| most(a.1, &a.2).total_cmp(&most(b.1, &b.2)))?;
         let text = live(*at, shown, now).map(|l| format!("{} {:.0}%", l.name, l.used)).collect::<Vec<_>>().join(" · ");
         let color = if most(*at, shown) >= 90. { cx.theme().warning } else { cx.theme().muted_foreground };
-        let limits = self.usage_shown.limits.clone();
+        let limits = self.used.usage_shown.limits.clone();
         Some(
             div()
                 .id("plan-limits")

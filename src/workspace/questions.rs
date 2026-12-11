@@ -292,7 +292,7 @@ impl Workspace {
             Given::Nothing => (Start::New(id), prompt.clone()),
             Given::Fork { from, copies } => {
                 if !copies.is_empty() {
-                    self.fork_copies.insert((path.to_path_buf(), n), copies);
+                    self.asides.fork_copies.insert((path.to_path_buf(), n), copies);
                 }
                 (Start::Fork { from, id }, prompt.clone())
             }
@@ -442,11 +442,11 @@ impl Workspace {
     /// The pointer on a row with an answer: left there a moment, it was read.
     pub(crate) fn hover_answer(&mut self, path: &Path, n: u32, on: bool, cx: &mut Context<Self>) {
         if !on {
-            self.answer_hover = Task::ready(());
+            self.asides.answer_hover = Task::ready(());
             return;
         }
         let path = path.to_path_buf();
-        self.answer_hover = cx.spawn(async move |this, cx| {
+        self.asides.answer_hover = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(q) = this.entry_mut(&path).and_then(|e| e.questions.iter_mut().find(|q| q.id == n)).filter(|q| q.unread && !q.answer.is_empty()) {
@@ -672,7 +672,7 @@ impl Workspace {
         let who = Who::Question(n);
         let Some((pi, ti)) = self.find(&event.task) else { return };
         // It has read what it started from: the copy is not left among the folder's sessions.
-        if let Some(files) = self.fork_copies.remove(&(event.task.clone(), n)) {
+        if let Some(files) = self.asides.fork_copies.remove(&(event.task.clone(), n)) {
             cx.background_spawn(async move {
                 for file in files {
                     let _ = crate::hostfs::remove(&file);
@@ -924,6 +924,26 @@ fn quick_title(text: String) -> Option<String> {
 fn first_line(prompt: &str) -> String {
     let line = prompt.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
     crate::said::cap(line, 80)
+}
+
+/// Questions' conversations copied to start from, how full their sessions are, an answer read from its row.
+pub(crate) struct Asides {
+    /// Conversations copied for a question to start from, until it has.
+    pub(crate) fork_copies: std::collections::HashMap<(PathBuf, u32), Vec<PathBuf>>,
+    /// What questions' sessions were last read at, for how full they are.
+    pub(crate) question_usage: std::collections::HashMap<(PathBuf, u32), Option<std::time::SystemTime>>,
+    /// An answer read from its row: the pointer stayed on it.
+    pub(crate) answer_hover: Task<()>,
+}
+
+impl Default for Asides {
+    fn default() -> Self {
+        Self {
+            fork_copies: Default::default(),
+            question_usage: Default::default(),
+            answer_hover: Task::ready(()),
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
