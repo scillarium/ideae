@@ -218,8 +218,7 @@ impl Workspace {
             sysmon: {
                 cx.new(crate::sysmon::SysMon::new)
             },
-            last_saved: Default::default(),
-            save_seq: 0,
+            saves: Default::default(),
             restoring: Vec::new(),
             crew: crew::Crew::from_records(&saved.crew),
             store,
