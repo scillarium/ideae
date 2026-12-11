@@ -194,15 +194,13 @@ pub fn listen() {
 /// user reads: any program can reach the port, only the token's holder is heard.
 #[cfg(windows)]
 pub fn listen() {
-    use std::hash::{BuildHasher as _, Hasher as _};
     let file = address().with_extension("addr");
     if send_to(&file, "") {
         return;
     }
     let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", 0)) else { return };
     let Ok(at) = listener.local_addr() else { return };
-    let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
-    let token = format!("{:016x}{:016x}", random(), random());
+    let token = crate::secrets::random_hex(16);
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
