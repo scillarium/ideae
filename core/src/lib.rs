@@ -12,6 +12,7 @@ pub mod children;
 pub mod cut;
 #[cfg(unix)]
 pub mod daemon;
+pub mod download;
 pub mod env;
 pub mod fsx;
 pub mod hook;

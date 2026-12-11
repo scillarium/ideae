@@ -75,11 +75,11 @@ pub enum How {
 /// Not for the UI thread.
 pub fn fetch() -> Result<Vec<Entry>, String> {
     let kept = crate::state::data_dir().join("acp-registry.json");
-    let fetched = crate::procs::command("curl").args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "20", "--max-filesize", "20000000", URL]).output();
+    let fetched = ideae_core::download::Fetch::new(URL).within(20).at_most(20_000_000).bytes();
     let bytes = match fetched {
-        Ok(out) if out.status.success() && !out.stdout.is_empty() => {
-            let _ = ideae_core::fsx::write_atomic(&kept, &out.stdout);
-            out.stdout
+        Ok(bytes) if !bytes.is_empty() => {
+            let _ = ideae_core::fsx::write_atomic(&kept, &bytes);
+            bytes
         }
         _ => std::fs::read(&kept).map_err(|_| "the ACP registry could not be fetched (is curl installed, and the network up?)".to_string())?,
     };
@@ -220,15 +220,7 @@ pub fn install(entry: &Entry) -> Result<String, String> {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let download = dir.with_extension("download");
-        let got = crate::procs::command("curl")
-            .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "900", "--max-filesize", "1000000000", "-o"])
-            .arg(&download)
-            .arg(&binary.archive)
-            .status()
-            .map_err(|e| format!("curl: {e}"))?;
-        if !got.success() {
-            return Err(format!("could not download {}", binary.archive));
-        }
+        ideae_core::download::Fetch::new(&binary.archive).within(900).at_most(1_000_000_000).to_file(&download)?;
         let result = check_and_unpack(binary, &download, &dir, &program);
         let _ = std::fs::remove_file(&download);
         if let Err(e) = result {

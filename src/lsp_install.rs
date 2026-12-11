@@ -507,13 +507,8 @@ fn npm(prefix: &Path, packages: &[&str]) -> Result<()> {
         .args(packages))
 }
 
-/// curl's flags for what a server's install reads: HTTPS only, redirects too,
-/// and an end to a stall (under 1 KB/s for a minute), so a stalled server does
-/// not hold the install's thread for good while a slow link still gets there.
-const CURL: [&str; 13] = ["-fsSL", "--retry", "2", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60"];
-
 fn download(url: &str, to: &Path) -> Result<()> {
-    run(crate::procs::command("curl").args(CURL).arg("-o").arg(to).arg(url))
+    ideae_core::download::Fetch::new(url).retries(2).to_file(to).map_err(anyhow::Error::msg)
 }
 
 /// A single gzipped executable, to `to`.
@@ -548,11 +543,7 @@ fn make_executable(path: &Path) -> Result<()> {
 }
 
 pub(crate) fn fetch(url: &str) -> Result<Vec<u8>> {
-    let out = crate::procs::command("curl").args(CURL).args(["--max-time", "60", url]).stdin(Stdio::null()).output()?;
-    if !out.status.success() {
-        bail!("{url}: {}", last_line(&out.stderr));
-    }
-    Ok(out.stdout)
+    ideae_core::download::Fetch::new(url).retries(2).within(60).bytes().map_err(anyhow::Error::msg)
 }
 
 /// Fails unless the file's SHA-256 is the one `published` begins with.
