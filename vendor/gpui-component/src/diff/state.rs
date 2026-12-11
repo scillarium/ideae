@@ -817,9 +817,6 @@ impl DiffState {
             cx.notify();
         }
     }
-    pub fn current_lines(&self) -> Option<DiffLineRange> {
-        self.current_lines.clone()
-    }
     /// Whether the file at `path` shows only its header.
     pub fn is_file_collapsed(&self, path: &str) -> bool {
         self.collapsed.contains(path)
