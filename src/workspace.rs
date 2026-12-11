@@ -58,7 +58,6 @@ mod tasks;
 mod projects;
 mod asleep;
 mod usage_ui;
-pub use usage_ui::UsageShown;
 mod machine_ui;
 mod settings;
 mod desktop_ui;

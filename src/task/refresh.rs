@@ -22,6 +22,236 @@ pub(super) struct Scoped {
 }
 
 impl TaskView {
+    /// The task's files watched, here or (a remote task's) by its daemon there, each change a poke of the
+    /// refresh; and whether all of its folders are, when they are watched here.
+    pub(super) fn watch(root: &std::path::Path, remote: bool, watch_tx: async_channel::Sender<()>) -> (Arc<std::sync::Mutex<Watching>>, Option<Arc<std::sync::atomic::AtomicBool>>) {
+        #[cfg(not(unix))]
+        let _ = (root, remote);
+        // A remote task's files are watched there, by its daemon, which tells of their changes.
+        #[cfg(unix)]
+        let watching = if remote {
+            Watching::there(root, watch_tx)
+        } else {
+            Watching::Here(ideae_core::watch::Watch::new(move || {
+                let _ = watch_tx.try_send(());
+            }))
+        };
+        #[cfg(not(unix))]
+        let watching = Watching::Here(ideae_core::watch::Watch::new(move || {
+            let _ = watch_tx.try_send(());
+        }));
+        let watched_here = match &watching {
+            Watching::Here(here) => Some(here.whole()),
+            #[cfg(unix)]
+            Watching::There { .. } => None,
+        };
+        let watching = Arc::new(std::sync::Mutex::new(watching));
+        (watching, watched_here)
+    }
+
+    /// Fallback for anything the watcher misses (new directories, remotes).
+    /// Out of view a task is looked at once a minute: every open task pays
+    /// for its refresh with a handful of git processes. In view, every half
+    /// minute where all its folders are watched, every ten seconds where not.
+    pub(super) fn refresh_now_and_then(root_tick: PathBuf, watched_here: Option<Arc<std::sync::atomic::AtomicBool>>, tick_tx: async_channel::Sender<()>, cx: &mut Context<Self>) {
+    cx.spawn(async move |this, cx| {
+        let mut n = 0u32;
+        loop {
+            cx.background_executor().timer(Duration::from_secs(10)).await;
+            n += 1;
+            let Ok(visible) = this.read_with(cx, |t, _| t.visible) else { break };
+            if n % 6 == 0 {
+                let _ = this.update(cx, |t, cx| t.rest_unseen_files(cx));
+            }
+            // A remote task's daemon tells of its changes: in view, looked at again every half
+            // minute alone, should its watching there fail (too many folders for the system);
+            // every ten seconds where the daemon there watches nothing.
+            let watched = match &watched_here {
+                Some(whole) => whole.load(std::sync::atomic::Ordering::Relaxed),
+                None => crate::hostfs::watched_there(&root_tick),
+            };
+            let due = if watched { n % 3 == 0 } else { true };
+            if ((visible && due) || n % 6 == 0) && tick_tx.send(()).await.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+    }
+
+    /// The refresh: git read in the background at each poke of `refresh_rx`, what it read applied here.
+    pub(super) fn refresh_loop(
+        poll_root: PathBuf,
+        poll_watching: Arc<std::sync::Mutex<Watching>>,
+        poll_base: Arc<std::sync::Mutex<Option<String>>>,
+        poll_hint: Arc<std::sync::Mutex<Option<String>>>,
+        refresh_rx: async_channel::Receiver<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+    cx.spawn_in(window, async move |this, cx| {
+        // The patches shown, by hash: only a new one is parsed.
+        let mut seen = (text_hash(""), text_hash(""), text_hash(""));
+        let mut known = git::Known::default();
+        // The commit and the diff's options Since review was read at: it changes with them alone.
+        let mut since_at = String::new();
+        loop {
+            let root = poll_root.clone();
+            let picked = poll_base.lock().unwrap().clone();
+            known.base_hint = poll_hint.lock().unwrap().clone();
+            let Ok((open, open_known)) = this.update(cx, |this, cx| this.open_files_known(cx)) else { break };
+            let Ok(light) = this.read_with(cx, |this, _| !this.visible) else { break };
+            // A review's diff since it was read to, in view: when HEAD, its base or the mark moved.
+            let Ok((review, asked)) = this.update(cx, |this, _| (this.review && !light, this.review && !light && std::mem::take(&mut this.since_asked))) else { break };
+            let was_at = since_at.clone();
+            // A remote project's main thread: when its team's file there was last changed.
+            let Ok(team_file) = this.read_with(cx, |this, _| (this.main_thread && crate::hosts::is_remote(&this.root)).then(|| this.root.join(crate::services::FILE))) else { break };
+            let watching = poll_watching.clone();
+            let (read, patch, branch, shared, staged, since, on_disk, now_seen, now_known, team_stamp) = cx
+                .background_spawn(async move {
+                    let mut read = git::refresh(&root, picked, light, &mut known);
+                    let base_at = review.then(|| read.info.base.as_deref().and_then(|base| git::commit_of(&root, base))).flatten().unwrap_or_default();
+                    let at = format!("{} {} {base_at}", read.info.last_hash, git::ignore_whitespace());
+                    // Not read (git did not answer): asked again at the next refresh.
+                    let since = (review && (asked || at != was_at)).then(|| match (!read.failed).then(|| git::since_review(&root, read.info.base.as_deref()).ok()).flatten() {
+                        Some(Some(since)) => Some((at, Some((since.mark, since.from)), parse_patch(since.patch, &mut seen.2, &root))),
+                        Some(None) => {
+                            seen.2 = text_hash("");
+                            Some((at, None, None))
+                        }
+                        None => None,
+                    });
+                    // Here, not on the UI thread: a call for every directory that came or went.
+                    watching.lock().unwrap().sync(std::mem::take(&mut read.watch));
+                    // None of them when the patches are those of the refresh before.
+                    let (patch, branch, shared, staged) = match read.patches.take() {
+                        Some(git::Patches { working, branch, staged }) => {
+                            // Nothing committed on the branch yet: one patch, parsed
+                            // once and kept once (`shared`).
+                            let same = branch == working;
+                            let patch = parse_patch(working, &mut seen.0, &root);
+                            let (branch, shared) = match &patch {
+                                Some(_) if same => {
+                                    seen.1 = seen.0;
+                                    (None, true)
+                                }
+                                _ => (parse_patch(branch, &mut seen.1, &root), false),
+                            };
+                            let staged: HashSet<u64> = git::hunks(&staged).iter().map(|hunk| changes::staged_key(&hunk.path, &hunk.changes)).collect();
+                            (patch, branch, shared, Some(staged))
+                        }
+                        None => (None, None, false, None),
+                    };
+                    // Made or gone counts as a change; a host that did not answer, as nothing seen.
+                    let team_stamp = team_file.and_then(|file| match crate::hostfs::stat(&file) {
+                        Ok(stat) => Some(Some(stat.modified)),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+                        Err(_) => None,
+                    });
+                    (read, patch, branch, shared, staged, since, changed_on_disk(open_known), seen, known, team_stamp)
+                })
+                .await;
+            let git::Refreshed { files, ignored, info, states, base, stashes, failed, light, made_of, .. } = read;
+            known = now_known;
+            seen = now_seen;
+            let since = match since {
+                Some(Some((at, mark, parsed))) => {
+                    since_at = at;
+                    Some((mark, parsed))
+                }
+                Some(None) => {
+                    let _ = this.update(cx, |this, _| this.since_asked = true);
+                    None
+                }
+                None => None,
+            };
+            let applied = this.update_in(cx, |this, window, cx| {
+                // Known before and changed since: read again (the first is read with the project).
+                if team_stamp.is_some() && this.team_stamp.is_some() && this.team_stamp != team_stamp {
+                    cx.emit(TaskEvent::TeamFile);
+                }
+                if team_stamp.is_some() {
+                    this.team_stamp = team_stamp;
+                }
+                for (file, change) in open.iter().zip(on_disk) {
+                    if let Some(change) = change {
+                        let _ = file.update(cx, |f, cx| f.apply_disk(change, window, cx));
+                    }
+                }
+                // Git did not answer: what was read before stays, rather
+                // than an empty tree and no changes in its place.
+                if failed {
+                    return;
+                }
+                if this.file_states != states {
+                    this.file_states = states;
+                    if this.mark_tree() {
+                        this.tree_stale = true;
+                        this.fill_tree(cx);
+                    }
+                    cx.notify();
+                }
+                if this.stashes != stashes {
+                    this.stashes = stashes;
+                    cx.notify();
+                }
+                this.worktree_mark = made_of;
+                if let Some(patch) = patch {
+                    this.apply_patch(patch, cx);
+                }
+                if this.light != light {
+                    let outdated = light.is_some();
+                    this.light = light;
+                    this.changes.update(cx, |changes, cx| {
+                        if changes.outdated != outdated {
+                            changes.outdated = outdated;
+                            cx.notify();
+                        }
+                    });
+                    cx.emit(TaskEvent::Changed);
+                    cx.notify();
+                }
+                if let Some(staged) = staged.filter(|staged| this.changes.read(cx).staged.as_ref() != staged) {
+                    this.changes.update(cx, |changes, cx| {
+                        changes.staged = Rc::new(staged);
+                        cx.notify();
+                    });
+                }
+                this.apply_branch_patch(base, branch, shared, cx);
+                if let Some((mark, parsed)) = since {
+                    this.apply_since(mark, parsed, cx);
+                }
+                this.apply_files(files, cx);
+                if let Some(ignored) = ignored {
+                    this.apply_ignored(ignored, cx);
+                }
+                this.apply_branch(info, cx);
+                this.sync_pr_threads(cx);
+                // Asked to start its servers before git was read in full: now it knows what changed (or asks again).
+                if std::mem::take(&mut this.lsp_warm_pending) {
+                    this.warm_language_servers(cx);
+                }
+            });
+            if applied.is_err() {
+                break;
+            }
+            // Wait for a change, then let a burst of events settle. A
+            // task out of view (its agent writing away) waits longer,
+            // unless it comes into view meanwhile.
+            if refresh_rx.recv().await.is_err() {
+                break;
+            }
+            for _ in 0..HIDDEN_REFRESH_WAITS {
+                cx.background_executor().timer(Duration::from_millis(150)).await;
+                if !matches!(this.read_with(cx, |t, _| t.visible), Ok(false)) {
+                    break;
+                }
+            }
+            while refresh_rx.try_recv().is_ok() {}
+        }
+    })
+    }
+
     pub(super) fn apply_patch(&mut self, parsed: ParsedPatch, cx: &mut Context<Self>) {
         let ParsedPatch { files, first_lines, hashes, hunks, marked, tests } = parsed;
         let retest = self.told_by_old_rules(&tests);
