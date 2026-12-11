@@ -34,8 +34,6 @@ fn take_user_saved(root: &Path) -> bool {
     was
 }
 
-/// A plan as its agent gives it (ideae_core::plan): its steps' text and status.
-pub use ideae_core::plan::{of_json as plan_of, of_value as plan_in};
 
 /// The worktree before step `ix` of `done`: the step before's, or the plan's start.
 fn before(base: &str, done: &[StepDone], ix: usize) -> Option<String> {
@@ -916,7 +914,8 @@ pub(crate) struct StepsView {
 
 #[cfg(test)]
 mod tests {
-    use super::{commit_steps, newly_done, plan_of};
+    use super::{commit_steps, newly_done};
+    use ideae_core::plan::of_json as plan_of;
     use crate::state::{StepDone, Steps};
 
     #[test]

@@ -162,7 +162,7 @@ impl Workspace {
                 if self.a_child_s_plan(&request.root, &request.args) {
                     return reply(Answer::error("The plan is the task's own agent's: a subagent keeps its part's steps to itself."));
                 }
-                let Some(plan) = crate::task::steps::plan_in(&request.args) else {
+                let Some(plan) = ideae_core::plan::of_value(&request.args) else {
                     return reply(Answer::error("No steps: give plan, a list of {step, status}."));
                 };
                 let (n, done) = (plan.len(), plan.iter().filter(|(_, s)| s == "completed").count());

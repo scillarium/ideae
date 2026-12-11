@@ -215,7 +215,7 @@ impl Rollout {
         let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else { return };
         let payload = &v["payload"];
         if plan {
-            if let Some(steps) = plan_of_line(&v) {
+            if let Some(steps) = ideae_core::plan::of_codex_line(&v) {
                 self.usage.plan = Some(steps);
             }
             return;
@@ -289,18 +289,6 @@ fn limits_of(v: &serde_json::Value, at: u64) -> Vec<crate::meter::Limit> {
             Some(crate::meter::Limit { name, used, resets: resets.unwrap_or(0) })
         })
         .collect()
-}
-
-/// The plan of a rollout's line, when it gives one: the update_plan call
-/// the model made (its arguments a JSON text: `plan`, each a `step` and its
-/// `status`), or the event Codex records of it.
-fn plan_of_line(v: &serde_json::Value) -> Option<Vec<(String, String)>> {
-    let payload = &v["payload"];
-    match (v["type"].as_str()?, payload["type"].as_str()?) {
-        ("response_item", "function_call") if payload["name"] == "update_plan" => crate::task::steps::plan_of(payload["arguments"].as_str()?),
-        ("event_msg", "plan_update") => crate::task::steps::plan_in(payload),
-        _ => None,
-    }
 }
 
 /// A whole rollout read at once: for tests.
