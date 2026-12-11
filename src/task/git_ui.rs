@@ -407,18 +407,10 @@ impl TaskView {
     pub(super) fn drop_stash_dialog(&mut self, stash: git::Stash, window: &mut Window, cx: &mut Context<Self>) {
         let (name, what) = (stash.name.clone(), stash.what.clone());
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, stash) = (this.clone(), stash.clone());
-            dialog
-                .confirm()
-                .title(format!("Drop {name}?"))
-                .description(format!("{what}\n\nWhat it holds is gone for good."))
-                .ok_text("Drop")
-                .on_ok(move |_, window, cx| {
-                    let stash = stash.clone();
-                    let _ = this.update(cx, |this, cx| this.run_action("Stash", move |root| git::stash_drop(&root, &stash), After::Nothing, window, cx));
-                    true
-                })
+        let ask = crate::dialogs::Ask::new(format!("Drop {name}?"), "Drop", crate::dialogs::Danger::GoneForGood).told(format!("{what}\n\nWhat it holds is gone for good."));
+        crate::dialogs::confirm(window, cx, this, ask, move |this, window, cx| {
+            let stash = stash.clone();
+            this.run_action("Stash", move |root| git::stash_drop(&root, &stash), After::Nothing, window, cx);
         });
     }
 
@@ -1262,23 +1254,14 @@ impl TaskView {
         let tracking = diverged.target.tracking();
         let theirs = diverged.theirs.len();
         let listed = diverged.theirs.iter().take(6).cloned().collect::<Vec<_>>().join("\n");
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, diverged) = (this.clone(), diverged.clone());
-            dialog
-                .confirm()
-                .title(format!("Overwrite {tracking}?"))
-                .description(format!(
-                    "{} on {tracking} that {} not here will be lost:\n{listed}\n\nIf the remote branch moves again before this push, nothing is overwritten.",
-                    if theirs == 1 { "The commit".to_string() } else { format!("The {theirs} commits") },
-                    if theirs == 1 { "is" } else { "are" }
-                ))
-                .ok_text("Overwrite")
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                .on_ok(move |_, window, cx| {
-                    let diverged = diverged.clone();
-                    let _ = this.update(cx, |task, cx| task.run_action("Overwrite", move |root| git::push_overwrite(&root, &diverged), After::Nothing, window, cx));
-                    true
-                })
+        let told = format!(
+            "{} on {tracking} that {} not here will be lost:\n{listed}\n\nIf the remote branch moves again before this push, nothing is overwritten.",
+            if theirs == 1 { "The commit".to_string() } else { format!("The {theirs} commits") },
+            if theirs == 1 { "is" } else { "are" }
+        );
+        crate::dialogs::confirm(window, cx, this, crate::dialogs::Ask::new(format!("Overwrite {tracking}?"), "Overwrite", crate::dialogs::Danger::GoneForGood).told(told), move |task, window, cx| {
+            let diverged = diverged.clone();
+            task.run_action("Overwrite", move |root| git::push_overwrite(&root, &diverged), After::Nothing, window, cx);
         });
     }
 
@@ -1292,30 +1275,24 @@ impl TaskView {
             return;
         }
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, hash) = (this.clone(), hash.clone());
-            let (title, told, ok) = if pushed {
-                ("Revert the last commit?", "It is pushed, so it stays in the history: a new commit undoes what it changed. On a conflict nothing changes and the agent is asked.", "Revert")
+        let (title, told, ok) = if pushed {
+            ("Revert the last commit?", "It is pushed, so it stays in the history: a new commit undoes what it changed. On a conflict nothing changes and the agent is asked.", "Revert")
+        } else {
+            ("Undo the last commit?", "It is not pushed, so it is taken out: its changes are staged again and its message is back in the box. No file changes.", "Undo commit")
+        };
+        // Which commit, in a line: a subject can be a paragraph, and read as the dialog's own words.
+        let mut named: String = subject.chars().take(90).collect();
+        if named.len() < subject.len() {
+            named.push('…');
+        }
+        let told = format!("{told}\n\nThe commit: {hash} · {named}");
+        crate::dialogs::confirm(window, cx, this, crate::dialogs::Ask::new(title, ok, crate::dialogs::Danger::No).told(told), move |this, window, cx| {
+            let hash = hash.clone();
+            if pushed {
+                this.commit_action(1, hash, window, cx)
             } else {
-                ("Undo the last commit?", "It is not pushed, so it is taken out: its changes are staged again and its message is back in the box. No file changes.", "Undo commit")
-            };
-            // Which commit, in a line: a subject can be a paragraph, and read as the dialog's own words.
-            let mut named: String = subject.chars().take(90).collect();
-            if named.len() < subject.len() {
-                named.push('…');
+                this.run_action("Undo commit", move |root| git::undo_commit(&root, &hash), After::MessageBack, window, cx)
             }
-            let (title, told) = (title.to_string(), format!("{told}\n\nThe commit: {hash} · {named}"));
-            dialog.confirm().title(title).description(told).ok_text(ok).on_ok(move |_, window, cx| {
-                let hash = hash.clone();
-                let _ = this.update(cx, |this, cx| {
-                    if pushed {
-                        this.commit_action(1, hash, window, cx)
-                    } else {
-                        this.run_action("Undo commit", move |root| git::undo_commit(&root, &hash), After::MessageBack, window, cx)
-                    }
-                });
-                true
-            })
         });
     }
 

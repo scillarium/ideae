@@ -89,26 +89,12 @@ impl TaskView {
                 };
                 let task = cx.weak_entity();
                 let file_id = file.entity_id();
-                window.open_alert_dialog(cx, move |dialog, _, _| {
-                    let task = task.clone();
-                    dialog
-                        .confirm()
-                        .title(format!("Discard changes to {title}?"))
-                        .description(description)
-                        .ok_text("Discard")
-                        .on_ok(move |_, window, cx| {
-                            let _ = task.update(cx, |t, cx| {
-                                if let Some(ix) = t.tabs.iter().position(|tab| match &tab.kind {
-                                    TabKind::File(f) => f.entity_id() == file_id,
-                                    _ => false,
-                                }) {
-                                    t.remember_closed(ix, cx);
-                                    t.remove_tab(ix, window, cx);
-                                }
-                            });
-                            true
-                        })
-                })
+                crate::dialogs::confirm(window, cx, task, crate::dialogs::Ask::new(format!("Discard changes to {title}?"), "Discard", crate::dialogs::Danger::GoneForGood).told(description), move |t, window, cx| {
+                    if let Some(ix) = t.tabs.iter().position(|tab| matches!(&tab.kind, TabKind::File(f) if f.entity_id() == file_id)) {
+                        t.remember_closed(ix, cx);
+                        t.remove_tab(ix, window, cx);
+                    }
+                });
             }
             Some(TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_) | TabKind::Child(_)) => self.remove_tab(ix, window, cx),
             Some(TabKind::File(_) | TabKind::Browser(_) | TabKind::Binary(_) | TabKind::Diff(_) | TabKind::Changes | TabKind::History) => {
@@ -143,27 +129,13 @@ impl TaskView {
                 let task = cx.weak_entity();
                 let view_id = view.entity_id();
                 let view = view.clone();
-                window.open_alert_dialog(cx, move |dialog, _, _| {
-                    let task = task.clone();
-                    let view = view.clone();
-                    dialog
-                        .confirm()
-                        .title(format!("Close \"{title}\"?"))
-                        .description(format!("It is still running {program}, which will be stopped."))
-                        .ok_text("Close")
-                        .on_ok(move |_, window, cx| {
-                            TermView::end(&view, cx);
-                            let _ = task.update(cx, |t, cx| {
-                                if let Some(ix) = t.tabs.iter().position(|tab| match &tab.kind {
-                                    TabKind::Terminal(v) => v.entity_id() == view_id,
-                                    _ => false,
-                                }) {
-                                    t.remove_tab(ix, window, cx);
-                                }
-                            });
-                            true
-                        })
-                })
+                let ask = crate::dialogs::Ask::new(format!("Close \"{title}\"?"), "Close", crate::dialogs::Danger::No).told(format!("It is still running {program}, which will be stopped."));
+                crate::dialogs::confirm(window, cx, task, ask, move |t, window, cx| {
+                    TermView::end(&view, cx);
+                    if let Some(ix) = t.tabs.iter().position(|tab| matches!(&tab.kind, TabKind::Terminal(v) if v.entity_id() == view_id)) {
+                        t.remove_tab(ix, window, cx);
+                    }
+                });
             }
             _ => {}
         }

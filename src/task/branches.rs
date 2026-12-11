@@ -133,19 +133,9 @@ impl TaskView {
             [one] if !one.merged => "It is not merged: its commits are kept nowhere else.",
             _ => "All of what they hold is in the branch work starts from.",
         };
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, branches) = (this.clone(), branches.clone());
-            dialog
-                .confirm()
-                .title(if branches.len() == 1 { format!("Delete {names}?") } else { format!("Delete {} branches?", branches.len()) })
-                .description(if branches.len() == 1 { why.to_string() } else { format!("{names}\n\n{why}") })
-                .ok_text("Delete")
-                .on_ok(move |_, window, cx| {
-                    let branches = branches.clone();
-                    let _ = this.update(cx, |task, cx| delete(task, branches, window, cx));
-                    true
-                })
-        });
+        let title = if branches.len() == 1 { format!("Delete {names}?") } else { format!("Delete {} branches?", branches.len()) };
+        let told = if branches.len() == 1 { why.to_string() } else { format!("{names}\n\n{why}") };
+        crate::dialogs::confirm(window, cx, this, crate::dialogs::Ask::new(title, "Delete", crate::dialogs::Danger::GoneForGood).told(told), move |task, window, cx| delete(task, branches.clone(), window, cx));
     }
 
     /// Asks what to compare the worktree with, or `file` of it alone: a

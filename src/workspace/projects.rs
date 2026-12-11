@@ -112,37 +112,27 @@ impl Workspace {
         let name = p.name.clone();
         let path = p.path.clone();
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, running, path) = (this.clone(), running.clone(), path.clone());
-            dialog
-                .confirm()
-                .title(format!("Remove {name} from the list?"))
-                .description(if crate::hosts::is_remote(&path) {
-                    "It stays on its machine, with its tasks, for its own window and others; running tasks here are stopped. Shown again from its machine's row below the projects."
-                } else {
-                    "Its files and worktrees stay on disk; running tasks are stopped."
-                })
-                .ok_text("Remove")
-                .on_ok(move |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        for task in &running {
-                            this.stop(task, window, cx);
-                        }
-                        this.projects.retain(|p| p.path != path);
-                        // Another machine's stays there, with its deferred tasks: shown no more here, offered again.
-                        if let Some((host, _)) = crate::hosts::split(&path) {
-                            #[cfg(unix)]
-                            this.find_more_elsewhere(&host);
-                            let _ = host;
-                        } else {
-                            // Its deferred tasks no longer come back: archives like the others.
-                            let (root, project) = (this.archive_dir.clone(), path.clone());
-                            cx.background_spawn(async move { crate::archive::undefer_project(&root, &project) }).detach();
-                        }
-                        cx.notify();
-                    });
-                    true
-                })
+        let told = if crate::hosts::is_remote(&path) {
+            "It stays on its machine, with its tasks, for its own window and others; running tasks here are stopped. Shown again from its machine's row below the projects."
+        } else {
+            "Its files and worktrees stay on disk; running tasks are stopped."
+        };
+        crate::dialogs::confirm(window, cx, this, crate::dialogs::Ask::new(format!("Remove {name} from the list?"), "Remove", crate::dialogs::Danger::No).told(told), move |this, window, cx| {
+            for task in &running {
+                this.stop(task, window, cx);
+            }
+            this.projects.retain(|p| p.path != path);
+            // Another machine's stays there, with its deferred tasks: shown no more here, offered again.
+            if let Some((host, _)) = crate::hosts::split(&path) {
+                #[cfg(unix)]
+                this.find_more_elsewhere(&host);
+                let _ = host;
+            } else {
+                // Its deferred tasks no longer come back: archives like the others.
+                let (root, project) = (this.archive_dir.clone(), path.clone());
+                cx.background_spawn(async move { crate::archive::undefer_project(&root, &project) }).detach();
+            }
+            cx.notify();
         });
     }
 

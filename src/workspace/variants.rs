@@ -769,22 +769,12 @@ impl Workspace {
     pub fn stop_group(&mut self, group: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (paths, group) = (self.member_paths(group), group.to_string());
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, paths, group) = (this.clone(), paths.clone(), group.clone());
-            dialog
-                .confirm()
-                .title("Stop every variant?")
-                .description("Their agents and terminals are stopped. The worktrees stay, with what is in them.")
-                .ok_text("Stop all")
-                .on_ok(move |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.stop_runs(&group, window, cx);
-                        for path in &paths {
-                            this.stop(path, window, cx);
-                        }
-                    });
-                    true
-                })
+        let ask = crate::dialogs::Ask::new("Stop every variant?", "Stop all", crate::dialogs::Danger::No).told("Their agents and terminals are stopped. The worktrees stay, with what is in them.");
+        crate::dialogs::confirm(window, cx, this, ask, move |this, window, cx| {
+            this.stop_runs(&group, window, cx);
+            for path in &paths {
+                this.stop(path, window, cx);
+            }
         });
     }
 
@@ -863,13 +853,8 @@ impl Workspace {
         };
         let this = cx.weak_entity();
         let (group, keep) = (group.to_string(), keep.map(Path::to_path_buf));
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, group, keep, pushed) = (this.clone(), group.clone(), keep.clone(), pushed_ones.clone());
-            dialog.confirm().title(title.clone()).description(lines.join("\n")).ok_text(ok.clone()).on_ok(move |_, window, cx| {
-                let _ = this.update(cx, |this, cx| this.settle_group(&group, keep.as_deref(), &pushed, window, cx));
-                true
-            })
-        });
+        let ask = crate::dialogs::Ask::new(title, ok, crate::dialogs::Danger::GoneForGood).told(lines.join("\n"));
+        crate::dialogs::confirm(window, cx, this, ask, move |this, window, cx| this.settle_group(&group, keep.as_deref(), &pushed_ones, window, cx));
     }
 
     /// `pushed`: the variants that stay whatever is kept, as the dialog said.

@@ -775,19 +775,8 @@ impl TaskView {
             return self.trash_entry(path, folder, window, cx);
         }
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, path) = (this.clone(), path.clone());
-            dialog
-                .confirm()
-                .title(format!("Move {relative}/ to the trash?"))
-                .description("The folder and all that is in it. Undo brings it back.")
-                .ok_text("Move to trash")
-                .on_ok(move |_, window, cx| {
-                    let path = path.clone();
-                    let _ = this.update(cx, |task, cx| task.trash_entry(path, true, window, cx));
-                    true
-                })
-        });
+        let ask = crate::dialogs::Ask::new(format!("Move {relative}/ to the trash?"), "Move to trash", crate::dialogs::Danger::No).told("The folder and all that is in it. Undo brings it back.");
+        crate::dialogs::confirm(window, cx, this, ask, move |task, window, cx| task.trash_entry(path.clone(), true, window, cx));
     }
 
     fn trash_entry(&mut self, path: PathBuf, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -846,31 +835,16 @@ impl TaskView {
             None if folder => "The folder and all that is in it are gone for good.".to_string(),
             None => "It is gone for good.".to_string(),
         };
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, path) = (this.clone(), path.clone());
-            dialog
-                .confirm()
-                .title(format!("Delete {shown}?"))
-                .description(description.clone())
-                .ok_text("Delete")
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                .on_ok(move |_, window, cx| {
-                    let path = path.clone();
-                    let _ = this.update(cx, |_, cx| {
-                        let job_path = path.clone();
-                        cx.spawn_in(window, async move |this, cx| {
-                            let result = cx
-                                .background_spawn(async move { if folder { std::fs::remove_dir_all(&job_path) } else { std::fs::remove_file(&job_path) } })
-                                .await;
-                            let _ = this.update_in(cx, |task, window, cx| match result {
-                                Ok(()) => task.deleted(&path, window, cx),
-                                Err(e) => window.push_notification(Notification::error(format!("Not deleted: {e}")), cx),
-                            });
-                        })
-                        .detach();
-                    });
-                    true
-                })
+        crate::dialogs::confirm(window, cx, this, crate::dialogs::Ask::new(format!("Delete {shown}?"), "Delete", crate::dialogs::Danger::GoneForGood).told(description), move |_, window, cx| {
+            let (path, job_path) = (path.clone(), path.clone());
+            cx.spawn_in(window, async move |this, cx| {
+                let result = cx.background_spawn(async move { if folder { std::fs::remove_dir_all(&job_path) } else { std::fs::remove_file(&job_path) } }).await;
+                let _ = this.update_in(cx, |task, window, cx| match result {
+                    Ok(()) => task.deleted(&path, window, cx),
+                    Err(e) => window.push_notification(Notification::error(format!("Not deleted: {e}")), cx),
+                });
+            })
+            .detach();
         });
     }
 

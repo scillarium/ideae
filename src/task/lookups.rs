@@ -202,18 +202,7 @@ impl TaskView {
         }
         let description = format!("{}\n\nInto {}.", recipe.summary, crate::lsp_install::root().join(crate::lsp_install::home(program)).display());
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let this = this.clone();
-            dialog
-                .confirm()
-                .title(format!("Install {program}?"))
-                .description(description.clone())
-                .ok_text("Install")
-                .on_ok(move |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| this.install_lsp(program, window, cx));
-                    true
-                })
-        });
+        crate::dialogs::confirm(window, cx, this, crate::dialogs::Ask::new(format!("Install {program}?"), "Install", crate::dialogs::Danger::No).told(description), move |this, window, cx| this.install_lsp(program, window, cx));
     }
 
     pub(super) fn install_lsp(&mut self, program: &'static str, window: &mut Window, cx: &mut Context<Self>) {

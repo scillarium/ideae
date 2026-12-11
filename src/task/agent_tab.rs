@@ -457,20 +457,17 @@ impl TaskView {
             return act(self, window, cx);
         }
         let (this, act) = (cx.weak_entity(), Rc::new(std::cell::RefCell::new(Some(act))));
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, act) = (this.clone(), act.clone());
-            dialog
-                .confirm()
-                .title("Change the branch?")
-                .description("A question's agent is at work in this folder and would go on with the files of the other branch.")
-                .ok_text("Change it")
-                .on_ok(move |_, window, cx| {
-                    if let Some(act) = act.borrow_mut().take() {
-                        let _ = this.update(cx, |t, cx| act(t, window, cx));
-                    }
-                    true
-                })
-        });
+        crate::dialogs::confirm(
+            window,
+            cx,
+            this,
+            crate::dialogs::Ask::new("Change the branch?", "Change it", crate::dialogs::Danger::No).told("A question's agent is at work in this folder and would go on with the files of the other branch."),
+            move |t, window, cx| {
+                if let Some(act) = act.borrow_mut().take() {
+                    act(t, window, cx);
+                }
+            },
+        );
     }
 
     /// What stands in a tab whose agent is not running.

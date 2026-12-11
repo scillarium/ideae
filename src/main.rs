@@ -20,6 +20,7 @@ mod daemon;
 mod db;
 mod deep_link;
 mod desktop;
+mod dialogs;
 mod digest;
 mod edit;
 mod everywhere;

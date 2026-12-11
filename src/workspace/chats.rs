@@ -209,18 +209,9 @@ impl Workspace {
         let Some((pi, ti)) = self.find(path).filter(|&(pi, ti)| self.projects[pi].chats && self.projects[pi].tasks[ti].live.busy.is_none()) else { return };
         let title = self.projects[pi].tasks[ti].label();
         let (this, path) = (cx.weak_entity(), path.to_path_buf());
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, path) = (this.clone(), path.clone());
-            dialog
-                .confirm()
-                .title(format!("Delete the chat \"{title}\"?"))
-                .description("Its folder goes to the system's trash, its files with it; its conversation is not kept. Archive keeps both, to bring back.")
-                .ok_text("Delete")
-                .on_ok(move |_, window, cx| {
-                    let _ = this.update(cx, |w, cx| w.delete_chat(&path, window, cx));
-                    true
-                })
-        });
+        let ask = crate::dialogs::Ask::new(format!("Delete the chat \"{title}\"?"), "Delete", crate::dialogs::Danger::GoneForGood)
+            .told("Its folder goes to the system's trash, its files with it; its conversation is not kept. Archive keeps both, to bring back.");
+        crate::dialogs::confirm(window, cx, this, ask, move |w, window, cx| w.delete_chat(&path, window, cx));
     }
 
     /// The chat's agent ended, its folder moved to the system's trash, then

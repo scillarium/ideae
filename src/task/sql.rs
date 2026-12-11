@@ -902,24 +902,17 @@ impl FileView {
         let holds = self.sql_holds(cx);
         let task = self.task.clone();
         let description = if holds { "Its uncommitted transaction or cell changes not saved are lost too." } else { "It goes to the system's trash, where there is one." };
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (path, task) = (path.clone(), task.clone());
-            dialog.confirm().title(format!("Delete {name}?")).description(description).ok_text("Delete").on_ok(move |_, window, cx| {
-                let (job, task) = (path.clone(), task.clone());
-                let _ = task.update(cx, |t, cx| {
-                    if let Some(ix) = t.tabs.iter().position(|tab| matches!(&tab.kind, TabKind::File(f) if f.read(cx).path == job)) {
-                        t.remove_tab(ix, window, cx);
-                    }
-                });
-                let gone = path.clone();
-                cx.background_spawn(async move {
-                    if let Err(e) = crate::db::scratch::delete(&gone) {
-                        eprintln!("scratch: {e}");
-                    }
-                })
-                .detach();
-                true
+        crate::dialogs::confirm(window, cx, task, crate::dialogs::Ask::new(format!("Delete {name}?"), "Delete", crate::dialogs::Danger::GoneForGood).told(description), move |t, window, cx| {
+            if let Some(ix) = t.tabs.iter().position(|tab| matches!(&tab.kind, TabKind::File(f) if f.read(cx).path == path)) {
+                t.remove_tab(ix, window, cx);
+            }
+            let gone = path.clone();
+            cx.background_spawn(async move {
+                if let Err(e) = crate::db::scratch::delete(&gone) {
+                    eprintln!("scratch: {e}");
+                }
             })
+            .detach();
         });
     }
 
