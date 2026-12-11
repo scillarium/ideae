@@ -31,7 +31,7 @@ pub struct State {
     pub presenting: Option<PresentingState>,
     /// The spaces projects are sorted into, and the one in the window;
     /// none for all of them.
-    pub spaces: Vec<crate::workspace::spaces::Space>,
+    pub spaces: Vec<Space>,
     /// By its name, as older versions read it; and by its id, which a
     /// rename does not change.
     pub space: Option<String>,
@@ -44,7 +44,7 @@ pub struct State {
     pub settings: Settings,
     pub active_task: Option<PathBuf>,
     /// Text size per kind of view.
-    pub zoom: crate::zoom::Zoom,
+    pub zoom: Zoom,
     pub projects: Vec<ProjectState>,
     /// Agents tasks' agents started, by the ids they were given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -510,7 +510,7 @@ impl Default for Settings {
             dark_theme: String::new(),
             send_new_prompt: false,
             review_changes_beside: false,
-            code_font: crate::theme::CODE_FONT.into(),
+            code_font: CODE_FONT.into(),
             ligatures: true,
             interface_text: None,
             color_blind: false,
@@ -598,7 +598,7 @@ impl Settings {
             self.quick_agent.clear();
         }
         self.agent = self.default_profile().map(|p| p.command.clone()).unwrap_or_default();
-        self.interface_text = self.interface_text.map(|size| size.clamp(crate::ui_scale::LEAST_TEXT, crate::ui_scale::MOST_TEXT));
+        self.interface_text = self.interface_text.map(|size| size.clamp(LEAST_TEXT, MOST_TEXT));
         self.terminal_letter_spacing = self.terminal_letter_spacing.clamp(SPACING.0, SPACING.1);
         self.terminal_line_height = self.terminal_line_height.clamp(SPACING.0, SPACING.1);
         self.terminal_padding = self.terminal_padding.clamp(TERMINAL_PADDING.0, TERMINAL_PADDING.1);
@@ -867,7 +867,7 @@ pub struct ProjectState {
     pub check_auto: bool,
     /// What the judge said of each group of variants, and the groups that
     /// changed since it spoke.
-    pub verdicts: std::collections::BTreeMap<String, crate::workspace::variants::Run>,
+    pub verdicts: std::collections::BTreeMap<String, Run>,
     pub stale_verdicts: Vec<String>,
     /// Project settings kept for yourself ("Only for me"): used in place
     /// of the repository's `.ideae.toml`.
@@ -940,7 +940,7 @@ pub struct TaskState {
     /// The commit a variant was made from: what its diff is counted against.
     pub base: String,
     /// How the command last run in every variant went in this one.
-    pub check: Option<crate::workspace::variants::Run>,
+    pub check: Option<Run>,
     /// The agent chosen when it was made, by profile id.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub agent: String,
@@ -1267,6 +1267,77 @@ pub struct WebLook {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub devtools: String,
 }
+
+// ---------------------------------------------------------------- what the views keep here
+
+/// A set of projects; the mark it is known by in the title bar.
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Space {
+    /// What projects find it by: a rename keeps it (`State::normalize_layers`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    pub name: String,
+    /// A sign or a few letters; drawn on `color` when it has one.
+    pub icon: String,
+    /// One of [`crate::workspace::spaces::COLORS`], counted from 1; 0 for none.
+    pub color: u8,
+    /// Its layer of the settings, over Global, under its projects' own.
+    #[serde(skip_serializing_if = "crate::layers::Overrides::is_empty")]
+    pub settings: crate::layers::Overrides,
+}
+
+/// Something run for a group off the UI thread, whose output is shown:
+/// a check in a variant, the judge.
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub enum RunState {
+    /// Its turn has not come: checks run one after another.
+    Waiting,
+    Running,
+    Passed,
+    /// With its exit code.
+    Failed(i32),
+    Stopped,
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Run {
+    /// The command, for a check.
+    pub what: String,
+    pub state: RunState,
+    pub seconds: f32,
+    /// The end of what it printed: what its card shows.
+    pub output: String,
+    /// More of it, for the judge: a failing test is named above the end.
+    pub(crate) log: String,
+    /// For the judge: what its verdicts on this group took in all, and how
+    /// many it has given.
+    #[serde(default)]
+    pub tokens: u64,
+    #[serde(default)]
+    pub asked: u32,
+}
+
+/// Sizes in points; `None` is the theme's code size, or for the sidebar
+/// the size of a task's name it was drawn for.
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct Zoom {
+    pub editor: Option<f32>,
+    pub changes: Option<f32>,
+    pub terminal: Option<f32>,
+    pub sidebar: Option<f32>,
+}
+
+/// The code font of the editor, diffs and lists of code until Settings
+/// names another; terminals keep gpui-cn's JetBrains Mono, which they draw
+/// without ligatures anyway. Embedded (SIL OFL 1.1,
+/// `assets/fonts/OFL-FiraCode.txt`), so the machine need not have it.
+pub const CODE_FONT: &str = "Fira Code";
+
+/// The interface text's least and most size.
+pub const LEAST_TEXT: f32 = 10.;
+pub const MOST_TEXT: f32 = 28.;
 
 pub use ideae_core::store::records::{AgentSession, CrewRecord, QuestionState, ReviewNote, TaskLink};
 /// Debug builds are a separate app: their own data, sockets, window class

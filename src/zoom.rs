@@ -4,7 +4,6 @@
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
-use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -20,16 +19,7 @@ pub enum Kind {
 
 pub const KINDS: [Kind; 4] = [Kind::Editor, Kind::Changes, Kind::Terminal, Kind::Sidebar];
 
-/// Sizes in points; `None` is the theme's code size, or for the sidebar
-/// the size of a task's name it was drawn for.
-#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Debug)]
-#[serde(default)]
-pub struct Zoom {
-    pub editor: Option<f32>,
-    pub changes: Option<f32>,
-    pub terminal: Option<f32>,
-    pub sidebar: Option<f32>,
-}
+pub use crate::state::Zoom;
 
 impl Global for Zoom {}
 

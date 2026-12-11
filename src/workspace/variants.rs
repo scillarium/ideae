@@ -115,36 +115,7 @@ fn change_size(path: &Path, base: &str, mark: Option<u64>) -> (usize, usize, usi
     size
 }
 
-/// Something run for a group off the UI thread, whose output is shown:
-/// a check in a variant, the judge.
-#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
-pub enum RunState {
-    /// Its turn has not come: checks run one after another.
-    Waiting,
-    Running,
-    Passed,
-    /// With its exit code.
-    Failed(i32),
-    Stopped,
-}
-
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Run {
-    /// The command, for a check.
-    pub what: String,
-    pub state: RunState,
-    pub seconds: f32,
-    /// The end of what it printed: what its card shows.
-    pub output: String,
-    /// More of it, for the judge: a failing test is named above the end.
-    log: String,
-    /// For the judge: what its verdicts on this group took in all, and how
-    /// many it has given.
-    #[serde(default)]
-    pub tokens: u64,
-    #[serde(default)]
-    pub asked: u32,
-}
+pub use crate::state::{Run, RunState};
 
 /// The check that runs: its group, its process, and what drives it.
 pub struct Check {

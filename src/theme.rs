@@ -28,11 +28,7 @@ impl Appearance {
     }
 }
 
-/// The code font of the editor, diffs and lists of code until Settings
-/// names another; terminals keep gpui-cn's JetBrains Mono, which they draw
-/// without ligatures anyway. Embedded (SIL OFL 1.1,
-/// `assets/fonts/OFL-FiraCode.txt`), so the machine need not have it.
-pub const CODE_FONT: &str = "Fira Code";
+pub use crate::state::CODE_FONT;
 
 /// The code fonts that come with the app: Fira Code, and gpui-cn's
 /// JetBrains Mono, which the terminals draw with (SIL OFL 1.1,
