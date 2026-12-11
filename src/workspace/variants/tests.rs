@@ -64,9 +64,9 @@ fn a_group_draws_in_the_sidebar_and_on_its_screen(cx: &mut TestAppContext) {
     cx.update(|cx| {
         workspace.update(cx, |w, _| {
             assert_eq!(w.projects.len(), 1, "the saved project and no other");
-            assert!(w.judges.contains_key("fix-login-x1") && w.judged.contains("fix-login-x1"), "the verdict is back, and not asked for again");
-            assert!(w.checks.get(&dir.join("fix-login-1")).is_some_and(|run| run.what == "cargo test"), "and the check's result");
-            w.variant_info.insert(
+            assert!(w.groups.judges.contains_key("fix-login-x1") && w.groups.judged.contains("fix-login-x1"), "the verdict is back, and not asked for again");
+            assert!(w.groups.checks.get(&dir.join("fix-login-1")).is_some_and(|run| run.what == "cargo test"), "and the check's result");
+            w.groups.variant_info.insert(
                 dir.join("fix-login-2"),
                 VariantInfo { files: 2, additions: 14, deletions: 3, tokens: 38_400, answer: "Escaped the plus in the address parser.".into(), ..Default::default() },
             );
@@ -275,13 +275,13 @@ fn two_variants_from_the_prompt_to_the_one_kept(cx: &mut TestAppContext) {
         w.on_hook(hook(&paths[0], "UserPromptSubmit"), window, cx);
         w.on_hook(hook(&paths[1], "UserPromptSubmit"), window, cx);
         w.on_hook(hook(&paths[0], "Stop"), window, cx);
-        assert!(!w.group_settled(&group, cx) && w.judges.is_empty(), "B still works: nothing is judged");
+        assert!(!w.group_settled(&group, cx) && w.groups.judges.is_empty(), "B still works: nothing is judged");
     });
     // The last one stops: the project's check runs in each, then the judge reads them.
     step(cx, &mut |w, window, cx| w.on_hook(hook(&paths[1], "Stop"), window, cx));
     // Checks and the judge run on threads of their own: wait for them.
     for _ in 0..1000 {
-        if workspace.update(cx, |w, _| w.judges.get(&group).is_some_and(|run| run.is_over())) {
+        if workspace.update(cx, |w, _| w.groups.judges.get(&group).is_some_and(|run| run.is_over())) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -290,9 +290,9 @@ fn two_variants_from_the_prompt_to_the_one_kept(cx: &mut TestAppContext) {
     workspace.update(cx, |w, cx| {
         assert!(w.group_settled(&group, cx));
         for path in &paths {
-            assert_eq!(w.checks.get(path).map(|run| run.state), Some(RunState::Passed), "the check in {}", path.display());
+            assert_eq!(w.groups.checks.get(path).map(|run| run.state), Some(RunState::Passed), "the check in {}", path.display());
         }
-        let verdict = w.judges.get(&group).expect("a verdict");
+        let verdict = w.groups.judges.get(&group).expect("a verdict");
         assert_eq!((verdict.state, judge_pick(&verdict.output).as_deref()), (RunState::Passed, Some("B")), "{}", verdict.output);
     });
     let told = std::fs::read_to_string(dir.join("told.txt")).unwrap();
@@ -533,7 +533,7 @@ fn two_variants_from_the_prompt_to_the_one_kept(cx: &mut TestAppContext) {
         assert_eq!(tasks.len(), 1, "only the one kept");
         assert!(tasks[0].path == paths[1] && tasks[0].group.is_empty() && tasks[0].branch == group, "a task of its own on {}", tasks[0].branch);
         assert_eq!(w.active.as_deref(), Some(paths[1].as_path()));
-        assert!(w.judges.is_empty() && w.checks.is_empty(), "nothing of the group is left");
+        assert!(w.groups.judges.is_empty() && w.groups.checks.is_empty(), "nothing of the group is left");
     });
     assert!(!paths[0].exists() && git(&paths[1], &["rev-parse", "--abbrev-ref", "HEAD"]) == group);
     let parked = git(&repo, &["for-each-ref", "--format=%(refname)", crate::git::PARKED]);

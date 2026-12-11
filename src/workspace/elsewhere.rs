@@ -164,11 +164,11 @@ impl Workspace {
                     "own" => crate::project_config::set_own(path, saved.own.clone()),
                     "verdicts" => {
                         for (group, verdict) in &saved.verdicts {
-                            self.judges.insert(group.clone(), verdict.clone());
-                            self.judged.insert(group.clone());
+                            self.groups.judges.insert(group.clone(), verdict.clone());
+                            self.groups.judged.insert(group.clone());
                         }
                     }
-                    "stale_verdicts" => self.stale_verdicts.extend(saved.stale_verdicts.iter().cloned()),
+                    "stale_verdicts" => self.groups.stale_verdicts.extend(saved.stale_verdicts.iter().cloned()),
                     _ => {}
                 }
             }
@@ -203,11 +203,11 @@ impl Workspace {
                         }
                     }
                     ("check", serde_json::Value::Null) => {
-                        self.checks.remove(path);
+                        self.groups.checks.remove(path);
                     }
                     ("check", run) => {
                         if let Ok(run) = serde_json::from_value(run.clone()) {
-                            self.checks.insert(path.clone(), run);
+                            self.groups.checks.insert(path.clone(), run);
                         }
                     }
                     (_, serde_json::Value::Null) => {

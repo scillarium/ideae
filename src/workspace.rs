@@ -509,8 +509,7 @@ pub struct Workspace {
     /// The task whose menu a right click opened: its tooltip would cover
     /// the menu, so it is not shown till the pointer leaves the row.
     pub menu_on: Option<PathBuf>,
-    /// What the group's screen shows of each variant, by worktree path.
-    pub variant_info: std::collections::HashMap<PathBuf, variants::VariantInfo>,
+    pub(crate) groups: variants::Groups,
     /// What each task's agent has used, by worktree, with when the
     /// transcript it is read from was last written to.
     pub usage: std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, crate::usage::Usage)>,
@@ -522,33 +521,9 @@ pub struct Workspace {
     reading_usage: bool,
     /// Sessions already told of as over the limit set.
     usage_warned: std::collections::HashSet<PathBuf>,
-    /// Variants whose agent's answer is shown whole on the group's screen.
-    whole_answers: std::collections::HashSet<PathBuf>,
-    /// The command run in every variant of the group in view, how it went
-    /// in each, and what runs it.
-    pub check_command: Entity<InputState>,
-    checks: std::collections::HashMap<PathBuf, variants::Run>,
-    check: Option<variants::Check>,
-    /// Groups whose check waits for the one that runs: (group, command,
-    /// whether the judge follows).
-    check_queue: Vec<(String, String, bool)>,
-    /// What the judge said of each group; the judges that run; the groups
-    /// it was asked about by itself already; and those that changed since
-    /// it spoke.
-    judges: std::collections::HashMap<String, variants::Run>,
     /// Subagents' files read again while some are at work (children.rs).
     children_poll: Task<()>,
     children_polling: bool,
-    judging: std::collections::HashMap<String, (variants::RunSlot, Task<()>)>,
-    judged: std::collections::HashSet<String>,
-    stale_verdicts: std::collections::HashSet<String>,
-    read_variants_again: Option<bool>,
-    /// A picture of each variant's site, taken when the judge looked: by
-    /// worktree path.
-    shots: std::collections::HashMap<PathBuf, PathBuf>,
-    reading_variants: bool,
-    /// What to tell every agent of the group in view.
-    pub group_message: Entity<InputState>,
     /// Setups, teardowns, checks and what they wait for.
     auto: automation::AutoState,
     /// Where tasks are archived (archive.rs).
@@ -1043,19 +1018,7 @@ impl Workspace {
                 cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()).detach();
                 search
             },
-            group_message: {
-                let message = cx.new(|cx| InputState::new(window, cx).placeholder("To every variant: \"also cover it with a test\""));
-                cx.subscribe_in(&message, window, |this, message, event: &InputEvent, window, cx| {
-                    let (InputEvent::PressEnter { .. }, Some(group)) = (event, this.active_group.clone()) else { return };
-                    let text = message.read(cx).value().trim().to_string();
-                    if !text.is_empty() {
-                        message.update(cx, |input, cx| input.set_value("", window, cx));
-                        this.message_group(&group, text, window, cx);
-                    }
-                })
-                .detach();
-                message
-            },
+            groups: variants::Groups::new(window, cx),
             active_group: None,
             group_card: None,
             collapsed_groups: Default::default(),
@@ -1064,40 +1027,13 @@ impl Workspace {
             results_open: Default::default(),
             open_paused: Default::default(),
             menu_on: None,
-            variant_info: Default::default(),
             usage: Default::default(),
             usage_shown: Default::default(),
             usage_seen: Vec::new(),
             reading_usage: false,
             usage_warned: Default::default(),
-            whole_answers: Default::default(),
-            check_command: {
-                let command = cx.new(|cx| InputState::new(window, cx).placeholder("Run in every variant: cargo test, npm run bench…"));
-                cx.subscribe_in(&command, window, |this, command, event: &InputEvent, window, cx| {
-                    let (InputEvent::PressEnter { .. }, Some(group)) = (event, this.active_group.clone()) else { return };
-                    let line = command.read(cx).value().trim().to_string();
-                    if !line.is_empty() {
-                        if let Some(&(pi, _)) = this.members(&group).first() {
-                            this.projects[pi].check = line.clone();
-                        }
-                        this.run_in_group(&group, line, false, window, cx);
-                    }
-                })
-                .detach();
-                command
-            },
-            checks: Default::default(),
-            check: None,
-            check_queue: Vec::new(),
-            judges: Default::default(),
             children_poll: Task::ready(()),
             children_polling: false,
-            judging: Default::default(),
-            judged: Default::default(),
-            stale_verdicts: Default::default(),
-            read_variants_again: None,
-            shots: Default::default(),
-            reading_variants: false,
             sysmon: {
                 cx.new(crate::sysmon::SysMon::new)
             },
@@ -1330,13 +1266,13 @@ impl Workspace {
         crate::project_config::set_own(&p.path, p.own.clone());
         // What the judge said and how the checks went: paid for, kept.
         for (group, verdict) in &p.verdicts {
-            self.judges.insert(group.clone(), verdict.clone());
-            self.judged.insert(group.clone());
+            self.groups.judges.insert(group.clone(), verdict.clone());
+            self.groups.judged.insert(group.clone());
         }
-        self.stale_verdicts.extend(p.stale_verdicts.iter().cloned());
+        self.groups.stale_verdicts.extend(p.stale_verdicts.iter().cloned());
         for t in &p.tasks {
             if let Some(check) = &t.check {
-                self.checks.insert(t.path.clone(), check.clone());
+                self.groups.checks.insert(t.path.clone(), check.clone());
             }
         }
         project.tasks = p.tasks.iter().map(TaskEntry::of_saved).collect();
@@ -1444,7 +1380,7 @@ impl Workspace {
             done_at: t.done_at,
             seen_at: t.seen_at,
             base: t.base.clone(),
-            check: self.checks.get(&t.path).filter(|run| run.is_over()).cloned(),
+            check: self.groups.checks.get(&t.path).filter(|run| run.is_over()).cloned(),
             agent: t.agent.clone(),
             choices: t.choices.clone(),
             sessions: t.sessions.clone(),
@@ -1512,14 +1448,14 @@ impl Workspace {
                     agent: old.agent,
                     made_by_agents: p.made_by_agents.clone(),
                     verdicts: self
-                        .judges
+                        .groups.judges
                         .iter()
                         .filter(|(group, run)| run.is_over() && p.tasks.iter().any(|t| &t.group == *group))
                         .map(|(group, run)| (group.clone(), run.clone()))
                         .collect(),
                     // Sorted: a set lists itself in each process's order, which would look like a change to another window.
                     stale_verdicts: {
-                        let mut stale: Vec<String> = self.stale_verdicts.iter().filter(|group| p.tasks.iter().any(|t| &t.group == *group)).cloned().collect();
+                        let mut stale: Vec<String> = self.groups.stale_verdicts.iter().filter(|group| p.tasks.iter().any(|t| &t.group == *group)).cloned().collect();
                         stale.sort();
                         stale
                     },
@@ -3389,7 +3325,7 @@ impl Workspace {
         }
         // A variant at work again: what the judge said is of before.
         if let (Some(group), "UserPromptSubmit") = (&group, event.event.as_str()) {
-            if self.judges.contains_key(group) {
+            if self.groups.judges.contains_key(group) {
                 self.group_changed(group);
             }
         }

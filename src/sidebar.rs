@@ -3219,7 +3219,7 @@ impl Workspace {
         if let Some((done, all)) = t.live.view.as_ref().and_then(|v| v.read(cx).plan_progress()).filter(|_| !compact) {
             fixed.push(format!("{done}/{all} steps"));
         }
-        if let Some(info) = self.variant_info.get(&path).filter(|i| listed && i.files > 0) {
+        if let Some(info) = self.groups.variant_info.get(&path).filter(|i| listed && i.files > 0) {
             details.push(format!("+{} −{}", info.additions, info.deletions));
         }
         // Started by another task's agent: whose, where it is not listed under that task.

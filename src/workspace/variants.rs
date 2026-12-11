@@ -15,7 +15,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputState, Textarea, TextareaState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     notification::Notification,
     v_flex,
 };
@@ -443,15 +443,15 @@ impl Workspace {
             }
         }
         let grouped: std::collections::HashSet<&PathBuf> = self.projects.iter().flat_map(|p| &p.tasks).filter(|t| !t.group.is_empty()).map(|t| &t.path).collect();
-        self.checks.retain(|path, _| grouped.contains(path));
-        self.variant_info.retain(|path, _| grouped.contains(path));
-        self.whole_answers.retain(|path| grouped.contains(path));
-        self.shots.retain(|path, _| grouped.contains(path));
+        self.groups.checks.retain(|path, _| grouped.contains(path));
+        self.groups.variant_info.retain(|path, _| grouped.contains(path));
+        self.groups.whole_answers.retain(|path| grouped.contains(path));
+        self.groups.shots.retain(|path, _| grouped.contains(path));
         let alive = |group: &String| sizes.get(group).is_some_and(|&n| n > 1);
-        self.judges.retain(|group, _| alive(group));
-        self.judged.retain(|group| alive(group));
-        self.stale_verdicts.retain(|group| alive(group));
-        for (_, (slot, _)) in self.judging.extract_if(|group, _| !alive(group)) {
+        self.groups.judges.retain(|group, _| alive(group));
+        self.groups.judged.retain(|group| alive(group));
+        self.groups.stale_verdicts.retain(|group| alive(group));
+        for (_, (slot, _)) in self.groups.judging.extract_if(|group, _| !alive(group)) {
             end_run(&slot);
         }
         let gone = self.active_group.take_if(|group| !alive(group))?;
@@ -484,7 +484,7 @@ impl Workspace {
             }
         }
         if let Some(check) = self.members(group).first().map(|&(pi, _)| self.projects[pi].check.clone()) {
-            self.check_command.update(cx, |input, cx| input.set_value(check, window, cx));
+            self.groups.check_command.update(cx, |input, cx| input.set_value(check, window, cx));
         }
         self.refresh_variant_info(true, window, cx);
         self.refresh_touched(true, window, cx);
@@ -907,7 +907,7 @@ impl Workspace {
         let Some(&(pi, _)) = members.first() else { return };
         let repo = self.projects[pi].path.clone();
         self.stop_runs(group, window, cx);
-        (self.judged.remove(group), self.stale_verdicts.remove(group));
+        (self.groups.judged.remove(group), self.groups.stale_verdicts.remove(group));
         let now = state::now();
         // (worktree, branch, where it is parked)
         let mut gone: Vec<(PathBuf, String, String)> = Vec::new();
@@ -932,7 +932,7 @@ impl Workspace {
             }
         }
         self.active_group = None;
-        self.judges.remove(group);
+        self.groups.judges.remove(group);
         if let Some(keep) = keep {
             self.switch(keep, window, cx);
         }
@@ -964,8 +964,8 @@ impl Workspace {
                             if let Some((pi, ti)) = this.find(loser) {
                                 this.projects[pi].tasks.remove(ti);
                             }
-                            this.variant_info.remove(loser);
-                            this.checks.remove(loser);
+                            this.groups.variant_info.remove(loser);
+                            this.groups.checks.remove(loser);
                         }
                         Err(e) => {
                             // It stays in the list, a task of its own, with all it has.
@@ -1016,7 +1016,7 @@ impl Workspace {
     /// The judge's opinion to the agent of the variant it picked, with
     /// where the others are, to take from them what is worth taking.
     pub fn tell_the_pick(&mut self, group: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(opinion) = self.judges.get(group).map(|run| run.output.clone()) else { return };
+        let Some(opinion) = self.groups.judges.get(group).map(|run| run.output.clone()) else { return };
         let Some(pick) = judge_pick(&opinion) else { return };
         let members = self.members(group);
         let mut others = String::new();
@@ -1061,7 +1061,7 @@ impl Workspace {
             return;
         }
         let head = &self.projects[pi].tasks[first];
-        let pick = self.judges.get(group).filter(|run| run.state == RunState::Passed).and_then(|run| judge_pick(&run.output));
+        let pick = self.groups.judges.get(group).filter(|run| run.state == RunState::Passed).and_then(|run| judge_pick(&run.output));
         let body = match pick {
             Some(pick) => format!("All {} variants finished. The judge would keep {pick}.", members.len()),
             None => format!("All {} variants finished.", members.len()),
@@ -1082,14 +1082,14 @@ impl Workspace {
     /// Ends what runs for the group: its check and its judge. A check that
     /// waited for this one starts.
     pub(super) fn stop_runs(&mut self, group: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((slot, _)) = self.judging.remove(group) {
+        if let Some((slot, _)) = self.groups.judging.remove(group) {
             end_run(&slot);
-            if let Some(run) = self.judges.get_mut(group) {
+            if let Some(run) = self.groups.judges.get_mut(group) {
                 run.state = RunState::Stopped;
             }
         }
-        self.check_queue.retain(|(queued, _, _)| queued != group);
-        if self.check.as_ref().is_some_and(|check| check.group == group) {
+        self.groups.check_queue.retain(|(queued, _, _)| queued != group);
+        if self.groups.check.as_ref().is_some_and(|check| check.group == group) {
             self.end_check();
             self.next_check(window, cx);
         }
@@ -1098,20 +1098,20 @@ impl Workspace {
 
     /// Ends the check that runs: what ran is stopped, what waited is off.
     fn end_check(&mut self) {
-        let Some(check) = self.check.take() else { return };
+        let Some(check) = self.groups.check.take() else { return };
         end_run(&check.slot);
         for path in self.member_paths(&check.group) {
-            match self.checks.get(&path).map(|run| run.state) {
-                Some(RunState::Waiting) => drop(self.checks.remove(&path)),
-                Some(RunState::Running) => self.checks.get_mut(&path).unwrap().state = RunState::Stopped,
+            match self.groups.checks.get(&path).map(|run| run.state) {
+                Some(RunState::Waiting) => drop(self.groups.checks.remove(&path)),
+                Some(RunState::Running) => self.groups.checks.get_mut(&path).unwrap().state = RunState::Stopped,
                 _ => {}
             }
         }
     }
 
     fn next_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.check.is_none() && !self.check_queue.is_empty() {
-            let (group, command, judge) = self.check_queue.remove(0);
+        if self.groups.check.is_none() && !self.groups.check_queue.is_empty() {
+            let (group, command, judge) = self.groups.check_queue.remove(0);
             self.run_in_group(&group, command, judge, window, cx);
         }
     }
@@ -1121,11 +1121,11 @@ impl Workspace {
     /// for the same reason: another group's waits. With `judge`, the judge
     /// follows.
     pub fn run_in_group(&mut self, group: &str, command: String, judge: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match self.check.as_ref().map(|check| check.group == group) {
+        match self.groups.check.as_ref().map(|check| check.group == group) {
             Some(true) => self.end_check(),
             Some(false) => {
-                self.check_queue.retain(|(queued, _, _)| queued != group);
-                self.check_queue.push((group.to_string(), command, judge));
+                self.groups.check_queue.retain(|(queued, _, _)| queued != group);
+                self.groups.check_queue.push((group.to_string(), command, judge));
                 return cx.notify();
             }
             None => {}
@@ -1142,14 +1142,14 @@ impl Workspace {
             .map(|t| (t.path.clone(), t.live.view.as_ref().map(|v| v.read(cx).service_env()).unwrap_or_default()))
             .collect();
         for (path, _) in &paths {
-            self.checks.insert(path.clone(), Run::new(&command, RunState::Waiting));
+            self.groups.checks.insert(path.clone(), Run::new(&command, RunState::Waiting));
         }
         let (slot, socket, group) = (RunSlot::default(), self.hook_socket.clone(), group.to_string());
         let (job_slot, job_group) = (slot.clone(), group.clone());
         let task = cx.spawn_in(window, async move |this, cx| {
             for (path, ports) in paths {
                 let marked = this.update(cx, |this, cx| {
-                    if let Some(run) = this.checks.get_mut(&path) {
+                    if let Some(run) = this.groups.checks.get_mut(&path) {
                         run.state = RunState::Running;
                     }
                     cx.notify();
@@ -1167,7 +1167,7 @@ impl Workspace {
                     }))
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(run) = this.checks.get_mut(&path) {
+                    if let Some(run) = this.groups.checks.get_mut(&path) {
                         (run.state, run.seconds, run.output, run.log) = (state, seconds, tail(&output, 14), tail(&output, 200));
                     }
                     cx.notify();
@@ -1177,10 +1177,10 @@ impl Workspace {
                 }
             }
             let _ = this.update_in(cx, |this, window, cx| {
-                this.check = None;
+                this.groups.check = None;
                 for path in this.member_paths(&job_group) {
-                    if this.checks.get(&path).is_some_and(|run| run.state == RunState::Waiting) {
-                        this.checks.remove(&path);
+                    if this.groups.checks.get(&path).is_some_and(|run| run.state == RunState::Waiting) {
+                        this.groups.checks.remove(&path);
                     }
                 }
                 if judge {
@@ -1190,24 +1190,24 @@ impl Workspace {
                 cx.notify();
             });
         });
-        self.check = Some(Check { group, slot, _task: task });
+        self.groups.check = Some(Check { group, slot, _task: task });
         cx.notify();
     }
 
     pub fn is_judging(&self, group: &str) -> bool {
-        self.judging.contains_key(group)
+        self.groups.judging.contains_key(group)
     }
 
     /// One more agent, which only reads: what every variant changed, how
     /// the check went in each and what each agent says it did. It says
     /// which to keep and what to take from the others.
     pub fn judge_group(&mut self, group: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((slot, _)) = self.judging.remove(group) {
+        if let Some((slot, _)) = self.groups.judging.remove(group) {
             end_run(&slot);
         }
         let members = self.members(group);
         let Some(&(pi, first)) = members.first() else { return };
-        self.stale_verdicts.remove(group);
+        self.groups.stale_verdicts.remove(group);
         // The agent for quick questions, asked once: it has no tool but
         // reading, in the folders named, and leaves no session behind.
         let quick = state::with_settings(|s| s.quick_profile().cloned());
@@ -1217,7 +1217,7 @@ impl Workspace {
                 Some(p) => format!("{} cannot be asked one question and answer it: choose another agent for quick questions in Settings → Agents.", p.name),
                 None => "No agent to judge with: add one in Settings → Agents.".into(),
             };
-            self.judges.insert(group.to_string(), run);
+            self.groups.judges.insert(group.to_string(), run);
             self.notify_ready(group, window);
             return cx.notify();
         }
@@ -1234,7 +1234,7 @@ impl Workspace {
                 base: t.base.clone(),
                 note: t.note.clone(),
                 check: self
-                    .checks
+                    .groups.checks
                     .get(&t.path)
                     .filter(|run| matches!(run.state, RunState::Passed | RunState::Failed(_)))
                     .map(|run| (run.what.clone(), run.outcome(), run.log.clone())),
@@ -1243,8 +1243,8 @@ impl Workspace {
             })
             .collect();
         // What the verdicts before this one took stays counted.
-        let (tokens, asked) = self.judges.get(group).map_or((0, 0), |run| (run.tokens, run.asked));
-        self.judges.insert(group.to_string(), Run { tokens, asked, ..Run::new("", RunState::Running) });
+        let (tokens, asked) = self.groups.judges.get(group).map_or((0, 0), |run| (run.tokens, run.asked));
+        self.groups.judges.insert(group.to_string(), Run { tokens, asked, ..Run::new("", RunState::Running) });
         let (slot, socket, group) = (RunSlot::default(), self.hook_socket.clone(), group.to_string());
         let (job_slot, job_group) = (slot.clone(), group.clone());
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -1284,9 +1284,9 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 // Still this run's: not one started after it.
-                if this.judging.get(&job_group).is_some_and(|(slot, _)| Arc::ptr_eq(slot, &job_slot)) {
-                    this.judging.remove(&job_group);
-                    if let Some(run) = this.judges.get_mut(&job_group) {
+                if this.groups.judging.get(&job_group).is_some_and(|(slot, _)| Arc::ptr_eq(slot, &job_slot)) {
+                    this.groups.judging.remove(&job_group);
+                    if let Some(run) = this.groups.judges.get_mut(&job_group) {
                         let (answer, took) = output;
                         (run.state, run.seconds, run.output) = (state, seconds, answer);
                         (run.tokens, run.asked) = (run.tokens + took, run.asked + u32::from(state != RunState::Stopped));
@@ -1294,7 +1294,7 @@ impl Workspace {
                     for (path, picture) in pictures {
                         // Drawn again: the file is the same, what is in it is not.
                         cx.remove_asset::<gpui_kit::ImgResourceLoader>(&gpui_kit::Resource::Path(picture.clone().into()));
-                        this.shots.insert(path, picture);
+                        this.groups.shots.insert(path, picture);
                     }
                     if state != RunState::Stopped {
                         this.notify_ready(&job_group, window);
@@ -1306,7 +1306,7 @@ impl Workspace {
                 cx.notify();
             });
         });
-        self.judging.insert(group, (slot, task));
+        self.groups.judging.insert(group, (slot, task));
         cx.notify();
     }
 
@@ -1314,7 +1314,7 @@ impl Workspace {
     /// The judge's pick of `group`, by its agent's name among the group's,
     /// in the project's log for Insights.
     fn note_verdict(&self, group: &str) {
-        let Some(pick) = self.judges.get(group).and_then(|run| judge_pick(&run.output)) else { return };
+        let Some(pick) = self.groups.judges.get(group).and_then(|run| judge_pick(&run.output)) else { return };
         let members = self.members(group);
         let Some(&(pi, _)) = members.first() else { return };
         let agent = |pi: usize, ti: usize| self.projects[pi].tasks[ti].session_ref().map(|who| who.profile.name);
@@ -1330,7 +1330,7 @@ impl Workspace {
     /// then the judge reads them. Always: weighing the variants with one
     /// more agent is what they are made for.
     pub(super) fn group_came_through(&mut self, group: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.judged.insert(group.to_string()) {
+        if !self.groups.judged.insert(group.to_string()) {
             return;
         }
         let Some(&(pi, _)) = self.members(group).first() else { return };
@@ -1345,10 +1345,10 @@ impl Workspace {
     /// The group changed: what the judge said is of before, and it may be
     /// asked again when the group has finished.
     pub(super) fn group_changed(&mut self, group: &str) {
-        if self.judges.contains_key(group) {
-            self.stale_verdicts.insert(group.to_string());
+        if self.groups.judges.contains_key(group) {
+            self.groups.stale_verdicts.insert(group.to_string());
         }
-        self.judged.remove(group);
+        self.groups.judged.remove(group);
     }
 
     /// Reads again what the open group's screen shows of each variant.
@@ -1356,9 +1356,9 @@ impl Workspace {
     /// (a turn just ended, before the view has looked).
     pub(super) fn refresh_variant_info(&mut self, exact: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(group) = self.active_group.clone() else { return };
-        if std::mem::replace(&mut self.reading_variants, true) {
+        if std::mem::replace(&mut self.groups.reading_variants, true) {
             // Asked while a read is on, of this group or another: once more when that is done.
-            self.read_variants_again = Some(exact || self.read_variants_again == Some(true));
+            self.groups.read_variants_again = Some(exact || self.groups.read_variants_again == Some(true));
             return;
         }
         // The worktree as its view read it last: 0 before its first read.
@@ -1369,7 +1369,7 @@ impl Workspace {
             .filter(|t| t.live.busy.is_none())
             .map(|t| {
                 let mark = t.live.view.as_ref().map(|view| view.read(cx).worktree_mark()).filter(|mark| *mark != 0 && !exact);
-                (t.path.clone(), t.base.clone(), t.session_ref(), self.variant_info.get(&t.path).cloned(), mark)
+                (t.path.clone(), t.base.clone(), t.session_ref(), self.groups.variant_info.get(&t.path).cloned(), mark)
             })
             .collect();
         cx.spawn_in(window, async move |this, cx| {
@@ -1385,14 +1385,14 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.reading_variants = false;
+                this.groups.reading_variants = false;
                 for (path, info) in found {
-                    if this.variant_info.get(&path) != Some(&info) {
-                        this.variant_info.insert(path, info);
+                    if this.groups.variant_info.get(&path) != Some(&info) {
+                        this.groups.variant_info.insert(path, info);
                         cx.notify();
                     }
                 }
-                if let Some(exact) = this.read_variants_again.take() {
+                if let Some(exact) = this.groups.read_variants_again.take() {
                     this.refresh_variant_info(exact, window, cx);
                 }
             });
@@ -1611,17 +1611,17 @@ impl Workspace {
         let head = &self.projects[pi].tasks[first];
         let muted = cx.theme().muted_foreground;
         let now = state::now();
-        let used: u64 = members.iter().filter_map(|&(pi, ti)| self.variant_info.get(&self.projects[pi].tasks[ti].path)).map(|i| i.tokens).sum();
+        let used: u64 = members.iter().filter_map(|&(pi, ti)| self.groups.variant_info.get(&self.projects[pi].tasks[ti].path)).map(|i| i.tokens).sum();
 
-        let judge = self.judges.get(group);
-        let stale = self.stale_verdicts.contains(group);
+        let judge = self.groups.judges.get(group);
+        let stale = self.groups.stale_verdicts.contains(group);
         // Of before the group changed, it picks nothing.
         let pick = judge.filter(|run| run.state == RunState::Passed && !stale).and_then(|run| judge_pick(&run.output));
         let mut cards = v_flex().gap_3();
         let card_in_hand = self.card_in_hand();
         for &(pi, ti) in &members {
             let t = &self.projects[pi].tasks[ti];
-            let info = self.variant_info.get(&t.path).cloned().unwrap_or_default();
+            let info = self.groups.variant_info.get(&t.path).cloned().unwrap_or_default();
             let (state_text, color, question) = self.variant_state(t, cx);
             let (finished, queued) = match &t.live.view {
                 Some(view) => {
@@ -1647,11 +1647,11 @@ impl Workspace {
                 });
             }
             let picked = pick.as_deref() == Some(letter(t.variant).as_str());
-            let check = self.checks.get(&t.path).cloned();
+            let check = self.groups.checks.get(&t.path).cloned();
             let answer = info.answer.clone();
             // Long ones show their start; the rest is a click away.
             let long = answer.lines().count() > 8 || answer.chars().count() > 700;
-            let whole = self.whole_answers.contains(&t.path);
+            let whole = self.groups.whole_answers.contains(&t.path);
             let toggle = t.path.clone();
             let (agent, changes, keep) = (t.path.clone(), t.path.clone(), t.path.clone());
             // Its site, once something serves it.
@@ -1753,7 +1753,7 @@ impl Workspace {
                                 )
                             }),
                     )
-                    .when_some(self.shots.get(&t.path).cloned(), |card, picture| {
+                    .when_some(self.groups.shots.get(&t.path).cloned(), |card, picture| {
                         card.child(
                             div().pl(px(34.)).child(
                                 img(picture).w(px(320.)).h(px(200.)).rounded_md().border_1().border_color(cx.theme().border),
@@ -1801,8 +1801,8 @@ impl Workspace {
                                         .ghost()
                                         .label(if whole { "Show less" } else { "Show all" })
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            if !this.whole_answers.remove(&toggle) {
-                                                this.whole_answers.insert(toggle.clone());
+                                            if !this.groups.whole_answers.remove(&toggle) {
+                                                this.groups.whole_answers.insert(toggle.clone());
                                             }
                                             cx.notify();
                                         })),
@@ -1820,9 +1820,9 @@ impl Workspace {
         let views: Vec<_> = members.iter().filter_map(|&(pi, ti)| self.projects[pi].tasks[ti].live.view.clone()).collect();
         let servable = views.iter().any(|v| v.read(cx).has_services());
         let serving = views.iter().any(|v| !v.read(cx).running_services(cx).is_empty());
-        let checking = self.check.as_ref().is_some_and(|check| check.group == group) || self.check_queue.iter().any(|(queued, _, _)| queued == group);
+        let checking = self.groups.check.as_ref().is_some_and(|check| check.group == group) || self.groups.check_queue.iter().any(|(queued, _, _)| queued == group);
         let auto = self.projects[pi].check_auto;
-        let judging = self.judging.contains_key(group);
+        let judging = self.groups.judging.contains_key(group);
         let judge_card = judge.map(|run| {
             let state = match run.state {
                 RunState::Running => "judging…".to_string(),
@@ -1870,7 +1870,7 @@ impl Workspace {
         };
         let mut about = vec![format!("{} variants", members.len()), self.projects[pi].name.clone()];
         // The judge's verdicts are part of what the task cost.
-        let (judged, asked) = self.judges.get(group).map_or((0, 0), |run| (run.tokens, run.asked));
+        let (judged, asked) = self.groups.judges.get(group).map_or((0, 0), |run| (run.tokens, run.asked));
         if used + judged > 0 {
             about.push(format!("{} tokens in all", tokens(used + judged)));
         }
@@ -1945,14 +1945,14 @@ impl Workspace {
                             .child(
                                 h_flex()
                                     .gap_2()
-                                    .child(div().flex_1().child(Input::new(&self.check_command)))
+                                    .child(div().flex_1().child(Input::new(&self.groups.check_command)))
                                     .child(if checking {
                                         Button::new("group-run-stop").small().outline().label("Stop").on_click(cx.listener(move |this, _, window, cx| {
                                             this.stop_runs(&halt, window, cx)
                                         }))
                                     } else {
                                         Button::new("group-run").small().outline().label("Run in each").on_click(cx.listener(move |this, _, window, cx| {
-                                            let command = this.check_command.read(cx).value().trim().to_string();
+                                            let command = this.groups.check_command.read(cx).value().trim().to_string();
                                             if !command.is_empty() {
                                                 this.remember_check(&run, &command);
                                                 this.run_in_group(&run, command, false, window, cx);
@@ -1967,7 +1967,7 @@ impl Workspace {
                                             .selected(auto)
                                             .tooltip("Run this command by itself whenever all variants of a task in this project have finished")
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                let command = this.check_command.read(cx).value().trim().to_string();
+                                                let command = this.groups.check_command.read(cx).value().trim().to_string();
                                                 this.remember_check(&auto_of, &command);
                                                 if let Some(&(pi, _)) = this.members(&auto_of).first() {
                                                     this.projects[pi].check_auto = !this.projects[pi].check_auto;
@@ -1994,11 +1994,11 @@ impl Workspace {
                         v_flex()
                             .gap_1()
                             .child(
-                                h_flex().gap_2().child(div().flex_1().child(Input::new(&self.group_message))).child(
+                                h_flex().gap_2().child(div().flex_1().child(Input::new(&self.groups.group_message))).child(
                                     Button::new("group-send").small().outline().label("Send to all").on_click(cx.listener(move |this, _, window, cx| {
-                                        let text = this.group_message.read(cx).value().trim().to_string();
+                                        let text = this.groups.group_message.read(cx).value().trim().to_string();
                                         if !text.is_empty() {
-                                            this.group_message.update(cx, |input, cx| input.set_value("", window, cx));
+                                            this.groups.group_message.update(cx, |input, cx| input.set_value("", window, cx));
                                             this.message_group(&send, text, window, cx);
                                         }
                                     })),
@@ -2013,6 +2013,83 @@ impl Workspace {
                     ),
             )
             .into_any_element()
+    }
+}
+
+/// The group of variants' screen: what it shows of each, the checks and judges run in them, what to tell them all.
+pub(crate) struct Groups {
+    /// What the group's screen shows of each variant, by worktree path.
+    pub variant_info: std::collections::HashMap<PathBuf, VariantInfo>,
+    /// Variants whose agent's answer is shown whole on the group's screen.
+    pub(crate) whole_answers: std::collections::HashSet<PathBuf>,
+    /// The command run in every variant of the group in view, how it went
+    /// in each, and what runs it.
+    pub check_command: Entity<InputState>,
+    pub(crate) checks: std::collections::HashMap<PathBuf, Run>,
+    pub(crate) check: Option<Check>,
+    /// Groups whose check waits for the one that runs: (group, command,
+    /// whether the judge follows).
+    pub(crate) check_queue: Vec<(String, String, bool)>,
+    /// What the judge said of each group; the judges that run; the groups
+    /// it was asked about by itself already; and those that changed since
+    /// it spoke.
+    pub(crate) judges: std::collections::HashMap<String, Run>,
+    pub(crate) judging: std::collections::HashMap<String, (RunSlot, Task<()>)>,
+    pub(crate) judged: std::collections::HashSet<String>,
+    pub(crate) stale_verdicts: std::collections::HashSet<String>,
+    pub(crate) read_variants_again: Option<bool>,
+    /// A picture of each variant's site, taken when the judge looked: by
+    /// worktree path.
+    pub(crate) shots: std::collections::HashMap<PathBuf, PathBuf>,
+    pub(crate) reading_variants: bool,
+    /// What to tell every agent of the group in view.
+    pub group_message: Entity<InputState>,
+}
+
+impl Groups {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        Self {
+            group_message: {
+                let message = cx.new(|cx| InputState::new(window, cx).placeholder("To every variant: \"also cover it with a test\""));
+                cx.subscribe_in(&message, window, |this, message, event: &InputEvent, window, cx| {
+                    let (InputEvent::PressEnter { .. }, Some(group)) = (event, this.active_group.clone()) else { return };
+                    let text = message.read(cx).value().trim().to_string();
+                    if !text.is_empty() {
+                        message.update(cx, |input, cx| input.set_value("", window, cx));
+                        this.message_group(&group, text, window, cx);
+                    }
+                })
+                .detach();
+                message
+            },
+            check_command: {
+                let command = cx.new(|cx| InputState::new(window, cx).placeholder("Run in every variant: cargo test, npm run bench…"));
+                cx.subscribe_in(&command, window, |this, command, event: &InputEvent, window, cx| {
+                    let (InputEvent::PressEnter { .. }, Some(group)) = (event, this.active_group.clone()) else { return };
+                    let line = command.read(cx).value().trim().to_string();
+                    if !line.is_empty() {
+                        if let Some(&(pi, _)) = this.members(&group).first() {
+                            this.projects[pi].check = line.clone();
+                        }
+                        this.run_in_group(&group, line, false, window, cx);
+                    }
+                })
+                .detach();
+                command
+            },
+            variant_info: Default::default(),
+            whole_answers: Default::default(),
+            checks: Default::default(),
+            check: Default::default(),
+            check_queue: Default::default(),
+            judges: Default::default(),
+            judging: Default::default(),
+            judged: Default::default(),
+            stale_verdicts: Default::default(),
+            read_variants_again: Default::default(),
+            shots: Default::default(),
+            reading_variants: Default::default(),
+        }
     }
 }
 
