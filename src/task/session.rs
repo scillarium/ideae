@@ -238,7 +238,7 @@ impl TaskView {
         self.side = [(!session.side_closed).then(|| pane(session.side_panel)), session.side_below.map(pane)];
         self.tabs_to_side(cx);
         self.keyed = self.side[0].or(self.side[1]).unwrap_or(RightPane::Changes);
-        self.structure_file = self.focused_ix().filter(|&ix| matches!(self.tabs[ix].kind, TabKind::File(_))).map(|ix| self.tabs[ix].id);
+        self.structure_panel.structure_file = self.focused_ix().filter(|&ix| matches!(self.tabs[ix].kind, TabKind::File(_))).map(|ix| self.tabs[ix].id);
         self.sync_visibility(cx);
         self.show_diff_if_seen(cx);
         cx.notify();

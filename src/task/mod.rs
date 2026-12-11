@@ -42,6 +42,8 @@ use panes::Pane;
 mod git_ui;
 mod helpers;
 mod tabs;
+mod structure;
+use structure::*;
 use tabs::*;
 pub(crate) use tabs::{FrontTab, TabsState};
 /// What a test outside the task looks at and does.
@@ -631,15 +633,12 @@ pub struct TaskView {
     side_peek: Option<RightPane>,
     side_peek_wait: Task<()>,
     peek_focus: FocusHandle,
-    /// The file the Structure panel shows (tab id), and its outline cached by
-    /// (tab id, edit version).
-    structure_file: Option<usize>,
+    pub(crate) structure_panel: structure::Panel,
     /// Keyboard focus of the side panel (Alt+1/3), and the row the arrows are on.
     side_focus: FocusHandle,
     side_selected: usize,
     /// Where the Changes and Structure panels are scrolled to.
     changes_scroll: UniformListScrollHandle,
-    structure_scroll: UniformListScrollHandle,
     run_scroll: ScrollHandle,
     tabs_scroll: ScrollHandle,
     plan_scroll: ScrollHandle,
@@ -647,17 +646,8 @@ pub struct TaskView {
     db_scroll: UniformListScrollHandle,
     /// Whether the side panel holds the keyboard, set each render.
     side_has_focus: std::cell::Cell<bool>,
-    structure: std::cell::RefCell<Option<(usize, u64, Rc<Vec<crate::finder::OutlineItem>>)>>,
     /// The file the Files panel last went to by itself.
     tree_followed: Option<usize>,
-    /// The outline as the Structure panel shows it, some of it left out or
-    /// in another order, by what it was made of.
-    structure_shown: std::cell::RefCell<Option<((usize, bool, bool, bool), Rc<Vec<crate::finder::OutlineItem>>)>>,
-    /// The outline being made, by what it is of.
-    structure_job: std::cell::RefCell<(Option<(usize, u64)>, Task<()>)>,
-    /// The panel opened before its file's outline was made: the cursor's
-    /// declaration is selected when it comes.
-    structure_select: bool,
     tree: Entity<TreeState>,
     /// The file list the tree was built from, and the folders open in it.
     tree_files: Arc<Vec<String>>,
@@ -968,22 +958,17 @@ impl TaskView {
             side_peek: None,
             side_peek_wait: Task::ready(()),
             peek_focus: cx.focus_handle(),
-            structure_file: None,
+            structure_panel: Default::default(),
             side_focus: cx.focus_handle(),
             side_selected: 0,
             changes_scroll: UniformListScrollHandle::new(),
-            structure_scroll: UniformListScrollHandle::new(),
             run_scroll: ScrollHandle::new(),
             tabs_scroll: ScrollHandle::new(),
             plan_scroll: ScrollHandle::new(),
             http_scroll: ScrollHandle::new(),
             db_scroll: UniformListScrollHandle::new(),
             side_has_focus: Default::default(),
-            structure: Default::default(),
-            structure_shown: Default::default(),
             tree_followed: None,
-            structure_job: std::cell::RefCell::new((None, Task::ready(()))),
-            structure_select: false,
             tree,
             tree_files: Arc::default(),
             tree_stale: false,
@@ -1884,7 +1869,7 @@ impl TaskView {
             RightPane::Structure => at_cursor(&self.structure_items(cx), self.structure_cursor(cx)).unwrap_or(0),
             _ => 0,
         };
-        self.structure_select = self.keyed == RightPane::Structure && !self.structure_ready();
+        self.structure_panel.structure_select = self.keyed == RightPane::Structure && !self.structure_ready();
         cx.notify();
     }
 
@@ -1937,55 +1922,6 @@ impl TaskView {
         cx.notify();
     }
 
-    fn structure_target(&self) -> Option<(usize, Entity<FileView>)> {
-        let id = self.structure_file?;
-        self.tabs.iter().find_map(|t| match &t.kind {
-            TabKind::File(f) if t.id == id => Some((id, f.clone())),
-            _ => None,
-        })
-    }
-
-    fn structure_cursor(&self, cx: &App) -> u32 {
-        self.structure_target().map_or(0, |(_, f)| f.read(cx).cursor_line)
-    }
-
-    /// The outline of the Structure file, parsed again only after edits;
-    /// none until `refresh_structure` has made it (a long file takes tens of
-    /// milliseconds).
-    fn structure_items(&self, _: &App) -> Rc<Vec<crate::finder::OutlineItem>> {
-        let Some(id) = self.structure_file else { return Rc::default() };
-        // While you type, the outline of a moment ago: `refresh_structure`
-        // brings the new one once the typing pauses.
-        let all: Rc<Vec<crate::finder::OutlineItem>> = self.structure.borrow().as_ref().filter(|(i, _, _)| *i == id).map(|(_, _, items)| items.clone()).unwrap_or_default();
-        let (public, fields, sorted) = crate::state::with_settings(|s| (s.structure_public, !s.structure_no_fields, s.structure_sorted));
-        if !public && fields && !sorted {
-            return all;
-        }
-        // What the panel's buttons leave out, with all that is declared in it, and the order asked: made once for an outline, not with every frame.
-        let made_of = (Rc::as_ptr(&all) as usize, public, fields, sorted);
-        if let Some((_, shown)) = self.structure_shown.borrow().as_ref().filter(|(of, _)| *of == made_of) {
-            return shown.clone();
-        }
-        let mut shown = Vec::new();
-        let mut under: Option<usize> = None;
-        for item in all.iter() {
-            if under.is_some_and(|depth| item.depth > depth) {
-                continue;
-            }
-            let field = crate::finder::kind_mark(&item.kind).0 == "v";
-            under = ((public && item.private) || (!fields && field)).then_some(item.depth);
-            if under.is_none() {
-                shown.push(item.clone());
-            }
-        }
-        if sorted {
-            shown = sorted_by_name(shown);
-        }
-        let shown = Rc::new(shown);
-        *self.structure_shown.borrow_mut() = Some((made_of, shown.clone()));
-        shown
-    }
-
     /// What is selected in the file the keyboard is in, when it is a few
     /// words on one line: what a search started from there looks for.
     fn selected_words(&self, cx: &App) -> String {
@@ -2006,43 +1942,6 @@ impl TaskView {
         let focused = self.focused_ix().map(|ix| self.tabs[ix].id);
         let beside = Pane::ALL.into_iter().filter(|&pane| pane != self.current).find_map(|pane| self.shown_in(pane).and_then(file));
         focused.and_then(file).or(beside)
-    }
-
-    /// Whether the outline is that of the Structure file, if of an older text.
-    fn structure_ready(&self) -> bool {
-        self.structure_file.is_some_and(|id| self.structure.borrow().as_ref().is_some_and(|(i, _, _)| *i == id))
-    }
-
-    /// Parses the Structure panel's file again, off the UI thread, when its
-    /// text is not the one the outline was made from.
-    fn refresh_structure(&self, cx: &mut Context<Self>) {
-        let Some((id, file)) = self.structure_target() else { return };
-        let (path, version) = {
-            let f = file.read(cx);
-            (f.path.clone(), f.edit_version)
-        };
-        let current = Some((id, version));
-        if self.structure.borrow().as_ref().map(|(i, v, _)| (*i, *v)) == current || self.structure_job.borrow().0 == current {
-            return;
-        }
-        // Another file's is made at once; the same file's once typing pauses.
-        let typing = self.structure_ready();
-        let job = cx.spawn(async move |this, cx| {
-            if typing {
-                cx.background_executor().timer(Duration::from_millis(200)).await;
-            }
-            let (version, text) = file.read_with(cx, |f, cx| (f.edit_version, f.editor.read(cx).text().to_string()));
-            let items = cx.background_spawn(async move { outline(&path, &text) }).await;
-            let _ = this.update(cx, |this, cx| {
-                *this.structure.borrow_mut() = Some((id, version, Rc::new(items)));
-                if this.structure_file == Some(id) && std::mem::take(&mut this.structure_select) && this.keyed == RightPane::Structure {
-                    // In the outline as it is shown: some of it may be left out, or in another order.
-                    this.side_selected = at_cursor(&this.structure_items(cx), this.structure_cursor(cx)).unwrap_or(0);
-                }
-                cx.notify();
-            });
-        });
-        *self.structure_job.borrow_mut() = (current, job);
     }
 
     /// An agent's change of `path` (absolute or in the task) in the Changes
@@ -2081,37 +1980,6 @@ impl TaskView {
 
 }
 
-/// The declaration the cursor is in: the last to begin at or above its
-/// line, whatever order the outline is shown in.
-pub(super) fn at_cursor(items: &[crate::finder::OutlineItem], cursor: u32) -> Option<usize> {
-    items.iter().enumerate().filter(|(_, item)| item.line <= cursor).max_by_key(|(_, item)| item.line).map(|(ix, _)| ix)
-}
-
-/// An outline with what is declared side by side in the order of the
-/// names, each still followed by what is declared in it.
-fn sorted_by_name(items: Vec<crate::finder::OutlineItem>) -> Vec<crate::finder::OutlineItem> {
-    fn sort(items: &[crate::finder::OutlineItem], out: &mut Vec<crate::finder::OutlineItem>) {
-        let Some(depth) = items.iter().map(|item| item.depth).min() else { return };
-        // Each of this depth with all that follows it deeper.
-        let starts: Vec<usize> = (0..items.len()).filter(|&ix| items[ix].depth == depth).collect();
-        let mut groups: Vec<&[crate::finder::OutlineItem]> = starts.iter().enumerate().map(|(n, &at)| &items[at..starts.get(n + 1).copied().unwrap_or(items.len())]).collect();
-        let name = |item: &crate::finder::OutlineItem| item.name.to_lowercase();
-        groups.sort_by_cached_key(|group| name(&group[0]));
-        // What comes before the first of this depth is deeper and has no one above it: it stays first.
-        sort_rest(&items[..starts.first().copied().unwrap_or(0)], out);
-        for group in groups {
-            out.push(group[0].clone());
-            sort(&group[1..], out);
-        }
-    }
-    fn sort_rest(items: &[crate::finder::OutlineItem], out: &mut Vec<crate::finder::OutlineItem>) {
-        out.extend(items.iter().cloned());
-    }
-    let mut out = Vec::with_capacity(items.len());
-    sort(&items, &mut out);
-    out
-}
-
 impl Render for TaskView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.side_has_focus.set(self.side_focus.is_focused(window) || self.peek_focus.is_focused(window));
@@ -2121,7 +1989,7 @@ impl Render for TaskView {
         }
         // Structure is of the file in view: with none there it shows none, not the one that was.
         let in_view = self.file_in_view();
-        self.structure_file = in_view;
+        self.structure_panel.structure_file = in_view;
         // Told apart from the Structure file, which a tab coming to the front has set already.
         if std::mem::replace(&mut self.tree_followed, in_view) != in_view && in_view.is_some() && self.panel_shown(RightPane::Files) && crate::state::with_settings(|s| s.tree_follows) {
             // Not while drawing: the tree is another view.
@@ -2228,10 +2096,6 @@ impl Render for TaskView {
             .into_any_element()
     }
 }
-
-#[cfg(test)]
-#[path = "tests/structure.rs"]
-mod structure_tests;
 
 #[cfg(test)]
 #[path = "tests/disk.rs"]

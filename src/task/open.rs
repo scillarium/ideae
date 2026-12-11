@@ -343,7 +343,7 @@ impl TaskView {
             let held = file.read(cx).must_keep(cx);
             let structure = this.panel_shown(RightPane::Structure);
             let Some(tab) = this.tabs.iter_mut().find(|t| matches!(&t.kind, TabKind::File(f) if *f == file)) else { return };
-            let follows = structure && this.structure_file == Some(tab.id);
+            let follows = structure && this.structure_panel.structure_file == Some(tab.id);
             let kept = held && std::mem::take(&mut tab.preview);
             if std::mem::replace(&mut tab.dirty, dirty) != dirty || follows || kept {
                 cx.notify();

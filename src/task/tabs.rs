@@ -54,7 +54,7 @@ impl TaskView {
         self.tabs[ix].used = use_tick();
         let tab = &self.tabs[ix];
         if matches!(tab.kind, TabKind::File(_)) {
-            self.structure_file = Some(tab.id);
+            self.structure_panel.structure_file = Some(tab.id);
         }
         self.active[tab.pane.ix()] = Some(tab.id);
         self.current = tab.pane;

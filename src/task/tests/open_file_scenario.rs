@@ -157,10 +157,10 @@ fn an_open_file_is_saved_and_follows_the_disk(cx: &mut TestAppContext) {
     let at = |t: &TaskView, file: bool| t.tabs.iter().position(|tab| matches!(tab.kind, TabKind::File(_)) == file).unwrap();
     cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.activate(at(t, true), window, cx))).unwrap();
     frame(cx, &mut |_, _| {});
-    task.update(cx, |t, _| assert_eq!(t.structure_file, Some(t.tabs[at(t, true)].id)));
+    task.update(cx, |t, _| assert_eq!(t.structure_panel.structure_file, Some(t.tabs[at(t, true)].id)));
     cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.activate(at(t, false), window, cx))).unwrap();
     frame(cx, &mut |_, _| {});
-    task.update(cx, |t, _| assert_eq!(t.structure_file, None));
+    task.update(cx, |t, _| assert_eq!(t.structure_panel.structure_file, None));
     // The tree shows the file in the editor on asking, and closes every folder.
     cx.update_window(handle.into(), |_, window, cx| {
         task.update(cx, |t, cx| {
