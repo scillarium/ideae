@@ -1530,7 +1530,10 @@ extern "C-unwind" fn handle_menu_item(this: &AnyObject, _: Sel, item: *mut AnyOb
     unsafe {
         let platform = get_mac_platform(this);
         let Some(action) = menu_action(&platform.0, item) else { return };
-        with_callback(&platform.0, |s| &mut s.menu_command, |callback| callback(&*action));
+        // Not run (its callback is out, running already): not told as chosen either.
+        if with_callback(&platform.0, |s| &mut s.menu_command, |callback| callback(&*action)).is_none() {
+            return;
+        }
         // ideae patch: an item chosen, not reached by its keys, is told.
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         let event: *mut AnyObject = msg_send![app, currentEvent];
