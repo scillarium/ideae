@@ -38,7 +38,7 @@ impl TaskView {
                             .ghost()
                             .icon(IconName::ArrowLeft)
                             .disabled(!self.can_navigate(true))
-                            .tooltip("Back (Alt+Left, mouse Back)")
+                            .tooltip(with_mouse("Back", "back"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.navigate(true, window, cx);
@@ -51,7 +51,7 @@ impl TaskView {
                             .ghost()
                             .icon(IconName::ArrowRight)
                             .disabled(!self.can_navigate(false))
-                            .tooltip("Forward (Alt+Right, mouse Forward)")
+                            .tooltip(with_mouse("Forward", "forward"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.navigate(false, window, cx);
@@ -413,5 +413,13 @@ impl TaskView {
                 .children(back)
                 .into_any_element(),
         )
+    }
+}
+
+/// Back's or Forward's tooltip: its keys as they are bound now, and the mouse's button of that name.
+fn with_mouse(name: &str, id: &str) -> String {
+    match crate::keymap::label(id) {
+        keys if keys.is_empty() => format!("{name} (mouse {name})"),
+        keys => format!("{name} ({keys}, mouse {name})"),
     }
 }
