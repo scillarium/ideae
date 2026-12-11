@@ -175,7 +175,7 @@ impl Workspace {
         }
         for path in &changes.tasks_removed {
             // One being made here is this window's yet.
-            if self.find(path).is_some_and(|(pi, ti)| self.projects[pi].tasks[ti].live.busy.is_none()) {
+            if self.entry(path).is_some_and(|t| t.live.busy.is_none()) {
                 self.gone_elsewhere(path, window, cx);
             }
         }

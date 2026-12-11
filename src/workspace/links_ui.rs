@@ -61,7 +61,7 @@ impl Workspace {
             return cx.open_url(url);
         }
         self.switch(path, window, cx);
-        match self.find(path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].live.view.clone()) {
+        match self.entry(path).and_then(|t| t.live.view.clone()) {
             Some(view) => view.update(cx, |t, cx| t.show_page(url, true, window, cx)),
             // Not open (its host away): the system's browser, not nothing.
             None => cx.open_url(url),
@@ -632,7 +632,7 @@ impl Workspace {
                 }
                 for (path, pr) in found {
                     this.note_ci(&path, pr.as_ref());
-                    if let Some(old) = this.find(&path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].live.pr.clone()) {
+                    if let Some(old) = this.entry(&path).and_then(|t| t.live.pr.clone()) {
                         this.request_changed(&path, &old, pr.as_ref(), window, cx);
                     }
                     // A PR merged since: its branch may be left on origin.

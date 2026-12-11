@@ -52,7 +52,7 @@ impl Workspace {
     }
 
     pub(super) fn add_project_root(&mut self, root: PathBuf) -> usize {
-        if let Some(ix) = self.projects.iter().position(|p| p.path == root) {
+        if let Some(ix) = self.project_at(&root) {
             return ix;
         }
         // A project added while a space is in the window is one of that space.

@@ -473,7 +473,7 @@ impl Workspace {
         }
         // The variant come from is the one in hand; else the one that was
         // (`card_in_hand` passes over one that is gone or not shown).
-        if let Some(from) = came_from.filter(|path| self.find(path).is_some_and(|(pi, ti)| self.projects[pi].tasks[ti].group == group)) {
+        if let Some(from) = came_from.filter(|path| self.entry(path).is_some_and(|t| t.group == group)) {
             self.group_card = Some(from);
         }
         self.active_group = Some(group.to_string());
@@ -529,7 +529,7 @@ impl Workspace {
     }
 
     fn create_variants_named(&mut self, repo: PathBuf, taken: &git::TakenNames, title: String, prompt: String, notes: Vec<String>, agents: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.projects.iter().position(|p| p.path == repo) else { return };
+        let Some(project) = self.project_at(&repo) else { return };
         // A name nothing has yet: a ticket's title gives the same branch each time.
         let wanted = naming::branch_name_as(&title, &self.projects[project].values().branch);
         let free = |group: &str| {
@@ -1528,7 +1528,7 @@ impl Workspace {
         let name = |path: &Path| self.find(path).map(|(pi, ti)| letter(self.projects[pi].tasks[ti].variant)).unwrap_or_default();
         let (a, b) = (name(ours), name(theirs));
         // Each with the commit it started from: what it changed is asked of git now, not taken as last listed.
-        let side = |path: &Path| (path.to_path_buf(), self.find(path).map(|(pi, ti)| self.projects[pi].tasks[ti].base.clone()).unwrap_or_default());
+        let side = |path: &Path| (path.to_path_buf(), self.entry(path).map(|t| t.base.clone()).unwrap_or_default());
         let ((ours, our_base), (theirs, their_base)) = (side(ours), side(theirs));
         cx.spawn_in(window, async move |_, cx| {
             let found = cx
@@ -1719,26 +1719,20 @@ impl Workspace {
                                         .child(Button::new(("variant-agent", ti)).xsmall().ghost().label("Agent").on_click(cx.listener(
                                             move |this, _, window, cx| {
                                                 this.switch(&agent, window, cx);
-                                                if let Some(view) = this.active_view() {
-                                                    view.update(cx, |t, cx| t.show_view(0, window, cx));
-                                                }
+                                                this.in_view(cx, |t, cx| t.show_view(0, window, cx));
                                             },
                                         )))
                                         .child(Button::new(("variant-changes", ti)).xsmall().ghost().label("Changes").on_click(cx.listener(
                                             move |this, _, window, cx| {
                                                 this.switch(&changes, window, cx);
-                                                if let Some(view) = this.active_view() {
-                                                    view.update(cx, |t, cx| t.show_view(1, window, cx));
-                                                }
+                                                this.in_view(cx, |t, cx| t.show_view(1, window, cx));
                                             },
                                         )))
                                         .when_some(site, |row, site| {
                                             row.child(Button::new(("variant-site", ti)).xsmall().ghost().label("Site").tooltip(site).on_click(cx.listener(
                                                 move |this, _, window, cx| {
                                                     this.switch(&visit, window, cx);
-                                                    if let Some(view) = this.active_view() {
-                                                        view.update(cx, |t, cx| t.show_site(None, window, cx));
-                                                    }
+                                                    this.in_view(cx, |t, cx| t.show_site(None, window, cx));
                                                 },
                                             )))
                                         })

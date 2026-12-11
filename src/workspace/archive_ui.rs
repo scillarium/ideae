@@ -633,7 +633,7 @@ impl Workspace {
         if let Some(path) = self.projects.iter().flat_map(|p| &p.tasks).find(|t| t.archive == key).map(|t| t.path.clone()) {
             return self.switch(&path, window, cx);
         }
-        let Some(pi) = self.projects.iter().position(|p| p.path == item.meta.project) else {
+        let Some(pi) = self.project_at(&item.meta.project) else {
             let told = format!("Its project, {}, is not in the list: add it first.", item.meta.project.display());
             window.push_notification(Notification::error(told).title("Restore"), cx);
             return;
@@ -860,7 +860,7 @@ impl Workspace {
     /// paused, out of view: that is done when it is opened.
     fn restore_archived(&mut self, item: Archived, choice: Choice, woke: bool, window: &mut Window, cx: &mut Context<Self>) {
         let m = item.meta.clone();
-        let Some(pi) = self.projects.iter().position(|p| p.path == m.project) else { return };
+        let Some(pi) = self.project_at(&m.project) else { return };
         let repo = self.projects[pi].path.clone();
         let settings = state::settings();
         let pr_now = choice.pr.clone().flatten();

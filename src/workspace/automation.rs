@@ -84,7 +84,7 @@ impl Workspace {
         let reply = |a: Answer| {
             let _ = answer.try_send(a);
         };
-        let Some(view) = self.find(&request.root).and_then(|(pi, ti)| self.projects[pi].tasks[ti].live.view.clone()) else {
+        let Some(view) = self.entry(&request.root).and_then(|t| t.live.view.clone()) else {
             return reply(Answer::error("This task is not open in ideae now."));
         };
         match request.tool.as_str() {
@@ -558,7 +558,7 @@ impl Workspace {
                         .child(Button::new("hint-set-up").small().primary().label("Set up…").on_click(cx.listener(move |note, _, window, cx| {
                             let project = project.clone();
                             let _ = set_up.update(cx, |w, cx| {
-                                if let Some(pi) = w.projects.iter().position(|p| p.path == project) {
+                                if let Some(pi) = w.project_at(&project) {
                                     w.project_settings(pi, window, cx);
                                 }
                             });
@@ -612,7 +612,7 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(pi) = this.projects.iter().position(|p| p.path == project) {
+                if let Some(pi) = this.project_at(&project) {
                     this.project_settings_dialog(pi, file, suggested, archived, window, cx);
                 }
             });
@@ -726,7 +726,7 @@ impl Workspace {
             move |window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
                 let _ = this.update(cx, |w, cx| {
-                    if let Some(pi) = w.projects.iter().position(|p| p.path == project) {
+                    if let Some(pi) = w.project_at(&project) {
                         w.remove_project(pi, window, cx);
                     }
                 });
@@ -913,7 +913,7 @@ impl Workspace {
                             list.child(h_flex().pt_2().child(Button::new("project-open-settings").small().outline().label("Open in Settings").on_click(move |_, window, cx| {
                                 window.close_dialog(cx);
                                 let _ = this.update(cx, |w, cx| {
-                                    if let Some(pi) = w.projects.iter().position(|p| p.path == project) {
+                                    if let Some(pi) = w.project_at(&project) {
                                         w.open_project_settings_layer(pi, window, cx);
                                     }
                                 });
@@ -929,7 +929,7 @@ impl Workspace {
                                     page.child(h_flex().pt_2().child(Button::new("project-stale").small().outline().label(format!("Delete remote branches of my merged PRs ({stale})…")).on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
                                         let _ = this.update(cx, |w, cx| {
-                                            if let Some(pi) = w.projects.iter().position(|p| p.path == project) {
+                                            if let Some(pi) = w.project_at(&project) {
                                                 w.merged_branches_dialog(pi, window, cx);
                                             }
                                         });
@@ -1006,7 +1006,7 @@ impl Workspace {
 
     /// What the settings dialog changed of what the project keeps here.
     fn apply_local_project_settings(&mut self, project: &Path, local: Local, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pi) = self.projects.iter().position(|p| p.path == project) else { return };
+        let Some(pi) = self.project_at(project) else { return };
         if self.projects[pi].space != local.space {
             self.set_project_space(pi, local.space, window, cx);
         }

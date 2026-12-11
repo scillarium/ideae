@@ -143,7 +143,7 @@ impl Workspace {
     }
 
     fn insight_tabs_read(&mut self, project: &Path, tab: Entity<crate::task::InsightsView>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pi) = self.projects.iter().position(|p| p.path == project) else { return };
+        let Some(pi) = self.project_at(project) else { return };
         let Some(job) = self.insight_job(pi) else { return };
         tab.update(cx, |v, cx| v.reading(cx));
         let root = project.to_path_buf();
@@ -223,7 +223,7 @@ impl Workspace {
 
     /// A card's button.
     pub fn insight_action(&mut self, project: &Path, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pi) = self.projects.iter().position(|p| p.path == project) else { return };
+        let Some(pi) = self.project_at(project) else { return };
         match action {
             Action::Task { title, prompt } => self.new_task_dialog_with(pi, Some((title, prompt)), window, cx),
             Action::Rule { text } => self.insight_rule(pi, text, window, cx),

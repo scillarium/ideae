@@ -101,7 +101,7 @@ impl Workspace {
     /// A task just made with a ticket: its mark checked, its title from the
     /// ticket when it is the key alone, its moved key followed.
     pub(super) fn check_ticket(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(link) = self.find(path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].ticket().cloned()) else { return };
+        let Some(link) = self.entry(path).and_then(|t| t.ticket().cloned()) else { return };
         let Some(integration) = self.reader_of(path, &link) else { return };
         let read = self.read_ticket(integration.clone(), link.key.clone(), window, cx);
         let path = path.to_path_buf();
@@ -139,7 +139,7 @@ impl Workspace {
 
     /// A task's request merged: is its ticket still open? Told when it is.
     pub(super) fn ticket_after_merge(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(link) = self.find(path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].ticket().cloned()) else { return };
+        let Some(link) = self.entry(path).and_then(|t| t.ticket().cloned()) else { return };
         let Some(integration) = self.reader_of(path, &link) else { return };
         let read = self.read_ticket(integration, link.key.clone(), window, cx);
         let at = path.to_path_buf();

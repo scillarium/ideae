@@ -82,7 +82,7 @@ impl Workspace {
             input::{Input, InputState},
             v_flex,
         };
-        let Some(view) = self.find(task).and_then(|(pi, ti)| self.projects[pi].tasks[ti].live.view.clone()) else { return };
+        let Some(view) = self.entry(task).and_then(|t| t.live.view.clone()) else { return };
         let holes = crate::prompts::placeholders(&text);
         if holes.is_empty() {
             return view.update(cx, |t, cx| t.paste_to_agent(text, window, cx));

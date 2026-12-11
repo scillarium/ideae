@@ -344,7 +344,7 @@ impl Workspace {
         // The ticket of the task in view: opened, its link and key copied.
         if let Some(path) = self.active.clone()
             && crate::state::with_settings(|s| s.tickets)
-            && let Some(ticket) = self.find(&path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].ticket().cloned())
+            && let Some(ticket) = self.entry(&path).and_then(|t| t.ticket().cloned())
         {
             let open = this.clone();
             let key = ticket.key.clone();

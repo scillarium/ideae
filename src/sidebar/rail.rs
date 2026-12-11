@@ -130,7 +130,7 @@ impl Workspace {
             rail = rail.child(heading("NEEDS YOU", crate::theme::signals(cx).asks));
             // A task an agent proposes: its title; a click brings the list, where it is started or declined.
             for (id, parent, title, _) in proposals {
-                let by = self.find(&parent).map(|(pi, ti)| self.projects[pi].tasks[ti].label()).unwrap_or_default();
+                let by = self.entry(&parent).map(|t| t.label()).unwrap_or_default();
                 let told: SharedString = format!("{title}\nproposed by {by}: Start or Decline in the list").into();
                 rail = rail.child(
                     v_flex()

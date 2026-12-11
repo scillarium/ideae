@@ -52,7 +52,7 @@ impl Workspace {
             // Servers start when the task comes into view (switch).
             t.lsp_asleep = true;
             // Before the tabs: a question's is restored by what is known of it.
-            if let Some(entry) = self.find(path).map(|(pi, ti)| &self.projects[pi].tasks[ti]) {
+            if let Some(entry) = self.entry(path) {
                 self.give_questions(entry, &mut t);
             }
             t.set_commit_key(commit_key, window, cx);
@@ -207,7 +207,7 @@ impl Workspace {
     /// Pauses a task: its agent, terminals and servers stop, its teardown
     /// runs; its worktree and tabs stay for the next start, a click away.
     pub fn close_task(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.find(path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].live.view.clone()) else {
+        let Some(view) = self.entry(path).and_then(|t| t.live.view.clone()) else {
             return;
         };
         let files = view.read(cx).sql_at_risk(cx);
@@ -360,9 +360,7 @@ impl Workspace {
         p.collapsed = false;
         let path = p.path.clone();
         self.switch(&path, window, cx);
-        if let Some(view) = self.active_view() {
-            view.update(cx, |t, cx| t.show_view(0, window, cx));
-        }
+        self.in_view(cx, |t, cx| t.show_view(0, window, cx));
         // Its branch, for the list.
         self.sync_worktrees(window, cx);
     }
@@ -423,9 +421,7 @@ impl Workspace {
         if self.active.as_deref() != Some(path) {
             return;
         }
-        if let Some(view) = self.active_view() {
-            view.update(cx, |t, cx| t.show_kept(kept, window, cx));
-        }
+        self.in_view(cx, |t, cx| t.show_kept(kept, window, cx));
     }
 
     /// No longer shown in the sidebar, from its row there.
@@ -478,8 +474,6 @@ impl Workspace {
         if agentless {
             return;
         }
-        if let Some(view) = self.active_view() {
-            view.update(cx, |t, cx| t.show_view(0, window, cx));
-        }
+        self.in_view(cx, |t, cx| t.show_view(0, window, cx));
     }
 }

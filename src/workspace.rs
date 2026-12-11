@@ -177,6 +177,21 @@ impl Workspace {
         }
     }
 
+    /// The task of that worktree.
+    pub fn entry(&self, path: &Path) -> Option<&TaskEntry> {
+        self.find(path).map(|(pi, ti)| &self.projects[pi].tasks[ti])
+    }
+
+    /// The project whose main checkout is at `path`.
+    pub fn project_at(&self, path: &Path) -> Option<usize> {
+        self.projects.iter().position(|p| p.path == path)
+    }
+
+    /// `f` on the task in view, when there is one.
+    pub fn in_view<R>(&self, cx: &mut App, f: impl FnOnce(&mut TaskView, &mut Context<TaskView>) -> R) -> Option<R> {
+        self.active_view().map(|view| view.update(cx, f))
+    }
+
     pub fn find(&self, path: &Path) -> Option<(usize, usize)> {
         self.projects.iter().enumerate().find_map(|(pi, p)| {
             p.tasks.iter().position(|t| t.path == path).map(|ti| (pi, ti))

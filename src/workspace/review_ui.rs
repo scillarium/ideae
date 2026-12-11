@@ -407,7 +407,7 @@ impl Workspace {
         if crate::hosts::is_remote(&repo) {
             let key = repo.clone();
             return self.with_host(&repo, window, cx, Box::new(move |this, window, cx| {
-                if let Some(project) = this.projects.iter().position(|p| p.path == key) {
+                if let Some(project) = this.project_at(&key) {
                     this.open_review_dialog(project, find, window, cx);
                 }
             }));

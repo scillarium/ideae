@@ -92,7 +92,7 @@ impl Workspace {
                 this.last_in_space.retain(|_, path| listed.contains(path));
                 this.asides.question_usage.retain(|(path, n), _| this.projects.iter().flat_map(|p| &p.tasks).any(|t| t.path == *path && t.questions.iter().any(|q| q.id == *n && q.closed == 0)));
                 for (path, n, written, fill, spent) in fills {
-                    if let Some(view) = this.find(&path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].live.view.clone()) {
+                    if let Some(view) = this.entry(&path).and_then(|t| t.live.view.clone()) {
                         view.update(cx, |t, cx| {
                             t.set_question_fill(n, fill, cx);
                             // A reviewer's run counts with the task's reviews.
@@ -114,7 +114,7 @@ impl Workspace {
                 let limit = u64::from(state::with_settings(|s| s.token_warn_k)) * 1000;
                 for (path, written, usage) in read {
                     // Read of an agent the task has since left: the one it goes on with is read next time.
-                    let now_with = this.find(&path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].sessions.last().map(|s| s.profile.clone()));
+                    let now_with = this.entry(&path).and_then(|t| t.sessions.last().map(|s| s.profile.clone()));
                     if now_with.is_some_and(|id| id != usage.profile) {
                         continue;
                     }
@@ -133,7 +133,7 @@ impl Workspace {
                         }
                     }
                     let fill = usage.fill();
-                    if let Some(view) = this.find(&path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].live.view.clone()) {
+                    if let Some(view) = this.entry(&path).and_then(|t| t.live.view.clone()) {
                         view.update(cx, |t, cx| {
                             if t.context_fill != fill {
                                 t.context_fill = fill;

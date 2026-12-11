@@ -246,7 +246,7 @@ impl Workspace {
         let mut known = Vec::new();
         let mut ask = Vec::new();
         for (path, project, hint) in due {
-            match self.find(&path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].live.view.clone()) {
+            match self.entry(&path).and_then(|t| t.live.view.clone()) {
                 Some(view) if !now => known.extend(view.read(cx).touched(cx).map(|files| (files, path))),
                 loaded => ask.push((path, project, hint, loaded.is_some())),
             }

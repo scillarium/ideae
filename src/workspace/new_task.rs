@@ -520,7 +520,7 @@ impl Workspace {
             let key = repo.clone();
             return self.with_host(&repo, window, cx, Box::new(move |this, window, cx| {
                 // By its path: the list may have changed while its host was connected.
-                if let Some(project) = this.projects.iter().position(|p| p.path == key) {
+                if let Some(project) = this.project_at(&key) {
                     this.create_worktree_task(project, title, prompt, notes, agents, given, window, cx)
                 }
             }));
@@ -529,7 +529,7 @@ impl Workspace {
             let folder = repo.clone();
             let has_commit = cx.background_spawn(async move { git::adopt(&folder) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let Some(project) = this.projects.iter().position(|p| p.path == repo) else { return };
+                let Some(project) = this.project_at(&repo) else { return };
                 if has_commit {
                     return this.create_worktree_task(project, title, prompt, notes, agents, given, window, cx);
                 }

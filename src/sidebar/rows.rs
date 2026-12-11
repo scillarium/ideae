@@ -806,7 +806,7 @@ impl Workspace {
     /// A task an agent proposes: whose agent, its title, Start and Decline;
     /// its prompt in the tooltip.
     pub(super) fn render_proposal(&self, (id, parent, title, prompt): (u32, PathBuf, String, String), cx: &mut Context<Self>) -> AnyElement {
-        let by = self.find(&parent).map(|(pi, ti)| self.projects[pi].tasks[ti].label()).unwrap_or_default();
+        let by = self.entry(&parent).map(|t| t.label()).unwrap_or_default();
         let tip = format!("The agent of {by} asks for a task of its own, with an agent of its own, told:\n\n{}", crate::said::cap(&prompt, 1200));
         v_flex()
             .id(SharedString::from(format!("proposal-{id}")))

@@ -345,9 +345,7 @@ impl Workspace {
                 } else {
                     this.window_left = None;
                     // Back at the window: the task in view has its servers again.
-                    if let Some(view) = this.active_view() {
-                        view.update(cx, |t, cx| t.wake_language_servers(cx));
-                    }
+                    this.in_view(cx, |t, cx| t.wake_language_servers(cx));
                 }
             }),
             // Every theme change, from the switcher or the OS, recolors the terminals.

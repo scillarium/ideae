@@ -226,7 +226,7 @@ impl Workspace {
     /// The chat's agent ended, its folder moved to the system's trash, then
     /// git's record of it and its branch gone. No trash (Windows): it stays.
     pub fn delete_chat(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_chat(path) || self.find(path).is_some_and(|(pi, ti)| self.projects[pi].tasks[ti].live.busy.is_some()) {
+        if !self.is_chat(path) || self.entry(path).is_some_and(|t| t.live.busy.is_some()) {
             return;
         }
         self.stop(path, window, cx);
@@ -435,7 +435,7 @@ impl Workspace {
     /// with its conversation (as a question becomes a task).
     fn chat_to_task(&mut self, chat: &Path, repo: &Path, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((profile, session, chat_branch, title)) = self.chat_agent(chat) else { return };
-        let Some(pi) = self.projects.iter().position(|p| p.path == repo) else { return };
+        let Some(pi) = self.project_at(repo) else { return };
         let branch = naming::branch_name_as(&title, &self.projects[pi].values().branch);
         let base = self.projects[pi].values().base.clone();
         let task = git::task_worktree_dir(repo, &branch);
@@ -529,7 +529,7 @@ impl Workspace {
             let copied = cx.background_spawn(async move { copy_files(&dir, &files, &to) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 // By its path: the list may have changed meanwhile.
-                let Some(pi) = this.projects.iter().position(|p| p.path == root) else { return };
+                let Some(pi) = this.project_at(&root) else { return };
                 let there = "a question asked in its main checkout, beside the project's own agent, which goes on with its work there: change files only when asked to".to_string();
                 let mut told = told_moved(&from, &name, &there, &copied, &dest);
                 // Its conversation not carried (its id never came): what it was asked, at least.

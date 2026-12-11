@@ -252,7 +252,7 @@ impl Workspace {
     /// Told: the proposal waits in Needs you, where it is allowed or
     /// declined when you get to it; nothing comes over what you do.
     fn propose_task(&mut self, parent: &Path, title: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let by = self.find(parent).map(|(pi, ti)| self.projects[pi].tasks[ti].label()).unwrap_or_default();
+        let by = self.entry(parent).map(|t| t.label()).unwrap_or_default();
         let told = format!("The agent of {by} asks to start a task: {title}. It waits in Needs you.");
         if window.is_window_active() {
             window.push_notification(Notification::info(told).title("A task proposed"), cx);
