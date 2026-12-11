@@ -174,3 +174,37 @@ fn what_another_window_changed_shows_here(cx: &mut gpui_kit::TestAppContext) {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Every field of a project the store shares (not a window's own) is taken in when another window
+/// changes it: one added to `ProjectState` fails here until `take_in_changes` has its arm.
+#[test]
+fn a_project_s_shared_fields_are_all_taken_from_another_window() {
+    let full = ProjectState {
+        path: "/w/p".into(),
+        space: Some("Work".into()),
+        space_id: Some("s1".into()),
+        settings: crate::layers::Overrides { base: Some("develop".into()), ..Default::default() },
+        collapsed: true,
+        tasks: vec![state::TaskState::default()],
+        check: "make test".into(),
+        check_auto: true,
+        verdicts: Default::default(),
+        stale_verdicts: vec!["g".into()],
+        own: Some(Default::default()),
+        trusted: [("k".to_string(), true)].into(),
+        hints_off: vec!["h".into()],
+        agent: Some("claude".into()),
+        base: "develop".into(),
+        worktrees: "/w".into(),
+        lsp_off: true,
+        pr_off: true,
+        check_to_agent: 1,
+        made_by_agents: [("/w/x".into(), "/w/p".into())].into(),
+    };
+    let json = serde_json::to_value(&full).unwrap();
+    let window = ideae_core::store::migrate::PROJECT_WINDOW;
+    let mut shared: Vec<&str> = json.as_object().unwrap().keys().map(String::as_str).filter(|k| !window.contains(k) && !["path", "tasks"].contains(k)).collect();
+    shared.sort_unstable();
+    // The arms of `take_in_changes`' match on a project's fields.
+    assert_eq!(shared, ["check", "check_auto", "hints_off", "made_by_agents", "own", "settings", "stale_verdicts", "trusted", "verdicts"]);
+}

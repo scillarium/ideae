@@ -35,7 +35,7 @@ pub const MACHINE_FIELDS: &[&str] = &[
 
 /// A project's fields that are a window's: where it sorts it, folded or
 /// not; and those written for older builds only, from its layer.
-pub(super) const PROJECT_WINDOW: &[&str] = &["space", "space_id", "collapsed", "agent", "base", "worktrees", "lsp_off", "pr_off", "check_to_agent"];
+pub const PROJECT_WINDOW: &[&str] = &["space", "space_id", "collapsed", "agent", "base", "worktrees", "lsp_off", "pr_off", "check_to_agent"];
 
 /// A task's fields that are a window's: whether it was open there, its tabs.
 const TASK_WINDOW: &[&str] = &["open", "session"];
