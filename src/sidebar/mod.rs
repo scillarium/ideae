@@ -339,6 +339,17 @@ enum QuestionRows {
     Live,
 }
 
+/// What a question's row tells, the list's and the rail's (`question_facts`).
+struct QuestionFacts {
+    asks: bool,
+    works: bool,
+    /// Its agent's status mark; none while it is asleep.
+    glyph: Option<(&'static str, Hsla)>,
+    /// What its second line, or the rail's tooltip, says: answered, whose,
+    /// asleep, what it does or asks.
+    state: Option<String>,
+}
+
 impl Workspace {
     pub fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.sidebar.search.read(cx).value().trim().to_lowercase();
