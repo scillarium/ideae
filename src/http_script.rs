@@ -167,7 +167,9 @@ const PRELUDE: &str = r#"
     try { if (/json/i.test(r.mime) || /^\s*[\[{]/.test(r.body)) body = parse(r.body); } catch (e) {}
     globalThis.response = { status: r.status, body, headers: headers(r.headers), contentType: { mimeType: r.mime, charset: r.charset } };
   }
-  globalThis.__finish = () => stringify(out);
+  // A lone surrogate read back would make the whole of it unreadable.
+  const toWellFormed = String.prototype.toWellFormed;
+  globalThis.__finish = () => stringify(out, (k, v) => (typeof v === "string" ? toWellFormed.call(v) : v));
 })
 "#;
 
@@ -214,6 +216,8 @@ fn hmac(alg: String, key: String, data: String) -> String {
 const MOST_TIME: Duration = Duration::from_secs(5);
 /// What reading back what it left may take: its values are plain by then.
 const FINISH_TIME: Duration = Duration::from_secs(1);
+/// What a script may take beside its input: an answer of 32 MB parsed takes
+/// many times that.
 const MOST_MEMORY: usize = 256 << 20;
 /// Under the thread's own stack: QuickJS throws before it runs out.
 const MOST_STACK: usize = 8 << 20;
@@ -246,7 +250,6 @@ fn said<'js>(ctx: &Ctx<'js>, error: CaughtError<'js>) -> String {
 fn run_here(code: &str, given: &Given, most_time: Duration) -> Ran {
     let failed = |error: String| Ran { globals: given.globals.clone(), variables: given.variables.clone(), error: Some(error), ..Default::default() };
     let Ok(runtime) = Runtime::new() else { return failed("the script could not be run".into()) };
-    runtime.set_memory_limit(MOST_MEMORY);
     runtime.set_max_stack_size(MOST_STACK);
     let deadline = Rc::new(Cell::new(Instant::now() + most_time));
     let late = Rc::new(Cell::new(false));
@@ -266,6 +269,8 @@ fn run_here(code: &str, given: &Given, most_time: Duration) -> Ran {
         Ok(input) => input,
         Err(e) => return failed(e.to_string()),
     };
+    let most_memory = MOST_MEMORY + 16 * input.len();
+    runtime.set_memory_limit(most_memory);
     let late_error = || format!("the script ran longer than {} s and was stopped", most_time.as_secs_f32());
     let error = context.with(|ctx| {
         let globals = ctx.globals();
@@ -282,9 +287,12 @@ fn run_here(code: &str, given: &Given, most_time: Duration) -> Ran {
             (!exit).then(|| if late.get() { late_error() } else { said(&ctx, e) })
         }))
     });
+    // QuickJS throws null when it has no memory left even for an error.
+    let full = || usize::try_from(runtime.memory_usage().malloc_size).unwrap_or(0) > most_memory / 2;
+    let told = |e: String| if e == "null" && full() { "the script ran out of memory".to_string() } else { e };
     let error = match error {
-        Ok(error) => error,
-        Err(e) => return failed(e),
+        Ok(error) => error.map(told),
+        Err(e) => return failed(told(e)),
     };
     // What it left for later (a `then`, the rest of an async function).
     context.with(|ctx| while !late.get() && ctx.drain_jobs().is_err() {});

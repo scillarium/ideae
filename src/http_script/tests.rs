@@ -173,3 +173,25 @@ fn a_script_has_no_files_no_network_and_bounds() {
     assert!(ran.error.is_some_and(|e| e.contains("memory")));
     assert!(run("const f = (n) => f(n + 1); f(0);", &given(&env, &empty, None)).error.is_some_and(|e| e.contains("stack")));
 }
+
+#[test]
+fn an_answer_of_the_largest_size_is_still_parsed() {
+    let (env, empty) = (BTreeMap::new(), BTreeMap::new());
+    let one = r#"{"id":1,"name":"x"},"#;
+    let body = format!("[{}{{\"id\":2}}]", one.repeat((32 << 20) / one.len() - 1));
+    let reply = Reply { status: 200, headers: &[], body: &body, mime: "application/json", charset: "utf-8" };
+    let ran = run("client.log(typeof response.body, response.body.length, response.body.at(-1).id)", &given(&env, &empty, Some(reply)));
+    assert_eq!(ran.error, None);
+    assert_eq!(ran.logs, [format!("object {} 2", (32 << 20) / one.len())]);
+}
+
+#[test]
+fn a_lone_surrogate_does_not_lose_what_a_script_left() {
+    let (env, empty) = (BTreeMap::new(), BTreeMap::new());
+    let ran = run(r#"client.log("a\ud800b"); client.global.set("g", ["\udc00"]); request.variables.set("v", "x\ud800"); client.test("t\ud800", () => {});"#, &given(&env, &empty, None));
+    assert_eq!(ran.error, None);
+    assert_eq!(ran.logs, ["a\u{FFFD}b"]);
+    assert_eq!(ran.globals["g"], serde_json::json!(["\u{FFFD}"]));
+    assert_eq!(ran.variables["v"], "x\u{FFFD}");
+    assert_eq!(ran.tests[0].name, "t\u{FFFD}");
+}
