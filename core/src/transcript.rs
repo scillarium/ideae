@@ -109,14 +109,17 @@ pub struct ByMessage {
 }
 
 impl ByMessage {
-    /// What `answer` adds to what was counted.
+    /// What `answer` adds to what was counted: of a copy of the same
+    /// answer, only what it says beyond the most of those before it.
     pub fn take(&mut self, answer: &Answer) -> Usage {
         let mut more = answer.usage;
         if !answer.id.is_empty() && answer.id == self.id {
             more.take_back(&self.last);
+            self.last.each(&answer.usage, |a, b| *a = (*a).max(b));
+        } else {
+            self.id = answer.id.to_string();
+            self.last = answer.usage;
         }
-        self.id = answer.id.to_string();
-        self.last = answer.usage;
         more
     }
 }

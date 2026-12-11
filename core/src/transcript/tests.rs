@@ -42,6 +42,13 @@ fn an_answer_written_again_counts_once_its_last_copy() {
         sum.add(&by.take(&answer(&v).unwrap()));
     }
     assert_eq!((sum.input, sum.output), (10, 9));
+    // A copy that says less counts nothing, and the one after it only what it has beyond the most counted.
+    let mut by = ByMessage::default();
+    let mut sum = Usage::default();
+    for v in [line("m1", text("a"), usage(10)), line("m1", text("b"), usage(5)), line("m1", text("c"), usage(12))] {
+        sum.add(&by.take(&answer(&v).unwrap()));
+    }
+    assert_eq!((sum.input, sum.output), (10, 12));
 }
 
 #[test]
