@@ -85,12 +85,14 @@ src/task/          one task, a module: what is private to it is seen by all of i
   outline.rs       a file's structure: a query per language (`queries/outline/`, each with its case in `cases.txt`), regions, a `.sql` file's statements
 src/test_files.rs  which files are tests': built-in rules (folders, names by language) and a project's globs (layers' `tests`)
 src/copying.rs     text taken out of the app: selectable text, Copy items of menus, an error shown whole
+src/dialogs.rs     a question before an act (`confirm`, `Ask`): its words, its button, whether what it does is gone for good
+src/command_dialog.rs  the palette's, Search everywhere's and the finder's list over the window: opened, its list, its row of kinds
 src/menu.rs        the macOS menu bar, kept short: tasks, git and the window, not the editor's commands
 src/global_menu.rs Linux: the same menus on the session bus as GTK exports an app's (org.gtk.Menus, org.gtk.Actions), for GNOME Shell's global menu; where they are, told with each window by gpui-fast-linux (gtk_shell1 on Wayland, _GTK_* on X11)
 src/commands.rs    the commands on a task, its project, its variants, its git: names and what allows them, for the menu bar, the sidebar and the palette
 src/everywhere.rs  Search everywhere (Shift twice): classes, files, other declarations and the palette's commands in one list, each kind under its heading; Tab narrows to a kind, and to the files' text
 src/file_icons.rs  file and folder icons (assets/file-icons, JetBrains' new UI), by name
-src/state.rs       state.json; APP_ID (ideae vs ideae-dev)
+src/state.rs       state.json; APP_ID (ideae vs ideae-dev); Settings declared with their defaults (`with_defaults!`), a task's saved fields (`TaskRecord`)
 src/ui_scale.rs    the interface text (Settings, Ctrl+Alt+=/-/0, at first the system's text scale): gpui's platform wrapped, each window told it is
                    smaller and denser by the factor, places on their way in divided, out multiplied (scripts/ui-scale-traits.py: none of the traits' methods left out)
 src/style.rs       the window's style as what it draws (`look().plates`, `.cards`, `.tab_heads`…): Classic's values and Air's; views ask it, not which style it is
@@ -126,6 +128,9 @@ src/machine.rs     this machine's store, kept by the daemon for its windows (by 
                    store in goes to it; state.json written whole as before, with the store's rev (IDEAE_NO_STORE=1: state.json
                    alone). workspace/elsewhere.rs: what another window changed, taken into the model field by field
 src/secrets.rs     agents' keys out of the state: sealed for this machine in secrets.json, no keyring
+src/keyring.rs     the system's keyring: a kind of item (a connection's password, a token) read, written, deleted on each system, named as earlier builds did
+src/local_url.rs   an address of this machine (localhost, its names), a port's place in it
+src/testing.rs     the tests' setup: a folder of their own, a shell script, a throwaway repository
 src/meter.rs       Claude Code's status line (`ideae --statusline`): the window, cost and plan limits it tells, kept by session; the user's own line run in its place
 src/agent.rs       agents' reports bridge: Claude Code hooks, Codex notify, OpenCode plugin (unix socket, `ideae --hook`)
 src/agents/        agent profiles and adapters (docs/agents.md): how each kind starts, resumes, reports, is asked once
@@ -141,7 +146,7 @@ src/crash.rs       what a panic leaves: crashes.log next to the state, told at t
 core/src/plan.rs   an agent's plan as steps, from each agent's form of it (a todo list, update_plan, a plan's Markdown)
 core/src/test_tmp.rs  a test run's temporary files in a folder of its own, gone when it ends
 core/src/fsx.rs    files written whole (a part of their own beside them, renamed), private or a script; jsonl.rs files of a value a line: read, appended, rewritten, capped, one followed as it grows (Followed)
-core/src/transcript.rs  Claude Code's answers: their usage, counted once (ByMessage), the last answer (LastAnswer); time.rs days of the calendar and transcripts' times
+core/src/transcript.rs  Claude Code's answers: their usage, counted once (ByMessage), the last answer (LastAnswer); time.rs days of the calendar and transcripts' times; text.rs text cut to be shown (`ellipsized`)
 core/src/shell.rs  words quoted for sh or PowerShell, a line split into its words; ipc.rs a local endpoint (a unix socket, a loopback port and its token)
 core/src/download.rs  curl under one policy: HTTPS only, a connect timeout, an end to a stall, a whole time and size where set
 core/src/procs/table.rs  the process table: a process's stat, every pid, descendants, a tree ended, the TCP table, who listens on a port
