@@ -158,14 +158,18 @@ pub fn connect(tx: async_channel::Sender<String>) {
 /// Where the running window listens: one per state file, so that a run on
 /// a scratch state (`IDEAE_STATE`) has its own.
 fn address() -> PathBuf {
-    use std::hash::{Hash as _, Hasher as _};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    crate::state::state_path().hash(&mut h);
+    let state = crate::state::state_path();
+    let mut of = state.as_os_str().as_encoded_bytes().to_vec();
     // A test's own, never the user's window.
-    if cfg!(test) {
-        std::process::id().hash(&mut h);
+    let test = cfg!(test).then(std::process::id);
+    if let Some(pid) = test {
+        of.extend(format!("#{pid}").bytes());
     }
-    crate::state::runtime_dir().join(format!("open-{:016x}", h.finish()))
+    let ext = if cfg!(unix) { ".sock" } else { ".addr" };
+    match test {
+        Some(pid) => ideae_core::paths::per_state(&crate::state::runtime_dir(), "open", ext, &of, (&state, pid)),
+        None => ideae_core::paths::per_state(&crate::state::runtime_dir(), "open", ext, &of, &state),
+    }
 }
 
 /// Listens for lines from another run of the app, each handed on.

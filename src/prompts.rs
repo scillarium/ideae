@@ -43,10 +43,7 @@ pub struct Repeat {
     pub since: u32,
 }
 
-/// FNV-1a: the same hash in every run and build, unlike std's.
-fn hash(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
-}
+use ideae_core::paths::stable_hash as hash;
 
 /// The words of a prompt with what changes from one task to the next left
 /// out (code, addresses, paths, numbers, `#12`): none for a command, a

@@ -1,7 +1,7 @@
 //! Where things are: the app's name on the system, the folder of its
 //! sockets, the running binary.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A debug build is another app (`ideae-dev`): its own sockets and state.
 pub const APP_ID: &str = if cfg!(debug_assertions) { "ideae-dev" } else { "ideae" };
@@ -120,8 +120,51 @@ pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// FNV-1a: the same in every run and every build, for names that are
+/// found again later (a file, a socket), which std's hasher may not keep.
+pub fn stable_hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// `{prefix}-{key}{ext}` in `dir`: a name of its own for each state (a
+/// run on a scratch IDEAE_STATE has its own daemon, its own window socket),
+/// `key` a stable hash of `of`. While one of the name std's hasher gave it
+/// before (of `before`) is there, that one: a window of a newer build still
+/// finds the daemon of an older one to take its terminals over, an agent
+/// that outlived a window the socket it was told, and every side of it
+/// agrees on the name.
+pub fn per_state(dir: &Path, prefix: &str, ext: &str, of: &[u8], before: impl std::hash::Hash) -> PathBuf {
+    use std::hash::Hasher as _;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    before.hash(&mut h);
+    let old = dir.join(format!("{prefix}-{:016x}{ext}", h.finish()));
+    if std::fs::symlink_metadata(&old).is_ok() {
+        return old;
+    }
+    dir.join(format!("{prefix}-{:016x}{ext}", stable_hash(of)))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_name_of_before_is_kept_while_it_is_there() {
+        let dir = std::env::temp_dir().join(format!("ideae-per-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = std::ffi::OsStr::new("/scratch/state.json");
+        let new = super::per_state(&dir, "daemon", ".sock", state.as_encoded_bytes(), state);
+        assert_eq!(new, dir.join(format!("daemon-{:016x}.sock", super::stable_hash(b"/scratch/state.json"))));
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        state.hash(&mut h);
+        let old = dir.join(format!("daemon-{:016x}.sock", h.finish()));
+        std::fs::write(&old, "").unwrap();
+        assert_eq!(super::per_state(&dir, "daemon", ".sock", state.as_encoded_bytes(), state), old, "an older build's daemon is found");
+        std::fs::remove_file(&old).unwrap();
+        assert_eq!(super::per_state(&dir, "daemon", ".sock", state.as_encoded_bytes(), state), new);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Without the session's variables (ssh), the same folder as with them.
     #[cfg(target_os = "macos")]
     #[test]

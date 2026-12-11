@@ -104,12 +104,7 @@ pub fn token_ok_with(key: &[u8], root: &Path, token: &str) -> bool {
 pub fn window_socket() -> PathBuf {
     let dir = crate::paths::runtime_dir();
     match std::env::var_os("IDEAE_STATE") {
-        Some(state) => {
-            use std::hash::{Hash as _, Hasher as _};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            state.hash(&mut h);
-            dir.join(format!("mcp-{:016x}.sock", h.finish()))
-        }
+        Some(state) => crate::paths::per_state(&dir, "mcp", ".sock", state.as_encoded_bytes(), &state),
         None => dir.join("mcp.sock"),
     }
 }

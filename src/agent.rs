@@ -118,10 +118,7 @@ impl Bridge {
         } else if let Some(state) = std::env::var_os("IDEAE_STATE") {
             // A run with its own state (tests, experiments) must not rewrite
             // the file the user's agents read.
-            use std::hash::{Hash as _, Hasher as _};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            state.hash(&mut h);
-            kept.join(format!("hooks-{:016x}.json", h.finish()))
+            ideae_core::paths::per_state(&kept, "hooks", ".json", state.as_encoded_bytes(), &state)
         } else if cfg!(unix) {
             kept.join("hooks.json")
         } else {

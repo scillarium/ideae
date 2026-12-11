@@ -306,7 +306,7 @@ pub fn note_screen(scale: f32) {
 /// FNV-1a: the same in every build, as a port given to a running agent
 /// must stay right for the window of the next build.
 fn fnv(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    ideae_core::paths::stable_hash(text.as_bytes())
 }
 
 fn task_key(root: &Path) -> String {

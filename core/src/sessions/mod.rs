@@ -853,10 +853,7 @@ pub struct Index {
     pub dropped_to: u64,
 }
 
-/// FNV-1a: the same in every run and build.
-pub fn hash(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
-}
+pub use crate::paths::stable_hash as hash;
 
 /// `path` relative to `cwd` when it is in it.
 pub fn relative(path: &str, cwd: &str) -> String {

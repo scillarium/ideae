@@ -125,12 +125,10 @@ fn call_print(payload: &Value) -> Option<String> {
     Some(call_of(tool, &payload["tool_input"]))
 }
 
-/// A tool call's print: its name, a colon, a hash of its input.
+/// A tool call's print: its name, a colon, a hash of its input. The same
+/// in the window and in a hook run by ideae-server of another build.
 pub fn call_of(tool: &str, input: &Value) -> String {
-    use std::hash::{Hash as _, Hasher as _};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    input.to_string().hash(&mut hasher);
-    format!("{tool}:{:016x}", hasher.finish())
+    format!("{tool}:{:016x}", crate::paths::stable_hash(input.to_string().as_bytes()))
 }
 
 /// Whether a tool call waits for the user to answer.
