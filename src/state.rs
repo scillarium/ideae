@@ -1268,32 +1268,11 @@ pub struct WebLook {
     pub devtools: String,
 }
 
+pub use ideae_core::store::records::{AgentSession, CrewRecord, QuestionState, ReviewNote, TaskLink};
 /// Debug builds are a separate app: their own data, sockets, window class
 /// and launcher, so a dev build never touches the release one's tasks.
-pub use ideae_core::store::records::{AgentSession, CrewRecord, QuestionState, ReviewNote, TaskLink};
 pub use ideae_core::paths::APP_ID;
-pub use ideae_core::paths::{now, runtime_dir};
-
-pub use ideae_core::paths::data_home;
-
-/// Sockets, hook files and browser profiles of running instances.
-
-pub fn data_dir() -> PathBuf {
-    data_home().join(APP_ID)
-}
-
-/// Where the state is, and what is kept next to it.
-pub fn state_dir() -> PathBuf {
-    state_path().parent().map(PathBuf::from).unwrap_or_else(data_dir)
-}
-
-pub fn state_path() -> PathBuf {
-    // A separate state for experiments, such as headless test runs.
-    match std::env::var_os("IDEAE_STATE") {
-        Some(path) => PathBuf::from(path),
-        None => data_dir().join("state.json"),
-    }
-}
+pub use ideae_core::paths::{data_dir, data_home, now, runtime_dir, state_dir, state_file as state_path};
 
 pub fn load() -> State {
     let path = state_path();

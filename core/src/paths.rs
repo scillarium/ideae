@@ -79,13 +79,23 @@ pub fn data_home() -> PathBuf {
     var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share"))).unwrap_or_else(std::env::temp_dir)
 }
 
+/// This app's own folder in [`data_home`], of the app this process serves ([`app`]).
+pub fn data_dir() -> PathBuf {
+    data_home().join(app())
+}
+
 /// This app's state.json, of the app this process serves ([`app`]): as a
 /// window here keeps it (IDEAE_STATE for a run of its own).
 pub fn state_file() -> PathBuf {
     match std::env::var_os("IDEAE_STATE") {
         Some(path) => PathBuf::from(path),
-        None => data_home().join(app()).join("state.json"),
+        None => data_dir().join("state.json"),
     }
+}
+
+/// Where the state is, and what is kept next to it.
+pub fn state_dir() -> PathBuf {
+    state_file().parent().map(PathBuf::from).unwrap_or_else(data_dir)
 }
 
 /// [`runtime_dir`], made if missing, refused unless it is this user's and

@@ -66,12 +66,7 @@ impl Answer {
 
 /// Where the key of the worktrees' tokens is kept: next to the state.
 pub fn key_file() -> PathBuf {
-    let data = || crate::paths::data_home().join(crate::paths::APP_ID);
-    let dir = match std::env::var_os("IDEAE_STATE") {
-        Some(state) => PathBuf::from(state).parent().map(PathBuf::from).unwrap_or_else(data),
-        None => data(),
-    };
-    dir.join("mcp.key")
+    crate::paths::state_dir().join("mcp.key")
 }
 
 type Mac = hmac::Hmac<sha2::Sha256>;
