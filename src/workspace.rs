@@ -2145,6 +2145,10 @@ impl Workspace {
         for row in entry.children.drain(..) {
             entry.children_gone.insert(row.child.id);
         }
+        // Nor waited for: a turn of before does not end when it goes on.
+        entry.waiting.clear();
+        entry.child_readers.clear();
+        entry.child_plans.clear();
         // Paused as any task is, the main thread too: the branch work starts
         // from is one click away, with its tabs.
         if !entry.main {

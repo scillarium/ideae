@@ -2673,8 +2673,12 @@ impl Workspace {
     /// each on its own, then what was found in its results folder under one
     /// row of them all, folded at first.
     fn kept_rows(&self, pi: usize, ti: usize, rail: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let front = self.front_row(pi, ti, cx);
         let t = &self.projects[pi].tasks[ti];
+        // A paused task is one line: its tabs come back with it.
+        if t.paused() {
+            return Vec::new();
+        }
+        let front = self.front_row(pi, ti, cx);
         let all = t.kept(cx);
         let in_hand = |at: usize| front == Some(crate::task::FrontRow::Kept(at));
         let mut rows: Vec<AnyElement> = all.iter().enumerate().filter(|(_, k)| !k.found).map(|(at, k)| self.kept_row(pi, ti, k.clone(), in_hand(at), rail, false, cx)).collect();

@@ -134,6 +134,16 @@ impl Workspace {
     /// A hook of a subagent's (its start, its tool calls, its stop).
     pub(super) fn child_heard(&mut self, event: agent::HookEvent, cx: &mut Context<Self>) {
         let Some(id) = event.sub.child.clone() else { return };
+        let Some(entry) = self.entry_mut(&event.task) else { return };
+        // Paused, or gone with its turn: what its dying agent still tells is of none shown.
+        if entry.view.is_none() || entry.children_gone.contains(&id) {
+            return;
+        }
+        // An agent of the harness's own: of no kind, never started (after a turn, Claude Code tells a
+        // SubagentStop of one). One known goes on, whatever its later events leave out.
+        if event.sub.kind.is_none() && !entry.children.iter().any(|r| r.child.id == id) {
+            return;
+        }
         let who = Who::of_tag(event.agent.as_deref());
         // What its calls do in the task counts as its agent's: a worktree it makes, the files it writes, a permission it waits for.
         if event.replayed.is_none() {
@@ -710,6 +720,11 @@ mod tests {
         // What it does, from its transcript till its hooks say.
         assert_eq!(rows(cx), [("c1".to_string(), ChildState::Running, Some("Find the login form".to_string()), Some("Reading f.txt".to_string()))]);
         assert!(workspace.update(cx, |w, _| w.children_polling), "its files read again while it works");
+        // Claude Code's own after a turn: of no kind, never started: no row. One known goes on without its kind.
+        step(cx, &mut |w, window, cx| w.on_hook(HookEvent { sub: Sub { child: Some("a9f1".into()), ..Default::default() }, ..hook("SubagentStop") }, window, cx));
+        assert_eq!(rows(cx).len(), 1, "not the harness's own");
+        step(cx, &mut |w, window, cx| w.on_hook(HookEvent { sub: Sub { child: Some("c1".into()), ..Default::default() }, message: Some("Reading f.txt".into()), ..hook("PreToolUse") }, window, cx));
+        assert_eq!(rows(cx)[0].1, ChildState::Running);
         // The agent's turn ends with it at work: not over.
         let stop = HookEvent { said: Some("Started it.".into()), sub: Sub { waiting: vec![Waiting { id: "c1".into(), kind: Some("Explore".into()), about: None }], ..Default::default() }, ..hook("Stop") };
         step(cx, &mut |w, window, cx| w.on_hook(stop.clone(), window, cx));
@@ -912,6 +927,10 @@ mod tests {
             assert!(t.view.is_none() && t.children.is_empty(), "no subagents of a paused task");
             assert!(t.children_gone.contains("c4"));
         });
+        // What its dying agent still tells of them: none back.
+        step(cx, &mut |w, window, cx| w.on_hook(of("PreToolUse", "c4"), window, cx));
+        step(cx, &mut |w, window, cx| w.on_hook(of("SubagentStart", "c9"), window, cx));
+        workspace.update(cx, |w, _| assert!(w.projects[0].tasks[0].children.is_empty() && w.projects[0].tasks[0].waiting.is_empty(), "none back, nothing waited for"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

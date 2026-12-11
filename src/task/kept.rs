@@ -324,6 +324,18 @@ impl TaskView {
     }
 }
 
+/// Results found, the latest this many at most: the older leave the list (their files stay).
+const FOUND_MOST: usize = 50;
+
+fn cap_found(kept: &mut Vec<Kept>) {
+    let mut over = kept.iter().filter(|k| k.found).count().saturating_sub(FOUND_MOST);
+    kept.retain(|k| {
+        let drop = over > 0 && k.found;
+        over -= usize::from(drop);
+        !drop
+    });
+}
+
 /// An approved plan's text as the app writes it (task/steps.rs): `plan-<time>.md` at the folder's top.
 fn is_plan_file(rel: &str) -> bool {
     rel.strip_prefix(ideae_core::out::OUT)
@@ -395,6 +407,7 @@ impl TaskView {
                         added = true;
                     }
                 }
+                cap_found(&mut this.kept);
                 if added {
                     this.check_kept(cx);
                     cx.emit(TaskEvent::Kept);
@@ -455,6 +468,17 @@ mod tests {
         assert!(super::presented(&root, "nowhere.md").is_err());
         assert!(super::presented(&root, "docs").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Found results are the latest few; those kept or shown stay whatever their number.
+    #[test]
+    fn found_results_are_the_latest() {
+        let file = |n: usize, found: bool| Kept { path: Some(format!(".ideae/out/{n}.png")), found, ..Default::default() };
+        let mut kept: Vec<Kept> = (0..super::FOUND_MOST + 5).map(|n| file(n, n != 2)).collect();
+        super::cap_found(&mut kept);
+        assert_eq!(kept.iter().filter(|k| k.found).count(), super::FOUND_MOST);
+        assert!(kept.contains(&file(2, false)), "one kept by hand stays");
+        assert!(!kept.contains(&file(0, true)) && kept.contains(&file(super::FOUND_MOST + 4, true)), "the oldest go");
     }
 
     /// The app's own approved plans are the Plan panel's: not found as results.
