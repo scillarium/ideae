@@ -9,7 +9,6 @@ pub mod http;
 
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-#[cfg(windows)]
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -109,22 +108,16 @@ pub fn window_socket() -> PathBuf {
     }
 }
 
-pub trait Stream: std::io::Read + std::io::Write + Send {}
-impl<T: std::io::Read + std::io::Write + Send> Stream for T {}
+pub use crate::ipc::Stream;
 
 /// Asks the window; a check can take as long as it runs.
 pub fn ask(address: &str, request: &Request) -> Answer {
     if address.is_empty() {
         return Answer::error("ideae's window is not reached from this machine: its socket was not forwarded here (the window says why)");
     }
-    #[cfg(unix)]
-    let stream = std::os::unix::net::UnixStream::connect(address).map(|s| Box::new(s) as Box<dyn Stream>);
-    #[cfg(windows)]
-    let stream = std::fs::read_to_string(address)
-        .map_err(std::io::Error::other)
-        .and_then(|a| a.trim().parse::<std::net::SocketAddr>().map_err(std::io::Error::other))
-        .and_then(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_secs(2)))
-        .map(|s| Box::new(s) as Box<dyn Stream>);
+    // On Windows the port is in a file, read at each question: it changes with each window.
+    let address = if cfg!(unix) { Ok(address.to_string()) } else { std::fs::read_to_string(address) };
+    let stream = address.and_then(|a| crate::ipc::connect(a.trim(), Duration::from_secs(2)));
     let Ok(mut stream) = stream else {
         return Answer::error("ideae's window is not open: what it shows (open files, problems, the check) and its language servers are not at hand now");
     };

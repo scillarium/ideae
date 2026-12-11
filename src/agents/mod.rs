@@ -753,23 +753,7 @@ pub fn or_else(first: &str, second: &str) -> String {
     if cfg!(windows) { format!("{first}; if (-not $?) {{ {second} }}") } else { format!("{first} || {second}") }
 }
 
-/// A random version-4 UUID: what Claude Code takes for a session id.
-pub fn uuid() -> String {
-    use std::hash::{BuildHasher as _, Hasher as _};
-    let random = || {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
-        h.finish()
-    };
-    let (a, b) = (random(), random());
-    let mut bytes = [0u8; 16];
-    bytes[..8].copy_from_slice(&a.to_le_bytes());
-    bytes[8..].copy_from_slice(&b.to_le_bytes());
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
-}
+pub use crate::secrets::uuid;
 
 /// What starts an agent in a task's terminal.
 #[derive(Clone, Debug, PartialEq)]

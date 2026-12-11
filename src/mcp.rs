@@ -15,8 +15,6 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-#[cfg(windows)]
-use std::time::Duration;
 
 pub use ideae_core::mcp::{Answer, Request, run_server};
 use ideae_core::mcp::{CREW_ENV, ID_ENV, PORT_ENV, ROOT_ENV, SOCK_ENV, Stream, TICKET_ENV, TOKEN_ENV};
@@ -159,30 +157,14 @@ pub fn listen(on_request: impl Fn(Request, async_channel::Sender<Answer>) + Send
         std::fs::create_dir_all(dir)?;
     }
     let on_request = std::sync::Arc::new(on_request);
-    #[cfg(unix)]
-    let accept = {
-        let _ = std::fs::remove_file(&path);
-        let listener = std::os::unix::net::UnixListener::bind(&path)?;
-        move || {
-            listener.accept().ok().map(|(s, _)| {
-                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(10)));
-                Box::new(s) as Box<dyn Stream>
-            })
-        }
-    };
-    #[cfg(windows)]
-    let accept = {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
-        std::fs::write(path.with_extension("addr"), listener.local_addr()?.to_string())?;
-        move || {
-            listener.accept().ok().map(|(s, _)| {
-                let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
-                Box::new(s) as Box<dyn Stream>
-            })
-        }
-    };
+    // Each question carries its task's token (HMAC): no token of the port's own.
+    let (at, incoming) = ideae_core::ipc::listen(&path, None)?;
+    if cfg!(windows) {
+        std::fs::write(path.with_extension("addr"), at)?;
+    }
     std::thread::Builder::new().name("mcp-listener".into()).spawn(move || {
-        while let Some(stream) = accept() {
+        for stream in incoming {
+            stream.set_timeout(Some(std::time::Duration::from_secs(10)));
             let on_request = on_request.clone();
             std::thread::spawn(move || serve_one(stream, &*on_request));
         }

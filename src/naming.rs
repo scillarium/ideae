@@ -174,10 +174,7 @@ fn translit(c: &str) -> Option<&'static str> {
 }
 
 fn random_suffix() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
-    let mut n = h.finish();
+    let mut n = crate::secrets::random_u64();
     let alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789";
     (0..8)
         .map(|_| {
