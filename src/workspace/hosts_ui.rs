@@ -331,7 +331,7 @@ impl Workspace {
         let waiting = self.host_waiting.remove(&host).unwrap_or_default();
         for path in waiting {
             if let Some(entry) = self.entry_mut(&path) {
-                entry.busy = None;
+                entry.live.busy = None;
             }
         }
         window.push_notification(Notification::error("Projects on other machines need ideae on Linux or macOS for now.").title(format!("{host} not reached")), cx);
