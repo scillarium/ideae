@@ -66,12 +66,12 @@ impl Workspace {
             theme::set_ligatures(new.ligatures, cx);
         }
         if old.interface_text != new.interface_text {
-            let size = crate::ui_scale::interface_text(&new);
+            let size = crate::ui_scale::interface_text(new);
             // Out of this window's update: every window is told, this one too.
             cx.defer(move |cx| crate::ui_scale::set(size, cx));
         }
-        if theme::terminal_appearance(&old) != theme::terminal_appearance(&new) {
-            let appearance = theme::terminal_appearance(&new);
+        if theme::terminal_appearance(old) != theme::terminal_appearance(new) {
+            let appearance = theme::terminal_appearance(new);
             for view in self.views() {
                 view.update(cx, |t, cx| t.set_terminal_appearance(&appearance, cx));
             }
@@ -100,7 +100,7 @@ impl Workspace {
             cx.refresh_windows();
         }
         if old.keys != new.keys {
-            crate::keymap::rebind(&old, cx);
+            crate::keymap::rebind(old, cx);
             // Out of this window's update: the menus read the window.
             cx.defer(crate::menu::install);
         }
@@ -119,7 +119,7 @@ impl Workspace {
                 });
             }
         }
-        crate::predict::settings_changed(&old, &new, cx);
+        crate::predict::settings_changed(old, new, cx);
     }
 
     /// Draws with a theme at once, and keeps it as the one set for the side
