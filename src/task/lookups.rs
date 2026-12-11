@@ -128,12 +128,7 @@ impl TaskView {
     /// implementations when `implementations`: from the language server, by
     /// text search without one. One place opens at once, several in a list.
     pub(super) fn show_places(&mut self, path: PathBuf, pos: Position, implementations: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = self.tabs.iter().find_map(|t| match &t.kind {
-            TabKind::File(f) if f.read(cx).path == path => Some(f.clone()),
-            _ => None,
-        }) else {
-            return;
-        };
+        let Some(file) = self.file_view(&path, cx) else { return };
         let (text, client) = {
             let f = file.read(cx);
             let client = f.lsp_client.clone().filter(|_| f.lsp_ok != Some(false));

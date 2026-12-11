@@ -945,10 +945,12 @@ impl TaskView {
 
     /// The agent whose terminal `state` is.
     pub(super) fn agent_of_terminal(&self, state: &Entity<TerminalState>, cx: &App) -> Option<Who> {
-        self.tabs.iter().find_map(|t| match &t.kind {
-            TabKind::Terminal(v) if v.read(cx).state == *state => t.agent,
-            _ => None,
-        })
+        self.tab_of_terminal(state, cx).and_then(|ix| self.tabs[ix].agent)
+    }
+
+    /// The tab of a terminal, by its state.
+    pub(super) fn tab_of_terminal(&self, state: &Entity<TerminalState>, cx: &App) -> Option<usize> {
+        self.tabs.iter().position(|t| matches!(&t.kind, TabKind::Terminal(v) if v.read(cx).state == *state))
     }
 
     /// The tab of an agent, as it is started: a chat for one that speaks

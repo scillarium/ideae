@@ -74,10 +74,7 @@ impl TaskView {
 
     /// The text of the open file at `path`.
     pub(crate) fn open_text(&self, path: &std::path::Path, cx: &App) -> Option<String> {
-        self.tabs.iter().find_map(|tab| match &tab.kind {
-            TabKind::File(f) if f.read(cx).path == path => Some(f.read(cx).editor.read(cx).value().to_string()),
-            _ => None,
-        })
+        self.file_view(path, cx).map(|f| f.read(cx).editor.read(cx).value().to_string())
     }
 
     /// Commits what changed with `message`, as the commit box does.
@@ -88,12 +85,7 @@ impl TaskView {
 
     /// Types `text` at the cursor of the open file at `path`, and saves it.
     pub(crate) fn type_and_save(&self, path: &std::path::Path, text: &str, window: &mut Window, cx: &mut App) {
-        let Some(file) = self.tabs.iter().find_map(|tab| match &tab.kind {
-            TabKind::File(f) if f.read(cx).path == path => Some(f.clone()),
-            _ => None,
-        }) else {
-            return;
-        };
+        let Some(file) = self.file_view(path, cx) else { return };
         file.update(cx, |f, cx| {
             f.editor.update(cx, |e, cx| e.insert(text, window, cx));
             f.save(cx);
@@ -1649,7 +1641,7 @@ impl TaskView {
 
     /// Back to a recent file: its tab as it is, or opened where the cursor was.
     pub fn reopen_recent(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.tabs.iter().position(|t| matches!(&t.kind, TabKind::File(f) if f.read(cx).path == path));
+        let open = self.text_tab(&path, cx);
         match open {
             Some(ix) => {
                 self.record_nav(cx);

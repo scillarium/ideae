@@ -903,7 +903,7 @@ impl FileView {
         let task = self.task.clone();
         let description = if holds { "Its uncommitted transaction or cell changes not saved are lost too." } else { "It goes to the system's trash, where there is one." };
         crate::dialogs::confirm(window, cx, task, crate::dialogs::Ask::new(format!("Delete {name}?"), "Delete", crate::dialogs::Danger::GoneForGood).told(description), move |t, window, cx| {
-            if let Some(ix) = t.tabs.iter().position(|tab| matches!(&tab.kind, TabKind::File(f) if f.read(cx).path == path)) {
+            if let Some(ix) = t.text_tab(&path, cx) {
                 t.remove_tab(ix, window, cx);
             }
             let gone = path.clone();

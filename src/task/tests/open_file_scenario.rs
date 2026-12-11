@@ -405,12 +405,7 @@ fn an_open_file_is_drawn_beside_its_text(cx: &mut TestAppContext) {
                 _ => None,
             })
         });
-        let file = task.update(cx, |t, cx| {
-            t.tabs.iter().find_map(|tab| match &tab.kind {
-                TabKind::File(f) if f.read(cx).path == path => Some(f.clone()),
-                _ => None,
-            })
-        }).or(file).expect("the file's tab");
+        let file = task.update(cx, |t, cx| t.file_view(&path, cx)).or(file).expect("the file's tab");
         cx.update_window(handle.into(), |_, _, cx| file.update(cx, |f, cx| f.set_look(look, cx))).unwrap();
         cx.run_until_parked();
         file
