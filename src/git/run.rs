@@ -62,7 +62,7 @@ impl<'a> Git<'a> {
     /// Its output, untrimmed; its error output, trimmed, when it fails.
     pub(crate) fn text(self) -> Result<String, String> {
         let read_only = self.read_only;
-        let out = self.out().map_err(|e| format!("git: {e}"))?;
+        let out = self.out().map_err(failed)?;
         if out.success() || (read_only && out.code == Some(1)) {
             Ok(lossy(out.stdout))
         } else {
@@ -73,7 +73,7 @@ impl<'a> Git<'a> {
     /// What it said, trimmed, for a person: its output, or its error
     /// output when it printed none; the error output (else the output) when it fails.
     pub(crate) fn said(self) -> Result<String, String> {
-        let out = self.out().map_err(|e| format!("git: {e}"))?;
+        let out = self.out().map_err(failed)?;
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         let stderr = out.stderr.trim().to_string();
         if out.success() { Ok(if stdout.is_empty() { stderr } else { stdout }) } else { Err(if stderr.is_empty() { stdout } else { stderr }) }
@@ -82,6 +82,11 @@ impl<'a> Git<'a> {
 
 /// One file in Latin-1 is no reason to show nothing of all the others:
 /// what is not UTF-8 shows as U+FFFD.
+/// Why git could not be run: a deadline missed already names it.
+pub(super) fn failed(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::TimedOut { e.to_string() } else { format!("git: {e}") }
+}
+
 pub(super) fn lossy(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }

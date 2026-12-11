@@ -403,7 +403,7 @@ pub fn apply_hunk(root: &Path, patch: &str, reverse: bool, cached: bool) -> Resu
         args.push("--cached");
     }
     args.push("-");
-    let done = Git::new(root, &args).input(patch.as_bytes()).out().map_err(|e| format!("git: {e}"))?;
+    let done = Git::new(root, &args).input(patch.as_bytes()).out().map_err(run::failed)?;
     if done.success() {
         Ok(String::new())
     } else {
