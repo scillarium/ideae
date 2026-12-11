@@ -179,10 +179,10 @@ impl Workspace {
     /// agents go on there meanwhile), or nothing to say.
     pub(crate) fn host_state(&self, path: &Path) -> Option<(String, HostState)> {
         let (host, _) = crate::hosts::split(path)?;
-        if self.host_waiting.contains_key(&host) {
+        if self.hosts.host_waiting.contains_key(&host) {
             return Some((host, HostState::Connecting));
         }
-        if let Some(why) = self.host_failed.get(&host) {
+        if let Some(why) = self.hosts.host_failed.get(&host) {
             return Some((host, HostState::Failed(why.clone())));
         }
         #[cfg(unix)]
@@ -194,10 +194,10 @@ impl Workspace {
 
     /// A host not reached, tried again (a click on its state).
     pub(crate) fn retry_host(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.host_failed.remove(&host).is_none() || self.host_waiting.contains_key(&host) {
+        if self.hosts.host_failed.remove(&host).is_none() || self.hosts.host_waiting.contains_key(&host) {
             return;
         }
-        self.host_waiting.insert(host.clone(), Vec::new());
+        self.hosts.host_waiting.insert(host.clone(), Vec::new());
         self.connect_host(host, window, cx);
         cx.notify();
     }
@@ -210,10 +210,10 @@ impl Workspace {
         if crate::daemon::client::for_path(path).is_some() {
             return then(self, window, cx);
         }
-        self.host_then.entry(host.clone()).or_default().push(then);
-        if !self.host_waiting.contains_key(&host) {
-            self.host_failed.remove(&host);
-            self.host_waiting.insert(host.clone(), Vec::new());
+        self.hosts.host_then.entry(host.clone()).or_default().push(then);
+        if !self.hosts.host_waiting.contains_key(&host) {
+            self.hosts.host_failed.remove(&host);
+            self.hosts.host_waiting.insert(host.clone(), Vec::new());
             self.connect_host(host, window, cx);
         }
         cx.notify();
@@ -306,19 +306,19 @@ impl Workspace {
             return false;
         }
         if show {
-            self.host_shown = Some(path.to_path_buf());
+            self.hosts.host_shown = Some(path.to_path_buf());
         }
         if let Some(entry) = self.entry_mut(path) {
             entry.live.busy.get_or_insert_with(|| "connecting…".into());
         }
         // Being connected already (for a task, or for what waits on it).
-        let first = !self.host_waiting.contains_key(&host);
-        let waiting = self.host_waiting.entry(host.clone()).or_default();
+        let first = !self.hosts.host_waiting.contains_key(&host);
+        let waiting = self.hosts.host_waiting.entry(host.clone()).or_default();
         if !waiting.iter().any(|p| p == path) {
             waiting.push(path.to_path_buf());
         }
         if first {
-            self.host_failed.remove(&host);
+            self.hosts.host_failed.remove(&host);
             self.connect_host(host, window, cx);
         }
         cx.notify();
@@ -327,8 +327,8 @@ impl Workspace {
 
     #[cfg(not(unix))]
     fn connect_host(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.host_then.remove(&host);
-        let waiting = self.host_waiting.remove(&host).unwrap_or_default();
+        self.hosts.host_then.remove(&host);
+        let waiting = self.hosts.host_waiting.remove(&host).unwrap_or_default();
         for path in waiting {
             if let Some(entry) = self.entry_mut(&path) {
                 entry.live.busy = None;
@@ -359,8 +359,8 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let waiting = this.host_waiting.remove(&host).unwrap_or_default();
-                let then = this.host_then.remove(&host).unwrap_or_default();
+                let waiting = this.hosts.host_waiting.remove(&host).unwrap_or_default();
+                let then = this.hosts.host_then.remove(&host).unwrap_or_default();
                 for path in &waiting {
                     if let Some(entry) = this.entry_mut(path) {
                         entry.live.busy = None;
@@ -372,7 +372,7 @@ impl Workspace {
                             let told = format!("Its agents there have no ideae tools (open files, problems, the check, other agents) until the link is made again: {why}");
                             window.push_notification(Notification::warning(told).title(format!("{}: the window not reached from there", crate::hosts::label(&host))), cx);
                         }
-                        this.host_failed.remove(&host);
+                        this.hosts.host_failed.remove(&host);
                         crate::daemon::client::add_remote(host.clone(), daemon);
                         // Its tasks as the machine has them, before any of them starts.
                         if let Some(machine) = store {
@@ -385,7 +385,7 @@ impl Workspace {
                         }
                         // Its worktrees, as made there by anyone.
                         this.sync_worktrees(window, cx);
-                        let shown = this.host_shown.take();
+                        let shown = this.hosts.host_shown.take();
                         for then in then {
                             then(this, window, cx);
                         }
@@ -400,7 +400,7 @@ impl Workspace {
                     Err(e) => {
                         let why = crate::hosts::explain_ssh(&host, &e);
                         window.push_notification(Notification::error(why.clone()).title(format!("{} not reached", crate::hosts::label(&host))), cx);
-                        this.host_failed.insert(host.clone(), why);
+                        this.hosts.host_failed.insert(host.clone(), why);
                     }
                 }
                 cx.notify();
@@ -494,6 +494,24 @@ fn here(host: &str, mut event: agent::HookEvent) -> agent::HookEvent {
     event.worktree = event.worktree.as_deref().map(key);
     event.file = event.file.as_deref().filter(|f| f.starts_with('/')).map(key).or(event.file);
     event
+}
+
+/// The window's other machines: tasks waiting for theirs, what failed, what it does not show.
+#[derive(Default)]
+pub(crate) struct Hosts {
+    /// Projects of each connected machine this window does not show (its
+    /// sidebar offers them: "box: 3 more projects"), by host: path and name.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub more_elsewhere: std::collections::BTreeMap<String, Vec<(PathBuf, String)>>,
+    /// Tasks of hosts being connected, by host ([`hosts_ui`]), and the one
+    /// to show when its host is.
+    pub(crate) host_waiting: std::collections::BTreeMap<String, Vec<PathBuf>>,
+    /// What waits for a host to be connected to be done ([`hosts_ui`]).
+    pub(crate) host_then: std::collections::BTreeMap<String, Vec<hosts_ui::Then>>,
+    /// Hosts the last try to connect failed, and why (in words): told by
+    /// their projects until tried again.
+    pub(crate) host_failed: std::collections::BTreeMap<String, String>,
+    pub(crate) host_shown: Option<PathBuf>,
 }
 
 #[cfg(test)]

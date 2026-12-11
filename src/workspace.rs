@@ -443,10 +443,7 @@ pub struct Workspace {
     crew: crew::Crew,
     /// The machine's store this window opened (crate::machine): its saves go to that one alone.
     store: u64,
-    /// Projects of each connected machine this window does not show (its
-    /// sidebar offers them: "box: 3 more projects"), by host: path and name.
-    #[cfg_attr(not(unix), allow(dead_code))]
-    pub more_elsewhere: std::collections::BTreeMap<String, Vec<(PathBuf, String)>>,
+    pub(crate) hosts: hosts_ui::Hosts,
     /// The next task made sends its prompt: the dialog filled it, nobody
     /// has anything to add.
     send_next_prompt: bool,
@@ -556,20 +553,9 @@ pub struct Workspace {
     auto: automation::AutoState,
     /// Where tasks are archived (archive.rs).
     pub archive_dir: PathBuf,
-    /// Deferred tasks coming back now, and those that could not: told once.
-    waking: std::collections::HashSet<PathBuf>,
-    wake_failed: std::collections::HashSet<PathBuf>,
-    /// Tasks of hosts being connected, by host ([`hosts_ui`]), and the one
-    /// to show when its host is.
-    host_waiting: std::collections::BTreeMap<String, Vec<PathBuf>>,
-    /// What waits for a host to be connected to be done ([`hosts_ui`]).
-    host_then: std::collections::BTreeMap<String, Vec<hosts_ui::Then>>,
-    /// Hosts the last try to connect failed, and why (in words): told by
-    /// their projects until tried again.
-    host_failed: std::collections::BTreeMap<String, String>,
+    pub(crate) waking: archive_ui::Waking,
     /// Settings asked for and being opened (the language servers looked for first): asked again, nothing more.
     pub(crate) settings_opening: bool,
-    host_shown: Option<PathBuf>,
     /// Where agents' reports go, from this machine's daemon and others'.
     #[cfg_attr(not(unix), allow(dead_code))]
     hook_tx: async_channel::Sender<agent::HookEvent>,
@@ -1120,7 +1106,7 @@ impl Workspace {
             restoring: Vec::new(),
             crew: crew::Crew::from_records(&saved.crew),
             store,
-            more_elsewhere: Default::default(),
+            hosts: Default::default(),
             send_next_prompt: false,
             naming_tasks: Default::default(),
             chat_dragged: Default::default(),
@@ -1147,12 +1133,7 @@ impl Workspace {
             auto: Default::default(),
             archive_dir: crate::archive::root(),
             waking: Default::default(),
-            wake_failed: Default::default(),
-            host_waiting: Default::default(),
-            host_then: Default::default(),
-            host_failed: Default::default(),
             settings_opening: false,
-            host_shown: None,
             hook_tx: hook_tx.clone(),
         };
         this.restore(&saved, window, cx);
@@ -1741,7 +1722,7 @@ impl Workspace {
 
     fn switch_as(&mut self, path: &Path, wake: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Another shown meanwhile: the one whose host is connecting stays out of view.
-        self.host_shown = None;
+        self.hosts.host_shown = None;
         if self.entry_mut(path).is_some_and(|e| e.live.view.is_none()) && self.waits_for_host(path, true, window, cx) {
             return;
         }

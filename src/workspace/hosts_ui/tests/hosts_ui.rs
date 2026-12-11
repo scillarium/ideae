@@ -366,7 +366,7 @@ exec cat >> '{pwds}.told'
     let other_here = crate::hosts::join(host, &other);
     let hop_host = crate::hosts::split(&task).unwrap().0;
     until(cx, "the machine's other project offered", &|cx| {
-        workspace.update(cx, |w, _| w.more_elsewhere.get(&hop_host).is_some_and(|more| more.iter().any(|(p, name)| *p == other_here && name == "other")))
+        workspace.update(cx, |w, _| w.hosts.more_elsewhere.get(&hop_host).is_some_and(|more| more.iter().any(|(p, name)| *p == other_here && name == "other")))
     });
     workspace.update(cx, |w, _| assert!(w.projects.iter().all(|p| p.path != other_here), "not in the list until shown"));
     cx.update_window(handle.into(), |_, window, cx| {
@@ -379,7 +379,7 @@ exec cat >> '{pwds}.told'
     workspace.update(cx, |w, _| {
         let p = w.projects.iter().find(|p| p.path == other_here).expect("shown");
         assert_eq!(p.tasks.iter().find(|t| t.main).map(|t| t.title.as_str()), Some("Other's main"), "with its tasks as the machine has them");
-        assert!(!w.more_elsewhere.contains_key(&hop_host), "offered no more");
+        assert!(!w.hosts.more_elsewhere.contains_key(&hop_host), "offered no more");
     });
     // Removed from the list here, as Remove does: it stays there, offered again.
     workspace.update(cx, |w, cx| {
@@ -387,7 +387,7 @@ exec cat >> '{pwds}.told'
         w.find_more_elsewhere(&hop_host);
         w.save(cx);
     });
-    workspace.update(cx, |w, _| assert!(w.more_elsewhere.get(&hop_host).is_some_and(|more| more.iter().any(|(p, _)| *p == other_here))));
+    workspace.update(cx, |w, _| assert!(w.hosts.more_elsewhere.get(&hop_host).is_some_and(|more| more.iter().any(|(p, _)| *p == other_here))));
     let kept: ideae_core::store::Machine = serde_json::from_slice(&std::fs::read(dir.join("box-state").join("machine.json")).unwrap()).unwrap();
     assert!(kept.projects.iter().any(|p| p.path == other), "still that machine's");
     workspace.update(cx, |w, _| {

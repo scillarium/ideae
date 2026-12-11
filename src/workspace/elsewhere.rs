@@ -89,9 +89,9 @@ impl Workspace {
             })
             .collect();
         if more.is_empty() {
-            self.more_elsewhere.remove(host);
+            self.hosts.more_elsewhere.remove(host);
         } else {
-            self.more_elsewhere.insert(host.to_string(), more);
+            self.hosts.more_elsewhere.insert(host.to_string(), more);
         }
     }
 

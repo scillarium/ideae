@@ -832,7 +832,7 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 for (item, pr) in due {
-                    if this.waking.contains(&item.file) || this.wake_failed.contains(&item.file) {
+                    if this.waking.waking.contains(&item.file) || this.waking.wake_failed.contains(&item.file) {
                         continue;
                     }
                     let key = item.key();
@@ -845,7 +845,7 @@ impl Workspace {
                     let on_branch = pr.as_ref().is_some_and(|p| matches!(p.state, crate::pr::PrState::Open | crate::pr::PrState::Draft) && !p.head.is_empty());
                     let summary = state::with_settings(|s| s.restore_summary);
                     let choice = Choice { pr: Some(pr), on_branch, commits: true, changes: true, summary, branch: String::new() };
-                    this.waking.insert(item.file.clone());
+                    this.waking.waking.insert(item.file.clone());
                     this.restore_archived(item, choice, true, window, cx);
                 }
             });
@@ -910,8 +910,8 @@ impl Workspace {
                             this.projects[pi].tasks.remove(ti);
                         }
                         if woke {
-                            this.waking.remove(&item.file);
-                            this.wake_failed.insert(item.file.clone());
+                            this.waking.waking.remove(&item.file);
+                            this.waking.wake_failed.insert(item.file.clone());
                             let told = format!("\"{}\" stays deferred: {e}\nRestore it from the archived tasks when that is mended.", m.title);
                             window.push_notification(Notification::error(told).title("A deferred task could not come back"), cx);
                         } else {
@@ -920,7 +920,7 @@ impl Workspace {
                         return cx.notify();
                     }
                 };
-                this.waking.remove(&item.file);
+                this.waking.waking.remove(&item.file);
                 let Some(entry) = this.entry_mut(&placeholder) else { return };
                 let path = restored.path.clone();
                 entry.path = path.clone();
@@ -1046,6 +1046,14 @@ impl Workspace {
         })
         .detach();
     }
+}
+
+/// Deferred tasks coming back now, and those that could not: told once.
+#[derive(Default)]
+pub(crate) struct Waking {
+    /// Deferred tasks coming back now, and those that could not: told once.
+    pub(crate) waking: std::collections::HashSet<PathBuf>,
+    pub(crate) wake_failed: std::collections::HashSet<PathBuf>,
 }
 
 #[cfg(all(test, unix))]

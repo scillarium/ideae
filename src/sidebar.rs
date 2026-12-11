@@ -711,7 +711,7 @@ impl Workspace {
         // list (one made there later too), as the window shows what you choose.
         #[cfg(unix)]
         if query.is_empty() && !self.is_presenting() {
-            for (host, more) in &self.more_elsewhere {
+            for (host, more) in &self.hosts.more_elsewhere {
                 let label = format!("{}: {} more project{}", crate::hosts::label(host), more.len(), if more.len() == 1 { "" } else { "s" });
                 let (host, items, this) = (host.clone(), more.clone(), cx.weak_entity());
                 list = list.child(
