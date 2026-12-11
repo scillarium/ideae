@@ -3,6 +3,99 @@
 
 use super::*;
 
+/// When the window's tick (every 3 seconds) does something, by its count `n` since the start.
+enum When {
+    Each,
+    /// `n % every == at`.
+    Every(u32, u32),
+    /// What only reads the local repositories: every half minute, every five saving power (`n % often == at`).
+    Often(u32),
+}
+
+type Tend = fn(&mut Workspace, u32, &mut Window, &mut Context<Workspace>);
+
+/// What the tick does, in this order.
+const TICK: &[(When, Tend)] = &[
+    (When::Each, |this, _, window, cx| {
+        this.save_later(cx);
+        this.check_build(window, cx);
+        // While an agent of the group in view works; a turn's end reads it too.
+        if this.active_group.clone().is_some_and(|group| !this.group_settled(&group, cx)) {
+            this.refresh_variant_info(false, window, cx);
+        }
+    }),
+    // What malloc holds free goes back to the system now and
+    // then, not only when the window is left: one worked in
+    // all day is seldom left. A trim holds the arena the UI
+    // allocates from: only while nothing is typed. Within two
+    // minutes of something large going; every ten minutes
+    // anyway, for what many small ones left.
+    (When::Each, |_, n, _, _| {
+        if crate::procs::quiet_for(std::time::Duration::from_secs(5)) {
+            if n % 200 == 100 {
+                crate::procs::trim_memory_later();
+            }
+            if n % 40 == 20 {
+                crate::procs::trim_memory();
+            }
+        }
+    }),
+    (When::Every(u32::MAX, 1), |this, _, window, cx| {
+        this.welcome_agents(window, cx);
+        this.offer_agent_hooks(window, cx);
+    }),
+    // Every six hours, the first time soon after start; a
+    // checkout's fetch is cheap, so every hour.
+    (When::Every(1200, 3), |this, n, window, cx| {
+        if n % 7200 == 3 || crate::update::source().is_some() {
+            this.check_update(false, window, cx);
+        }
+    }),
+    // The list of tasks follows worktrees made elsewhere.
+    (When::Often(0), |this, _, window, cx| {
+        this.sync_worktrees(window, cx);
+        // Tasks come and go with their worktrees.
+        if this.tell_what_is_hidden() {
+            cx.notify();
+        }
+    }),
+    // Every two minutes: a battery runs down slowly.
+    (When::Every(40, 5), |this, _, window, cx| this.look_at_battery(window, cx)),
+    (When::Each, |this, _, _, cx| this.keep_awake(cx)),
+    (When::Every(2, 0), |this, _, _, cx| this.restart_lost_language_servers(cx)),
+    (When::Every(10, 0), |this, _, window, cx| {
+        this.sleep_idle_language_servers(cx);
+        this.tend_questions(window, cx);
+        this.refresh_prs(false, window, cx);
+        this.refresh_merged_branches(window, cx);
+    }),
+    (When::Often(1), |this, _, window, cx| this.refresh_touched(false, window, cx)),
+    (When::Each, |this, n, window, cx| {
+        if n % often() == 4 {
+            this.refresh_usage(window, cx);
+        } else {
+            this.follow_working_plans(window, cx);
+        }
+    }),
+    (When::Every(5, 2), |this, _, _, cx| this.fetch_bases(cx)),
+    // The team's settings: a minute after its file changed, five for a project elsewhere.
+    (When::Every(20, 11), |this, n, window, cx| {
+        this.read_team_layers_of(n % 100 == 11, cx);
+        this.read_key_history(window, cx);
+    }),
+    // Once a day, the first soon after start.
+    (When::Every(28_800, 5), |this, _, _, cx| this.clean_up_archives(cx)),
+    // Hourly, the first two minutes after start: new insights of each project.
+    (When::Every(1_200, 40), |this, _, _, cx| this.count_new_insights(cx)),
+    // Hourly, the first soon after start: deferred tasks whose day came.
+    (When::Every(1_200, 7), |this, _, window, cx| this.wake_deferred(window, cx)),
+];
+
+/// The period of `When::Often`, as power saving has it now.
+fn often() -> u32 {
+    if crate::lsp::POWER_SAVING.load(std::sync::atomic::Ordering::Relaxed) { 100 } else { 10 }
+}
+
 impl Workspace {
     #[cfg(test)]
     pub fn new(
@@ -24,92 +117,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        saved.normalize_layers();
-        // Keys an older version kept in the state go to the sealed store.
-        let mut settings = saved.settings.clone();
-        if settings.agents.iter_mut().fold(false, |any, p| p.seal_secrets() || any) {
-            state::set_settings(settings);
-        } else {
-            state::init_settings(&saved.settings);
-        }
-        cx.background_spawn(async { crate::lsp::look_for_servers() }).detach();
-        let appearance = appearance
-            .or_else(|| saved.appearance.as_deref().and_then(Appearance::parse))
-            .unwrap_or(Appearance::Auto);
-        theme::choose(&saved.settings.theme, saved.settings.dark_theme(), cx);
-        theme::set_color_blind(saved.settings.color_blind);
-        theme::set_code_font(&saved.settings.code_font, cx);
-        theme::set_ligatures(saved.settings.ligatures, cx);
-        theme::apply(appearance, window, cx);
-        crate::lsp::POWER_SAVING.store(saved.power_saving, std::sync::atomic::Ordering::Relaxed);
-        crate::learn::restore(saved.learn_counts.clone());
-        // A global: tests running alongside would flip it under edit.rs's test of it.
-        if !cfg!(test) {
-            gpui_kit::base::input::HUMP_WORDS.store(saved.settings.hump_words, std::sync::atomic::Ordering::Relaxed);
-        }
-        if let Some(width) = saved.side_panel_width {
-            cx.set_global(SidePanelWidth(px(width)));
-        }
-        cx.set_global(gpui_kit::component::diff::DiffExpansionLines(saved.settings.diff_expand_lines as usize));
-        #[cfg(target_os = "macos")]
-        crate::mac_notify::of_the_window();
-        // `IDEAE_NOTIFY="title\nbody"`: a notification at the start, for a run nobody can make one in.
-        if let Ok(text) = std::env::var("IDEAE_NOTIFY") {
-            let (title, body) = text.split_once('\n').unwrap_or((text.as_str(), ""));
-            #[cfg(target_os = "macos")]
-            eprintln!("notifications: bundle {:?}, as the app {}", crate::mac_notify::bundle(), crate::mac_notify::as_the_app());
-            crate::desktop::notify_with(title, body, || eprintln!("notifications: clicked"));
-        }
-        // A task's Chrome can be started by its agent before any web tab is drawn.
-        crate::browser::note_screen(window.scale_factor());
-        let side = crate::task::SideLayout::default();
-        let below = crate::task::SideLayout::with_tabs(saved.side_lower.unwrap_or(side.below), !saved.side_tabs_above);
-        cx.set_global(crate::task::SideLayout { below, split: saved.side_split.map(px) });
-        crate::zoom::init(saved.zoom, cx);
-
-        let (hook_tx, hook_rx) = async_channel::unbounded::<agent::HookEvent>();
-        let bridge_tx = hook_tx.clone();
-        let bridge = agent::Bridge::start(move |event| {
-            let _ = bridge_tx.send_blocking(event);
-        })
-        .inspect_err(|e| eprintln!("agent hooks off: {e}"))
-        .ok();
+        let appearance = Self::set_globals(&mut saved, appearance, window, cx);
+        let (hook_tx, hook_rx, bridge, hook_socket) = Self::listen_for_hooks();
         let agent_override = agent;
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut hook_socket = bridge.as_ref().map(|b| b.socket.clone());
-        // Terminals run in the daemon, which also takes the hooks. Without
-        // one (Windows, or it would not start) they run in the window.
-        #[cfg(unix)]
-        if std::env::var_os("IDEAE_NO_DAEMON").is_none() {
-            let live = hook_tx.clone();
-            let to_event = |h: crate::daemon::proto::Hook, replayed: bool| agent::HookEvent {
-                replayed: replayed.then_some(h.at),
-                task: h.task.into(),
-                agent: h.agent,
-                event: h.event,
-                message: h.message,
-                kind: h.kind,
-                file: h.file,
-                said: h.said,
-                session: h.session,
-                guessed: false,
-                sub: h.sub,
-                worktree: h.worktree,
-                call: h.call,
-                plan: h.plan,
-            };
-            match crate::daemon::client::connect(move |h| {
-                let _ = live.send_blocking(to_event(h, false));
-            }) {
-                Some((_, earlier)) => {
-                    hook_socket = Some(crate::daemon::proto::socket_path().display().to_string());
-                    for h in earlier {
-                        let _ = hook_tx.send_blocking(to_event(h, true));
-                    }
-                }
-                None => eprintln!("daemon unavailable: terminals run in the window"),
-            }
-        }
         // This machine's projects and tasks are its store's: its daemon's, or this window's where there is none.
         let store = crate::machine::open(&mut saved);
         Self::follow_store(window, cx);
@@ -123,14 +133,7 @@ impl Workspace {
                 })
                 .inspect_err(|e| eprintln!("ssh's questions not asked here: {e}"));
             }
-            cx.spawn_in(window, async move |this, cx| {
-                while let Ok(ask) = ask_rx.recv().await {
-                    if this.update_in(cx, |this, window, cx| this.ask_for_ssh(ask, window, cx)).is_err() {
-                        break;
-                    }
-                }
-            })
-            .detach();
+            Self::pump(ask_rx, None, window, cx, |this, ask, window, cx| this.ask_for_ssh(ask, window, cx));
         }
         // Chat agents' questions through ideae's MCP server, each about its
         // own worktree. Tests leave the socket to the app, but one that asks through it.
@@ -141,183 +144,24 @@ impl Workspace {
             })
             .inspect_err(|e| eprintln!("ideae's MCP server off: {e}"));
         }
-        cx.spawn_in(window, async move |this, cx| {
-            while let Ok((request, answer)) = mcp_rx.recv().await {
-                if this.update_in(cx, |this, window, cx| this.on_mcp(request, answer, window, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        Self::pump(mcp_rx, None, window, cx, |this, (request, answer), window, cx| this.on_mcp(request, answer, window, cx));
 
         // Reports wait until the tasks of the last run are back: one for a
         // task not loaded yet would be lost.
         let (restored_tx, restored_rx) = async_channel::bounded::<()>(1);
-        cx.spawn_in(window, async move |this, cx| {
-            let _ = restored_rx.recv().await;
-            while let Ok(event) = hook_rx.recv().await {
-                if this.update_in(cx, |this, window, cx| this.on_hook(event, window, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        Self::pump(hook_rx, Some(restored_rx), window, cx, |this, event, window, cx| this.on_hook(event, window, cx));
 
-        // Search everywhere's keys where they are a modifier tapped twice: seen as keystrokes, never bound.
-        let taps: Rc<std::cell::RefCell<crate::everywhere::Taps>> = Rc::default();
-        let tapped = {
-            let (taps, here) = (taps.clone(), window.window_handle().window_id());
-            cx.intercept_keystrokes(move |event, window, cx| {
-                if window.window_handle().window_id() != here {
-                    return;
-                }
-                let keys = state::with_settings(|s| s.keys.get("search_everywhere").cloned()).unwrap_or_else(|| crate::keymap::find("search_everywhere").map(|s| s.default_keys()).unwrap_or_default());
-                let Some(modifier) = crate::everywhere::tapped_modifier(&keys) else { return };
-                if taps.borrow_mut().keystroke(&event.keystroke, modifier, std::time::Instant::now()) {
-                    window.dispatch_action(Box::new(crate::SearchEverywhere), cx);
-                }
-            })
-        };
-        let subscriptions = vec![
-            tapped,
-            cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
-                if this.appearance == Appearance::Auto {
-                    theme::apply(Appearance::Auto, window, cx);
-                }
-            }),
-            // Leaving the window saves edited files, as JetBrains IDEs do.
-            cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-                this.looked_at_in_view(window, cx);
-                // Here, not only in render: a window left behind others may not be drawn again.
-                this.sync_sysmon(&state::settings(), window, cx);
-                if !window.is_window_active() {
-                    this.window_left.get_or_insert_with(std::time::Instant::now);
-                    for view in this.views() {
-                        view.update(cx, |t, cx| t.autosave_all(cx));
-                    }
-                    crate::procs::trim_memory();
-                } else {
-                    this.window_left = None;
-                    // Back at the window: the task in view has its servers again.
-                    if let Some(view) = this.active_view() {
-                        view.update(cx, |t, cx| t.wake_language_servers(cx));
-                    }
-                }
-            }),
-            // Every theme change, from the switcher or the OS, recolors the terminals.
-            cx.observe_global::<gpui_kit::component::Theme>(|this: &mut Self, cx| {
-                let colors = theme::terminal_colors(cx);
-                for view in this.views() {
-                    view.update(cx, |t, cx| t.set_terminal_colors(&colors, cx));
-                }
-            }),
-            // Terminals end their whole session (the agent and whatever it
-            // started in the background); nothing of a task outlives the app.
-            // A restart leaves the daemon's terminals running for the next
-            // window; any other quit ends them with everything else.
-            cx.on_app_quit(|this: &mut Self, cx| {
-                // First, whatever comes after: a window started meanwhile opens the same profiles.
-                let browsers = std::thread::spawn(crate::browser::quit);
-                this.save(cx);
-                // Its changes to other machines' projects there before their links close.
-                crate::machine::flush_remote(std::time::Duration::from_secs(3));
-                if this.keep_terminals {
-                    for view in this.views() {
-                        view.update(cx, |t, cx| t.save_all_now(cx));
-                    }
-                    #[cfg(unix)]
-                    for daemon in crate::daemon::client::get().into_iter().chain(crate::daemon::client::remotes()) {
-                        daemon.leaving();
-                    }
-                } else {
-                    let seen = this.hook_socket.as_ref().map(|socket| crate::procs::task_processes(None, socket)).unwrap_or_default();
-                    for view in this.views() {
-                        view.update(cx, |t, cx| t.shut_down_at_quit(cx));
-                    }
-                    this.teardown_at_quit();
-                    #[cfg(unix)]
-                    if let Some(daemon) = crate::daemon::client::get() {
-                        daemon.shutdown();
-                    }
-                    // Exit ends the agents of other machines too, and ssh's links to
-                    // them; the window's × leaves them.
-                    // Each host at once (each waits a moment at most), what lies beyond a
-                    // first host before any link to one is closed.
-                    #[cfg(unix)]
-                    {
-                        let remotes = crate::daemon::client::remotes();
-                        let ending: Vec<_> = remotes
-                            .iter()
-                            .cloned()
-                            .map(|daemon| {
-                                std::thread::spawn(move || {
-                                    daemon.shutdown();
-                                    daemon.close_beyond();
-                                })
-                            })
-                            .collect();
-                        for done in ending {
-                            let _ = done.join();
-                        }
-                        for daemon in remotes {
-                            daemon.close_master();
-                        }
-                    }
-                    // Here, not on the tasks' threads: the app exits next.
-                    if let Some(socket) = this.hook_socket.clone() {
-                        crate::procs::end_task_strays(None, &socket, seen);
-                    }
-                }
-                crate::procs::end_child_sessions();
-                let _ = browsers.join();
-                crate::predict::quit();
-                crate::db::quit();
-                crate::procs::end_if_stuck();
-                async {}
-            }),
-        ];
-
-        cx.observe_window_bounds(window, |this: &mut Self, window, _| {
-            let (bounds, maximized, fullscreen) = match window.window_bounds() {
-                WindowBounds::Windowed(b) => (b, false, false),
-                WindowBounds::Maximized(b) => (b, true, false),
-                WindowBounds::Fullscreen(b) => (b, false, true),
-            };
-            if let Some((asked, at)) = this.requested_origin {
-                let offset = bounds.origin - asked;
-                let small = offset.x.abs() < px(150.) && offset.y.abs() < px(150.);
-                if at.elapsed() < std::time::Duration::from_secs(3) && !maximized && small {
-                    this.origin_offset = offset;
-                }
-            }
-            let origin = bounds.origin - this.origin_offset;
-            this.window_place = Some(state::WindowPlace {
-                x: f32::from(origin.x),
-                y: f32::from(origin.y),
-                width: f32::from(bounds.size.width),
-                height: f32::from(bounds.size.height),
-                maximized,
-                fullscreen,
-            });
-        })
-        .detach();
+        let (taps, subscriptions) = Self::watch_window(window, cx);
 
         // A clicked notification brings the window up on its task.
         let (open_task_tx, open_task_rx) = async_channel::unbounded::<(PathBuf, Option<u32>)>();
-        cx.spawn_in(window, async move |this, cx| {
-            while let Ok((path, question)) = open_task_rx.recv().await {
-                if this.update_in(cx, |this, window, cx| {
-                    window.activate_window();
-                    match question {
-                        Some(n) => this.show_question(&path, n, window, cx),
-                        None => this.focus_task(&path, window, cx),
-                    }
-                }).is_err() {
-                    break;
-                }
+        Self::pump(open_task_rx, None, window, cx, |this, (path, question), window, cx| {
+            window.activate_window();
+            match question {
+                Some(n) => this.show_question(&path, n, window, cx),
+                None => this.focus_task(&path, window, cx),
             }
-        })
-        .detach();
+        });
 
         // A ticket asked for from outside (deep_link): its task, or a new one.
         let (asked_tx, asked_rx) = async_channel::unbounded::<String>();
@@ -326,14 +170,7 @@ impl Workspace {
             crate::deep_link::connect(asked_tx);
             crate::deep_link::listen();
         }
-        cx.spawn_in(window, async move |this, cx| {
-            while let Ok(line) = asked_rx.recv().await {
-                if this.update_in(cx, |this, window, cx| this.open_asked(&line, window, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        Self::pump(asked_rx, None, window, cx, |this, line, window, cx| this.open_asked(&line, window, cx));
 
         // Closing the window the window manager's way is the same as ×.
         let closing = cx.weak_entity();
@@ -347,102 +184,7 @@ impl Workspace {
         });
 
         cx.observe_keystrokes(|_, _, _, _| crate::procs::input_now()).detach();
-        // Saves now and then, and picks up worktrees made outside the app.
-        let tick = cx.spawn_in(window, async move |this, cx| {
-            let mut n = 0u32;
-            loop {
-                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
-                n += 1;
-                let alive = this.update_in(cx, |this, window, cx| {
-                    this.save_later(cx);
-                    this.check_build(window, cx);
-                    // While an agent of the group in view works; a turn's end reads it too.
-                    if this.active_group.clone().is_some_and(|group| !this.group_settled(&group, cx)) {
-                        this.refresh_variant_info(false, window, cx);
-                    }
-                    // What malloc holds free goes back to the system now and
-                    // then, not only when the window is left: one worked in
-                    // all day is seldom left. A trim holds the arena the UI
-                    // allocates from: only while nothing is typed. Within two
-                    // minutes of something large going; every ten minutes
-                    // anyway, for what many small ones left.
-                    if crate::procs::quiet_for(std::time::Duration::from_secs(5)) {
-                        if n % 200 == 100 {
-                            crate::procs::trim_memory_later();
-                        }
-                        if n % 40 == 20 {
-                            crate::procs::trim_memory();
-                        }
-                    }
-                    if n == 1 {
-                        this.welcome_agents(window, cx);
-                        this.offer_agent_hooks(window, cx);
-                    }
-                    // Every six hours, the first time soon after start; a
-                    // checkout's fetch is cheap, so every hour.
-                    if n % 7200 == 3 || (n % 1200 == 3 && crate::update::source().is_some()) {
-                        this.check_update(false, window, cx);
-                    }
-                    // Saving power, what only reads the local repositories
-                    // runs every five minutes, not every half: the list
-                    // of tasks still follows worktrees made elsewhere.
-                    let saving = crate::lsp::POWER_SAVING.load(std::sync::atomic::Ordering::Relaxed);
-                    let often = if saving { 100 } else { 10 };
-                    if n % often == 0 {
-                        this.sync_worktrees(window, cx);
-                        // Tasks come and go with their worktrees.
-                        if this.tell_what_is_hidden() {
-                            cx.notify();
-                        }
-                    }
-                    // Every two minutes: a battery runs down slowly.
-                    if n % 40 == 5 {
-                        this.look_at_battery(window, cx);
-                    }
-                    this.keep_awake(cx);
-                    if n % 2 == 0 {
-                        this.restart_lost_language_servers(cx);
-                    }
-                    if n % 10 == 0 {
-                        this.sleep_idle_language_servers(cx);
-                        this.tend_questions(window, cx);
-                        this.refresh_prs(false, window, cx);
-                        this.refresh_merged_branches(window, cx);
-                    }
-                    if n % often == 1 {
-                        this.refresh_touched(false, window, cx);
-                    }
-                    if n % often == 4 {
-                        this.refresh_usage(window, cx);
-                    } else {
-                        this.follow_working_plans(window, cx);
-                    }
-                    if n % 5 == 2 {
-                        this.fetch_bases(cx);
-                    }
-                    // The team's settings: a minute after its file changed, five for a project elsewhere.
-                    if n % 20 == 11 {
-                        this.read_team_layers_of(n % 100 == 11, cx);
-                        this.read_key_history(window, cx);
-                    }
-                    // Once a day, the first soon after start.
-                    if n % 28_800 == 5 {
-                        this.clean_up_archives(cx);
-                    }
-                    // Hourly, the first two minutes after start: new insights of each project.
-                    if n % 1_200 == 40 {
-                        this.count_new_insights(cx);
-                    }
-                    // Hourly, the first soon after start: deferred tasks whose day came.
-                    if n % 1_200 == 7 {
-                        this.wake_deferred(window, cx);
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        });
+        let tick = Self::tick(window, cx);
 
         let mut this = Self {
             projects: Vec::new(),
@@ -506,42 +248,223 @@ impl Workspace {
             settings_opening: false,
             hook_tx: hook_tx.clone(),
         };
-        this.restore(&saved, window, cx);
-        this.resolve_projects(cx);
+        this.started(&saved, repos, restored_tx, window, cx);
+        this
+    }
+
+    /// What the state sets for the whole app: settings, theme, fonts, the side's layout. The appearance to draw in.
+    fn set_globals(saved: &mut State, appearance: Option<Appearance>, window: &mut Window, cx: &mut Context<Self>) -> Appearance {
+        saved.normalize_layers();
+        // Keys an older version kept in the state go to the sealed store.
+        let mut settings = saved.settings.clone();
+        if settings.agents.iter_mut().fold(false, |any, p| p.seal_secrets() || any) {
+            state::set_settings(settings);
+        } else {
+            state::init_settings(&saved.settings);
+        }
+        cx.background_spawn(async { crate::lsp::look_for_servers() }).detach();
+        let appearance = appearance
+            .or_else(|| saved.appearance.as_deref().and_then(Appearance::parse))
+            .unwrap_or(Appearance::Auto);
+        theme::choose(&saved.settings.theme, saved.settings.dark_theme(), cx);
+        theme::set_color_blind(saved.settings.color_blind);
+        theme::set_code_font(&saved.settings.code_font, cx);
+        theme::set_ligatures(saved.settings.ligatures, cx);
+        theme::apply(appearance, window, cx);
+        crate::lsp::POWER_SAVING.store(saved.power_saving, std::sync::atomic::Ordering::Relaxed);
+        crate::learn::restore(saved.learn_counts.clone());
+        // A global: tests running alongside would flip it under edit.rs's test of it.
+        if !cfg!(test) {
+            gpui_kit::base::input::HUMP_WORDS.store(saved.settings.hump_words, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(width) = saved.side_panel_width {
+            cx.set_global(SidePanelWidth(px(width)));
+        }
+        cx.set_global(gpui_kit::component::diff::DiffExpansionLines(saved.settings.diff_expand_lines as usize));
+        #[cfg(target_os = "macos")]
+        crate::mac_notify::of_the_window();
+        debug_aids::notify_at_start();
+        // A task's Chrome can be started by its agent before any web tab is drawn.
+        crate::browser::note_screen(window.scale_factor());
+        let side = crate::task::SideLayout::default();
+        let below = crate::task::SideLayout::with_tabs(saved.side_lower.unwrap_or(side.below), !saved.side_tabs_above);
+        cx.set_global(crate::task::SideLayout { below, split: saved.side_split.map(px) });
+        crate::zoom::init(saved.zoom, cx);
+        appearance
+    }
+
+    /// What `rx` brings, handed to `f` on the UI thread as it comes (once `after` is done, given one) until the
+    /// workspace is gone.
+    pub(super) fn pump<T: 'static>(
+        rx: async_channel::Receiver<T>,
+        after: Option<async_channel::Receiver<()>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            if let Some(after) = after {
+                let _ = after.recv().await;
+            }
+            while let Ok(item) = rx.recv().await {
+                if this.update_in(cx, |this, window, cx| f(this, item, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// What the window is followed in: its keystrokes for a modifier tapped twice, its appearance, being left
+    /// and come back to, the theme, the app's quit, where it is.
+    fn watch_window(window: &mut Window, cx: &mut Context<Self>) -> (Rc<std::cell::RefCell<crate::everywhere::Taps>>, Vec<Subscription>) {
+        // Search everywhere's keys where they are a modifier tapped twice: seen as keystrokes, never bound.
+        let taps: Rc<std::cell::RefCell<crate::everywhere::Taps>> = Rc::default();
+        let tapped = {
+            let (taps, here) = (taps.clone(), window.window_handle().window_id());
+            cx.intercept_keystrokes(move |event, window, cx| {
+                if window.window_handle().window_id() != here {
+                    return;
+                }
+                let keys = state::with_settings(|s| s.keys.get("search_everywhere").cloned()).unwrap_or_else(|| crate::keymap::find("search_everywhere").map(|s| s.default_keys()).unwrap_or_default());
+                let Some(modifier) = crate::everywhere::tapped_modifier(&keys) else { return };
+                if taps.borrow_mut().keystroke(&event.keystroke, modifier, std::time::Instant::now()) {
+                    window.dispatch_action(Box::new(crate::SearchEverywhere), cx);
+                }
+            })
+        };
+        let subscriptions = vec![
+            tapped,
+            cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
+                if this.appearance == Appearance::Auto {
+                    theme::apply(Appearance::Auto, window, cx);
+                }
+            }),
+            // Leaving the window saves edited files, as JetBrains IDEs do.
+            cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                this.looked_at_in_view(window, cx);
+                // Here, not only in render: a window left behind others may not be drawn again.
+                this.sync_sysmon(&state::settings(), window, cx);
+                if !window.is_window_active() {
+                    this.window_left.get_or_insert_with(std::time::Instant::now);
+                    for view in this.views() {
+                        view.update(cx, |t, cx| t.autosave_all(cx));
+                    }
+                    crate::procs::trim_memory();
+                } else {
+                    this.window_left = None;
+                    // Back at the window: the task in view has its servers again.
+                    if let Some(view) = this.active_view() {
+                        view.update(cx, |t, cx| t.wake_language_servers(cx));
+                    }
+                }
+            }),
+            // Every theme change, from the switcher or the OS, recolors the terminals.
+            cx.observe_global::<gpui_kit::component::Theme>(|this: &mut Self, cx| {
+                let colors = theme::terminal_colors(cx);
+                for view in this.views() {
+                    view.update(cx, |t, cx| t.set_terminal_colors(&colors, cx));
+                }
+            }),
+            cx.on_app_quit(|this: &mut Self, cx| {
+                this.at_quit(cx);
+                async {}
+            }),
+        ];
+
+        cx.observe_window_bounds(window, |this: &mut Self, window, _| {
+            let (bounds, maximized, fullscreen) = match window.window_bounds() {
+                WindowBounds::Windowed(b) => (b, false, false),
+                WindowBounds::Maximized(b) => (b, true, false),
+                WindowBounds::Fullscreen(b) => (b, false, true),
+            };
+            if let Some((asked, at)) = this.requested_origin {
+                let offset = bounds.origin - asked;
+                let small = offset.x.abs() < px(150.) && offset.y.abs() < px(150.);
+                if at.elapsed() < std::time::Duration::from_secs(3) && !maximized && small {
+                    this.origin_offset = offset;
+                }
+            }
+            let origin = bounds.origin - this.origin_offset;
+            this.window_place = Some(state::WindowPlace {
+                x: f32::from(origin.x),
+                y: f32::from(origin.y),
+                width: f32::from(bounds.size.width),
+                height: f32::from(bounds.size.height),
+                maximized,
+                fullscreen,
+            });
+        })
+        .detach();
+        (taps, subscriptions)
+    }
+
+    /// Saves now and then, and picks up worktrees made outside the app: `TICK`, every 3 seconds.
+    fn tick(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut n = 0u32;
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                n += 1;
+                let alive = this.update_in(cx, |this, window, cx| {
+                    let often = often();
+                    for (when, tend) in TICK {
+                        let now = match *when {
+                            When::Each => true,
+                            When::Every(every, at) => n % every == at,
+                            When::Often(at) => n % often == at,
+                        };
+                        if now {
+                            tend(this, n, window, cx);
+                        }
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    /// The workspace made: the tasks of the last run back, the repositories of the command line added, what the
+    /// start has to tell told.
+    fn started(&mut self, saved: &State, repos: Vec<PathBuf>, restored_tx: async_channel::Sender<()>, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore(saved, window, cx);
+        self.resolve_projects(cx);
         // Tasks of before get their links once the teams' layers are read.
-        this.read_team_layers(cx);
-        this.read_key_history(window, cx);
-        if this.tell_what_is_hidden() {
+        self.read_team_layers(cx);
+        self.read_key_history(window, cx);
+        if self.tell_what_is_hidden() {
             cx.notify();
         }
         // A presentation that was on is on again, with all that goes with it.
-        if this.presenting.is_some() {
-            this.apply_presenting(cx);
+        if self.presenting.is_some() {
+            self.apply_presenting(cx);
         }
 
         // Repositories named on the command line join the list; the first one
         // comes into view when nothing else is.
         let mut first_cli = None;
-        let repos = if repos.is_empty() && this.projects.is_empty() {
+        let repos = if repos.is_empty() && self.projects.is_empty() {
             std::env::current_dir().ok().filter(|d| git::main_worktree(d).is_some()).into_iter().collect()
         } else {
             repos
         };
         for repo in repos {
             let added = match repo.to_str().filter(|r| r.starts_with("ssh://")) {
-                Some(url) => this.add_remote_project(url),
-                None => this.add_project(&repo),
+                Some(url) => self.add_remote_project(url),
+                None => self.add_project(&repo),
             };
             if let Some(ix) = added {
                 first_cli.get_or_insert(ix);
             }
         }
-        if this.active.is_none() {
+        if self.active.is_none() {
             if let Some(ix) = first_cli {
-                this.open_main(ix, window, cx);
+                self.open_main(ix, window, cx);
             }
         }
-        this.sync_worktrees(window, cx);
+        self.sync_worktrees(window, cx);
         if crate::desktop::can_list() {
             cx.spawn_in(window, async move |this, cx| {
                 let desk = cx.background_spawn(async { crate::desktop::standing() }).await;
@@ -553,7 +476,15 @@ impl Workspace {
             })
             .detach();
         }
-        // What the start found of this machine's store, said once: once the window can show it.
+        Self::tell_of_the_start(window, cx);
+        Self::restore_the_rest(restored_tx, window, cx);
+        debug_aids::press_keys(window, cx);
+        self.debug_aids(window, cx);
+    }
+
+    /// What the start found, said once the window can show it: of this machine's store, a daemon replaced, a
+    /// panic of the run before.
+    fn tell_of_the_start(window: &mut Window, cx: &mut Context<Self>) {
         if let Some(note) = crate::machine::take_note() {
             cx.spawn_in(window, async move |_, cx| {
                 let _ = cx.update(|window, cx| window.push_notification(Notification::warning(note).title("Your tasks"), cx));
@@ -569,7 +500,6 @@ impl Workspace {
             })
             .detach();
         }
-        // A panic of the run before, said once.
         cx.spawn_in(window, async move |_, cx| {
             let Some((said, log)) = cx.background_spawn(async { crate::crash::take_last() }).await else { return };
             let _ = cx.update(|window, cx| {
@@ -577,9 +507,13 @@ impl Workspace {
             });
         })
         .detach();
-        // The other tasks of the last run come back a few milliseconds' worth
-        // at a time, the window drawn in between: it is there with the task in
-        // view, and not a frame is spent on each of the rest.
+    }
+
+    /// The other tasks of the last run come back a few milliseconds' worth
+    /// at a time, the window drawn in between: it is there with the task in
+    /// view, and not a frame is spent on each of the rest. Then the daemon's
+    /// sessions no task shows are ended, and `restored_tx` lets reports in.
+    fn restore_the_rest(restored_tx: async_channel::Sender<()>, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 yield_now().await;
@@ -624,64 +558,58 @@ impl Workspace {
             drop(restored_tx);
         })
         .detach();
+    }
 
-        // Debug aid for runs nobody types in: IDEAE_KEYS="wait:8 ctrl-n g r e"
-        // presses those keys in the window, a pause where one is asked.
-        if let Ok(keys) = std::env::var("IDEAE_KEYS") {
-            // The parser keeps what it is given: once per run, it may.
-            let keys: &'static str = keys.leak();
-            cx.spawn_in(window, async move |_, cx| {
-                for key in keys.split_whitespace() {
-                    let pause = key.strip_prefix("wait:").and_then(|secs| secs.parse::<f32>().ok());
-                    cx.background_executor().timer(std::time::Duration::from_secs_f32(pause.unwrap_or(0.08))).await;
-                    if let (None, Ok(mut stroke)) = (pause, Keystroke::parse(key)) {
-                        // A key alone is also the character it types.
-                        if key.chars().count() == 1 {
-                            stroke.key_char = Some(key.to_string());
-                        } else if key == "space" {
-                            stroke.key_char = Some(" ".to_string());
-                        }
-                        let handled = cx.update(|window, cx| window.dispatch_keystroke(stroke, cx));
-                        if std::env::var_os("IDEAE_DEBUG").is_some() {
-                            eprintln!("key {key} -> {handled:?}");
-                        }
+    /// Agents' reports, from the bridge's socket or from this machine's daemon where it runs the terminals: where
+    /// they go, where they come from, the bridge, and the socket the agents are told.
+    fn listen_for_hooks() -> (
+        async_channel::Sender<agent::HookEvent>,
+        async_channel::Receiver<agent::HookEvent>,
+        Option<agent::Bridge>,
+        Option<String>,
+    ) {
+        let (hook_tx, hook_rx) = async_channel::unbounded::<agent::HookEvent>();
+        let bridge_tx = hook_tx.clone();
+        let bridge = agent::Bridge::start(move |event| {
+            let _ = bridge_tx.send_blocking(event);
+        })
+        .inspect_err(|e| eprintln!("agent hooks off: {e}"))
+        .ok();
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut hook_socket = bridge.as_ref().map(|b| b.socket.clone());
+        // Terminals run in the daemon, which also takes the hooks. Without
+        // one (Windows, or it would not start) they run in the window.
+        #[cfg(unix)]
+        if std::env::var_os("IDEAE_NO_DAEMON").is_none() {
+            let live = hook_tx.clone();
+            let to_event = |h: crate::daemon::proto::Hook, replayed: bool| agent::HookEvent {
+                replayed: replayed.then_some(h.at),
+                task: h.task.into(),
+                agent: h.agent,
+                event: h.event,
+                message: h.message,
+                kind: h.kind,
+                file: h.file,
+                said: h.said,
+                session: h.session,
+                guessed: false,
+                sub: h.sub,
+                worktree: h.worktree,
+                call: h.call,
+                plan: h.plan,
+            };
+            match crate::daemon::client::connect(move |h| {
+                let _ = live.send_blocking(to_event(h, false));
+            }) {
+                Some((_, earlier)) => {
+                    hook_socket = Some(crate::daemon::proto::socket_path().display().to_string());
+                    for h in earlier {
+                        let _ = hook_tx.send_blocking(to_event(h, true));
                     }
                 }
-            })
-            .detach();
-        }
-
-        if let Some(view) = this.active_view() {
-            view.update(cx, |t, cx| {
-                // Debug aid for headless screenshots: IDEAE_OPEN=path:line.
-                if let Ok(spec) = std::env::var("IDEAE_OPEN") {
-                    let (path, line) = spec.rsplit_once(':').unwrap_or((spec.as_str(), "1"));
-                    let line = line.parse::<u32>().unwrap_or(1).saturating_sub(1);
-                    t.open_file_as(path.into(), line, 0, crate::task::OpenAs::Kept, window, cx);
-                }
-                // Debug aid for headless screenshots: IDEAE_URL opens a browser tab.
-                if let Ok(url) = std::env::var("IDEAE_URL") {
-                    t.open_browser(&url, window, cx);
-                }
-            });
-        }
-        // Debug aid for runs nobody clicks in: IDEAE_NEW_TASK="title\nprompt"
-        // starts a task in the first project, in IDEAE_VARIANTS variants.
-        // Several are parted by a line "---"; "project: title" puts one in
-        // the project of that name.
-        if let (Ok(tasks), false) = (std::env::var("IDEAE_NEW_TASK"), this.projects.is_empty()) {
-            for task in tasks.split("\n---\n") {
-                let (title, prompt) = task.split_once('\n').unwrap_or((task, ""));
-                let (project, title) = match title.split_once(": ") {
-                    Some((name, rest)) if let Some(pi) = this.projects.iter().position(|p| p.name == name.trim()) => (pi, rest),
-                    _ => (0, title),
-                };
-                let variants = std::env::var("IDEAE_VARIANTS").ok().and_then(|n| n.parse::<usize>().ok()).unwrap_or(1).clamp(1, variants::MOST);
-                // IDEAE_AGENTS="claude,codex": the agent of each, by profile id.
-                let agents = std::env::var("IDEAE_AGENTS").map(|a| a.split(',').map(|id| id.trim().to_string()).collect()).unwrap_or_default();
-                this.create_task(project, title.trim().to_string(), prompt.trim().to_string(), vec![String::new(); variants], agents, window, cx);
+                None => eprintln!("daemon unavailable: terminals run in the window"),
             }
         }
-        this
+        (hook_tx, hook_rx, bridge, hook_socket)
     }
 }
