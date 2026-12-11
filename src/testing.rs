@@ -14,12 +14,14 @@ pub fn fresh(name: &str) -> PathBuf {
 
 /// Runs `script` by bash in `dir`, stopping at the first line that fails,
 /// which fails the test.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn sh(dir: &Path, script: &str) {
     assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(dir).status().unwrap().success(), "{script}");
 }
 
 /// `repo` in `dir`, on `main`, with a name and an address to commit as
 /// (the app commits there too), then `then` run in it.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn new_repo(dir: &Path, then: &str) {
     sh(dir, &format!("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t\n{then}"));
 }

@@ -68,6 +68,7 @@ pub struct Running {
     /// In a session of its own here, with no terminal: started from one,
     /// git or ssh would ask for a password there and wait for good; ssh
     /// with none asks through SSH_ASKPASS, or fails and says so.
+    #[cfg_attr(windows, allow(dead_code))]
     pub detached: bool,
 }
 
