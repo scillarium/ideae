@@ -174,7 +174,7 @@ fn a_branch_s_files_are_marked_viewed_in_its_diff(cx: &mut TestAppContext) {
         }
         panic!("waited in vain for {what}");
     };
-    let branch_key = |cx: &mut TestAppContext| task.read_with(cx, |t, _| t.diffs.branch_keys.get("f.txt").copied());
+    let branch_key = |cx: &mut TestAppContext| task.read_with(cx, |t, _| t.diffs.branch.keys.get("f.txt").copied());
     wait(cx, "the branch's diff", &|cx| branch_key(cx).is_some());
     let changes = task.read_with(cx, |t, _| t.changes.clone());
     cx.update(|cx| changes.update(cx, |c, cx| c.set_scope(DiffScope::Branch, cx)));

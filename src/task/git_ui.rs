@@ -543,11 +543,9 @@ impl TaskView {
     /// The hash of a file's diff in `scope`: a mark holds while it is the same.
     fn scope_hash(&self, scope: DiffScope, path: &str) -> Option<u64> {
         match scope {
+            // Its marks are kept by the file's own hash, saved with the session.
             DiffScope::Uncommitted => self.diffs.files.iter().find(|f| f.path.as_ref() == path).map(|f| f.hash),
-            DiffScope::Branch => self.diffs.branch_keys.get(path).copied(),
-            DiffScope::Step => self.steps_view.step_shown.keys.get(path).copied(),
-            DiffScope::Commit => self.steps_view.commit_shown.keys.get(path).copied(),
-            DiffScope::Since => self.diffs.since_keys.get(path).copied(),
+            _ => self.scope(scope).keys.get(path).copied(),
         }
     }
 

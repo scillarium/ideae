@@ -13,12 +13,23 @@ pub(super) struct MoreAsked {
     pub how: gpui_kit::component::diff::MoreContext,
 }
 
-/// What `TaskView::scope_data` hands Changes.
-pub(super) struct Scoped {
+/// What a scope of Changes shows: its files, the first changed line of
+/// each, its single changes, and each file's part of the patch hashed (what
+/// tells the diff view which files are as they were).
+#[derive(Clone, Default)]
+pub(super) struct ScopeDiff {
     pub files: Vec<DiffFile>,
     pub lines: Rc<HashMap<String, u32>>,
     pub hunks: Rc<Vec<git::Hunk>>,
     pub keys: Rc<HashMap<String, u64>>,
+}
+
+impl ScopeDiff {
+    pub(super) fn of(files: Vec<DiffFile>, lines: HashMap<String, u32>, hashes: impl IntoIterator<Item = (String, u64)>, hunks: Vec<git::Hunk>) -> ScopeDiff {
+        // Never 0, which is no key to the diff view.
+        let keys = hashes.into_iter().map(|(path, hash)| (path, hash | 1)).collect();
+        ScopeDiff { files, lines: Rc::new(lines), hunks: Rc::new(hunks), keys: Rc::new(keys) }
+    }
 }
 
 impl TaskView {
@@ -256,9 +267,6 @@ impl TaskView {
         let ParsedPatch { files, first_lines, hashes, hunks, marked, tests } = parsed;
         let retest = self.told_by_old_rules(&tests);
         self.patch_gen += 1;
-        self.diffs.uncommitted_hunks = Rc::new(hunks);
-        // Never 0, which is no key to the diff view.
-        self.diffs.uncommitted_keys = Rc::new(hashes.iter().map(|(path, hash)| (path.clone(), *hash | 1)).collect());
         if self.diffs.conflict_marked != marked {
             self.diffs.conflict_marked = marked;
             self.diffs.markers_accepted = false;
@@ -279,8 +287,7 @@ impl TaskView {
         let changed: HashSet<SharedString> = self.diffs.files.iter().map(|f| f.path.clone()).collect();
         self.seen.viewed.retain(|path, _| changed.contains(path.as_str()));
         self.changed_paths = Rc::new(changed);
-        self.diffs.uncommitted_diff = files;
-        self.diffs.uncommitted_lines = Rc::new(first_lines);
+        self.diffs.uncommitted = ScopeDiff::of(files, first_lines, hashes, hunks);
         self.refresh_scope(DiffScope::Uncommitted, cx);
         if retest {
             self.tests_changed(cx);
@@ -306,19 +313,15 @@ impl TaskView {
         let mut retest = false;
         let paths = |files: &[DiffFile]| Rc::new(files.iter().map(|f| f.path().to_string()).filter(|path| !git::is_lockfile(path)).collect());
         if shared {
-            self.diffs.branch_paths = paths(&self.diffs.uncommitted_diff);
-            self.diffs.branch_diff = self.diffs.uncommitted_diff.clone();
-            (self.diffs.branch_lines, self.diffs.branch_hunks, self.diffs.branch_keys) = (self.diffs.uncommitted_lines.clone(), self.diffs.uncommitted_hunks.clone(), self.diffs.uncommitted_keys.clone());
+            self.diffs.branch_paths = paths(&self.diffs.uncommitted.files);
+            self.diffs.branch = self.diffs.uncommitted.clone();
         } else if let Some(parsed) = parsed {
             retest = self.told_by_old_rules(&parsed.tests);
             self.diffs.branch_paths = paths(&parsed.files);
-            self.diffs.branch_diff = parsed.files;
-            self.diffs.branch_lines = Rc::new(parsed.first_lines);
-            self.diffs.branch_hunks = Rc::new(parsed.hunks);
-            self.diffs.branch_keys = Rc::new(parsed.hashes.into_iter().map(|(path, hash)| (path, hash | 1)).collect());
+            self.diffs.branch = ScopeDiff::of(parsed.files, parsed.first_lines, parsed.hashes, parsed.hunks);
         }
         // A file the branch no longer changes is no longer viewed in it either.
-        let keys = self.diffs.branch_keys.clone();
+        let keys = self.diffs.branch.keys.clone();
         self.seen.branch_viewed.retain(|path, _| keys.contains_key(path));
         self.changes.update(cx, |c, _| c.base = base);
         self.refresh_scope(DiffScope::Branch, cx);
@@ -337,19 +340,15 @@ impl TaskView {
         if self.diffs.read_to != read_to {
             self.diffs.read_to = read_to;
             if self.diffs.read_to.is_none() {
-                self.diffs.since_diff.clear();
-                (self.diffs.since_lines, self.diffs.since_hunks, self.diffs.since_keys) = Default::default();
+                self.diffs.since = ScopeDiff::default();
             }
         }
         let mut retest = false;
         if let Some(parsed) = parsed.filter(|_| self.diffs.read_to.is_some()) {
             retest = self.told_by_old_rules(&parsed.tests);
-            self.diffs.since_diff = parsed.files;
-            self.diffs.since_lines = Rc::new(parsed.first_lines);
-            self.diffs.since_hunks = Rc::new(parsed.hunks);
-            self.diffs.since_keys = Rc::new(parsed.hashes.into_iter().map(|(path, hash)| (path, hash | 1)).collect());
+            self.diffs.since = ScopeDiff::of(parsed.files, parsed.first_lines, parsed.hashes, parsed.hunks);
         }
-        let keys = self.diffs.since_keys.clone();
+        let keys = self.diffs.since.keys.clone();
         self.seen.since_viewed.retain(|path, _| keys.contains_key(path));
         self.show_review_marks(cx);
         // Asked for by Review again, now that what came since is read.
@@ -461,15 +460,18 @@ impl TaskView {
 
     /// A scope's diff as Changes shows it: its files, the first changed line
     /// of each, its single changes and the files' keys.
-    pub(super) fn scope_data(&self, scope: DiffScope) -> Scoped {
-        let (files, lines, hunks, keys) = match scope {
-            DiffScope::Uncommitted => (&self.diffs.uncommitted_diff, &self.diffs.uncommitted_lines, &self.diffs.uncommitted_hunks, &self.diffs.uncommitted_keys),
-            DiffScope::Branch => (&self.diffs.branch_diff, &self.diffs.branch_lines, &self.diffs.branch_hunks, &self.diffs.branch_keys),
-            DiffScope::Step => (&self.steps_view.step_shown.files, &self.steps_view.step_shown.lines, &self.steps_view.step_shown.hunks, &self.steps_view.step_shown.keys),
-            DiffScope::Commit => (&self.steps_view.commit_shown.files, &self.steps_view.commit_shown.lines, &self.steps_view.commit_shown.hunks, &self.steps_view.commit_shown.keys),
-            DiffScope::Since => (&self.diffs.since_diff, &self.diffs.since_lines, &self.diffs.since_hunks, &self.diffs.since_keys),
-        };
-        Scoped { files: files.clone(), lines: lines.clone(), hunks: hunks.clone(), keys: keys.clone() }
+    pub(super) fn scope_data(&self, scope: DiffScope) -> ScopeDiff {
+        self.scope(scope).clone()
+    }
+
+    pub(super) fn scope(&self, scope: DiffScope) -> &ScopeDiff {
+        match scope {
+            DiffScope::Uncommitted => &self.diffs.uncommitted,
+            DiffScope::Branch => &self.diffs.branch,
+            DiffScope::Step => &self.steps_view.step_shown.diff,
+            DiffScope::Commit => &self.steps_view.commit_shown.diff,
+            DiffScope::Since => &self.diffs.since,
+        }
     }
 
     /// Changes turned to `scope` by the task: what `ChangesView::set_scope`
@@ -493,7 +495,7 @@ impl TaskView {
             self.diffs.diff_stale = true;
             self.show_diff_if_seen(cx);
         }
-        let counts = (self.diffs.uncommitted_diff.len(), self.diffs.branch_diff.len(), self.diffs.since_diff.len());
+        let counts = (self.diffs.uncommitted.files.len(), self.diffs.branch.files.len(), self.diffs.since.files.len());
         self.changes.update(cx, |c, cx| {
             if c.counts != counts {
                 c.counts = counts;
@@ -519,9 +521,9 @@ impl TaskView {
             *items = order.into_iter().filter_map(|ix| taken.get_mut(ix)?.take()).collect();
             true
         }
-        let diffs = ordered(&mut self.diffs.uncommitted_diff, shown, |file| (file.path().as_ref(), file.is_test()))
-            | ordered(&mut self.diffs.branch_diff, shown, |file| (file.path().as_ref(), file.is_test()))
-            | ordered(&mut self.diffs.since_diff, shown, |file| (file.path().as_ref(), file.is_test()));
+        let diffs = ordered(&mut self.diffs.uncommitted.files, shown, |file| (file.path().as_ref(), file.is_test()))
+            | ordered(&mut self.diffs.branch.files, shown, |file| (file.path().as_ref(), file.is_test()))
+            | ordered(&mut self.diffs.since.files, shown, |file| (file.path().as_ref(), file.is_test()));
         // The panel's own list is of the same files, and is in the same order.
         let list = ordered(&mut self.diffs.files, shown, |file| (file.path.as_ref(), file.test));
         if list {
@@ -556,7 +558,7 @@ impl TaskView {
     pub fn tests_changed(&mut self, cx: &mut Context<Self>) {
         let tests = crate::test_files::of_root(&self.root);
         let mut changed = false;
-        for files in [&mut self.diffs.uncommitted_diff, &mut self.diffs.branch_diff, &mut self.diffs.since_diff] {
+        for files in [&mut self.diffs.uncommitted.files, &mut self.diffs.branch.files, &mut self.diffs.since.files] {
             for file in files.iter_mut() {
                 let test = tests.is_test(file.path());
                 if file.is_test() != test {
@@ -630,8 +632,8 @@ impl TaskView {
 
     /// Puts the selected scope's files into the Changes diff.
     pub(super) fn show_scope(&mut self, cx: &mut Context<Self>) {
-        let counts = (self.diffs.uncommitted_diff.len(), self.diffs.branch_diff.len(), self.diffs.since_diff.len());
-        let Scoped { files, lines, hunks, keys } = self.scope_data(self.changes.read(cx).scope);
+        let counts = (self.diffs.uncommitted.files.len(), self.diffs.branch.files.len(), self.diffs.since.files.len());
+        let ScopeDiff { files, lines, hunks, keys } = self.scope_data(self.changes.read(cx).scope);
         let diff = self.changes.read(cx).diff.clone();
         // The same diff a moment later: it stays where it is read.
         diff.update(cx, |state, cx| {
@@ -734,39 +736,26 @@ impl TaskView {
 #[derive(Default)]
 pub(super) struct Diffs {
     pub(super) files: Vec<ChangedFile>,
-    /// Parsed diffs of both scopes; the Changes tab shows one of them.
-    pub(super) uncommitted_diff: Vec<DiffFile>,
-    pub(super) branch_diff: Vec<DiffFile>,
+    /// The diffs against HEAD and the base; the Changes tab shows one of the scopes.
+    pub(super) uncommitted: ScopeDiff,
+    pub(super) branch: ScopeDiff,
     /// What came since the review was read to (`git::since_review`): the
     /// commit marked, the commit its diff is from (the mark with what the
     /// branch took in from its base since), and the diff with its lines, keys
     /// and single changes.
     pub(super) read_to: Option<String>,
     pub(super) since_from: Option<String>,
-    pub(super) since_diff: Vec<DiffFile>,
-    pub(super) since_lines: Rc<HashMap<String, u32>>,
-    pub(super) since_keys: Rc<HashMap<String, u64>>,
-    pub(super) since_hunks: Rc<Vec<git::Hunk>>,
+    pub(super) since: ScopeDiff,
     /// Read again at the next refresh, whatever else changed: marked anew.
     pub(super) since_asked: bool,
     /// Review again's: Changes turns to Since review once that is read.
     pub(super) turn_to_since: bool,
-    /// The first changed line of each file, per scope, for "open".
-    pub(super) uncommitted_lines: Rc<HashMap<String, u32>>,
-    pub(super) branch_lines: Rc<HashMap<String, u32>>,
-    /// Each file's part of the patch, hashed: what tells the diff view which
-    /// files are as they were.
-    pub(super) uncommitted_keys: Rc<HashMap<String, u64>>,
-    pub(super) branch_keys: Rc<HashMap<String, u64>>,
     /// The files the branch changed since its base, lock files aside.
     pub(super) branch_paths: Rc<BTreeSet<String>>,
-    /// The single changes of each, to take back or stage one alone.
-    pub(super) uncommitted_hunks: Rc<Vec<git::Hunk>>,
     /// Files with conflict markers left in them, and whether committing
     /// them as they are was asked for a second time.
     pub(super) conflict_marked: Vec<(String, u32)>,
     pub(super) markers_accepted: bool,
-    pub(super) branch_hunks: Rc<Vec<git::Hunk>>,
     /// The Changes tab shows an older diff than the one read last.
     pub(super) diff_stale: bool,
 }

@@ -422,7 +422,7 @@ impl TaskView {
                 let viewed = std::mem::take(&mut t.steps_view.step_shown.viewed);
                 t.steps_view.step_shown = StepShown::of_parsed(ix, tree, parsed, viewed);
                 // A file viewed in a step stays viewed there while its diff is the same.
-                let keys = t.steps_view.step_shown.keys.clone();
+                let keys = t.steps_view.step_shown.diff.keys.clone();
                 t.steps_view.step_shown.viewed.retain(|path, hash| keys.get(path) == Some(hash));
                 t.refresh_scope(DiffScope::Step, cx);
                 cx.notify();
@@ -823,10 +823,7 @@ pub struct StepShown {
     pub ix: Option<usize>,
     /// The worktree at it: another tree under the same number is another step.
     pub tree: String,
-    pub files: Vec<DiffFile>,
-    pub lines: Rc<HashMap<String, u32>>,
-    pub hunks: Rc<Vec<git::Hunk>>,
-    pub keys: Rc<HashMap<String, u64>>,
+    pub(super) diff: super::refresh::ScopeDiff,
     /// Files marked viewed in it.
     pub viewed: BTreeMap<String, u64>,
 }
@@ -835,15 +832,7 @@ impl StepShown {
     /// What `ix` shows of its patch, the files viewed in it kept.
     pub(super) fn of_parsed(ix: usize, tree: String, parsed: Option<ParsedPatch>, viewed: BTreeMap<String, u64>) -> Self {
         match parsed {
-            Some(p) => StepShown {
-                ix: Some(ix),
-                tree,
-                files: p.files,
-                lines: Rc::new(p.first_lines),
-                hunks: Rc::new(p.hunks),
-                keys: Rc::new(p.hashes.into_iter().map(|(path, hash)| (path, hash | 1)).collect()),
-                viewed,
-            },
+            Some(p) => StepShown { ix: Some(ix), tree, diff: super::refresh::ScopeDiff::of(p.files, p.first_lines, p.hashes, p.hunks), viewed },
             None => StepShown { ix: Some(ix), tree, viewed, ..Default::default() },
         }
     }

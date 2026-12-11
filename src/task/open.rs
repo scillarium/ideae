@@ -470,7 +470,7 @@ impl TaskView {
             .file_states
             .keys()
             .map(String::as_str)
-            .chain(self.diffs.branch_diff.iter().map(|f| f.path().as_ref()))
+            .chain(self.diffs.branch.files.iter().map(|f| f.path().as_ref()))
             .map(std::path::Path::new)
             .filter(|path| kinds.insert(path.extension().or(path.file_name())))
             .map(|path| self.root.join(path))

@@ -677,7 +677,7 @@ fn what_came_since_a_review_is_shown_apart(cx: &mut TestAppContext) {
     wait(cx, "marked", &|cx| task.read_with(cx, |t, _| t.diffs.read_to.as_deref() == Some(read_to.as_str())));
     sh("cd repo; echo new > new.txt; git add new.txt; git commit -qm more");
     task.read_with(cx, |t, _| { let _ = t.refresh_tx.try_send(()); });
-    wait(cx, "what came since", &|cx| task.read_with(cx, |t, _| t.diffs.since_diff.len() == 1));
+    wait(cx, "what came since", &|cx| task.read_with(cx, |t, _| t.diffs.since.files.len() == 1));
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("scope-since", cx);

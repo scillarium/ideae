@@ -947,8 +947,8 @@ impl ChangesView {
     }
 
     /// A scope's files in the diff, with their first lines and hunks.
-    pub(super) fn show_scoped(&mut self, scope: DiffScope, scoped: super::refresh::Scoped, cx: &mut Context<Self>) {
-        let super::refresh::Scoped { files, lines, hunks, .. } = scoped;
+    pub(super) fn show_scoped(&mut self, scope: DiffScope, scoped: super::refresh::ScopeDiff, cx: &mut Context<Self>) {
+        let super::refresh::ScopeDiff { files, lines, hunks, .. } = scoped;
         self.scope = scope;
         self.first_lines = lines;
         self.set_hunks(hunks, cx);

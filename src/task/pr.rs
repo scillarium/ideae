@@ -185,7 +185,7 @@ impl TaskView {
         let number = self.pr_threads.shown.number;
         // Renamed since the request's last commit: a thread on the old name is on the new one.
         let renamed: Rc<std::collections::BTreeMap<String, String>> = Rc::new(
-            self.diffs.uncommitted_diff
+            self.diffs.uncommitted.files
                 .iter()
                 .filter_map(|f| f.original_path().filter(|old| *old != f.path()).map(|old| (old.to_string(), f.path().to_string())))
                 .filter(|(old, _)| feedback.threads.iter().any(|t| t.path == *old))

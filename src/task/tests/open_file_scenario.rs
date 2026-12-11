@@ -78,7 +78,7 @@ fn an_open_file_is_saved_and_follows_the_disk(cx: &mut TestAppContext) {
     refreshed(cx);
     task.update(cx, |t, _| {
         assert_eq!(t.diffs.files.len(), 1, "one changed file");
-        assert_eq!((t.diffs.uncommitted_diff.len(), t.diffs.uncommitted_lines.get("f.txt")), (1, Some(&1)));
+        assert_eq!((t.diffs.uncommitted.files.len(), t.diffs.uncommitted.lines.get("f.txt")), (1, Some(&1)));
     });
     // The Changes panel draws it: a list of rows of which those in view are laid out.
     cx.update_window(handle.into(), |_, window, cx| {
