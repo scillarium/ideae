@@ -1075,18 +1075,11 @@ impl TaskView {
     }
 
     fn push_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
-            return;
-        }
-        self.busy = Some("Push");
-        self.action = None;
-        self.discard_undo = None;
-        cx.notify();
-        let (root, upstream) = (self.root.clone(), self.branch_info.upstream.is_some());
+        let Some(root) = self.begin_git_job("Push", false, cx) else { return };
+        let upstream = self.branch_info.upstream.is_some();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(crate::procs::on_thread(move || git::push_or_tell(&root, upstream))).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = None;
                 match result {
                     Ok(out) => this.action = Some((true, out.lines().next().filter(|l| !l.is_empty()).unwrap_or("Push: done").to_string())),
                     Err(Ok(diverged)) => {
@@ -1095,8 +1088,7 @@ impl TaskView {
                     }
                     Err(Err(error)) => this.action = Some((false, format!("Push: {error}"))),
                 }
-                let _ = this.refresh_tx.try_send(());
-                cx.notify();
+                this.end_git_job(cx);
             });
         })
         .detach();
@@ -1116,11 +1108,8 @@ impl TaskView {
             cx.notify();
             return;
         }
-        self.save_all_now(cx);
-        self.busy = Some("Review again");
-        self.action = None;
-        cx.notify();
-        let (root, base) = (self.root.clone(), self.branch_info.base.clone());
+        let Some(root) = self.begin_git_job("Review again", true, cx) else { return };
+        let base = self.branch_info.base.clone();
         cx.spawn_in(window, async move |this, cx| {
             let brought = cx
                 .background_spawn(crate::procs::on_thread(move || {
@@ -1135,7 +1124,6 @@ impl TaskView {
                 }))
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = None;
                 match brought {
                     Ok((old, new, has_mark)) if old != new => {
                         this.action = Some((true, format!("Review again: {old}..{new}")));
@@ -1164,8 +1152,7 @@ impl TaskView {
                     Ok(_) => this.action = Some((true, "Review again: nothing new".into())),
                     Err(e) => this.action = Some((false, format!("Review again: {e}"))),
                 }
-                let _ = this.refresh_tx.try_send(());
-                cx.notify();
+                this.end_git_job(cx);
             });
         })
         .detach();
@@ -1350,20 +1337,10 @@ impl TaskView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy.is_some() {
-            return;
-        }
-        // On disk before git reads the files: a save still on its way would
-        // be left out of a commit, or come back after a discard.
-        self.save_all_now(cx);
-        self.busy = Some(label);
-        self.action = None;
-        cx.notify();
-        let root = self.root.clone();
+        let Some(root) = self.begin_git_job(label, true, cx) else { return };
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(crate::procs::on_thread(move || job(root))).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = None;
                 this.action = Some(match result {
                     Ok(out) => (true, out),
                     Err(git::RebaseError::Failed(e)) => (false, format!("{label}: {e}")),
@@ -1377,8 +1354,7 @@ impl TaskView {
                         (false, format!("{label}: {} conflicting file(s), nothing changed{told}", files.len()))
                     }
                 });
-                let _ = this.refresh_tx.try_send(());
-                cx.notify();
+                this.end_git_job(cx);
             });
         })
         .detach();
@@ -1396,39 +1372,8 @@ impl TaskView {
 
     /// Rebase onto the base; conflicts go to the agent as a request.
     pub(super) fn rebase_onto_base(&mut self, base: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
-            return;
-        }
-        self.save_all_now(cx);
-        self.busy = Some("Rebase");
-        self.action = None;
-        cx.notify();
-        let root = self.root.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let job_base = base.clone();
-            let result = cx.background_spawn(crate::procs::on_thread(move || { git::rebase_onto(&root, &job_base) })).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = None;
-                this.action = Some(match result {
-                    Ok(out) => (true, out),
-                    Err(git::RebaseError::Failed(e)) => (false, format!("Rebase: {e}")),
-                    Err(git::RebaseError::Conflicts(files)) => {
-                        let list = files.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n");
-                        let told = this.ask_about_conflict(
-                            format!(
-                                "Rebase this branch onto {base} (`git fetch` first). It conflicts in:\n{list}\n\nResolve the conflicts keeping what both sides meant, check that it builds and the tests pass, then finish the rebase."
-                            ),
-                            window,
-                            cx,
-                        );
-                        (false, format!("Rebase: {} conflicting file(s), nothing changed{told}", files.len()))
-                    }
-                });
-                let _ = this.refresh_tx.try_send(());
-                cx.notify();
-            });
-        })
-        .detach();
+        let asked = format!("Rebase this branch onto {base} (`git fetch` first).");
+        self.run_or_ask_agent("Rebase", move |root| git::rebase_onto(&root, &base), asked, window, cx);
     }
 
     pub(super) fn run_action(
@@ -1439,21 +1384,10 @@ impl TaskView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy.is_some() {
-            return;
-        }
-        // On disk before git reads the files: a save still on its way would
-        // be left out of a commit, or come back after a discard.
-        self.save_all_now(cx);
-        self.busy = Some(label);
-        self.action = None;
-        self.discard_undo = None;
-        cx.notify();
-        let root = self.root.clone();
+        let Some(root) = self.begin_git_job(label, true, cx) else { return };
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(crate::procs::on_thread(move || { job(root) })).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = None;
                 match result {
                     Ok(out) => {
                         if open_url {
@@ -1480,11 +1414,36 @@ impl TaskView {
                     }
                     Err(error) => this.action = Some((false, format!("{label}: {error}"))),
                 }
-                let _ = this.refresh_tx.try_send(());
-                cx.notify();
+                this.end_git_job(cx);
             });
         })
         .detach();
+    }
+
+    /// The start of a git job that changes the working tree or the branch:
+    /// none while another runs (`None`), files on disk first when `save`
+    /// (a save still on its way would be left out of a commit, or come back
+    /// after a discard), the last result gone, and a discard's Undo too:
+    /// what it kept may no longer be what the tree had.
+    fn begin_git_job(&mut self, label: &'static str, save: bool, cx: &mut Context<Self>) -> Option<PathBuf> {
+        if self.busy.is_some() {
+            return None;
+        }
+        if save {
+            self.save_all_now(cx);
+        }
+        self.busy = Some(label);
+        self.action = None;
+        self.discard_undo = None;
+        cx.notify();
+        Some(self.root.clone())
+    }
+
+    /// Its end, its result told in `action`: the panels read the tree again.
+    fn end_git_job(&mut self, cx: &mut Context<Self>) {
+        self.busy = None;
+        let _ = self.refresh_tx.try_send(());
+        cx.notify();
     }
 }
 

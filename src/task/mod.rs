@@ -4209,6 +4209,62 @@ mod review_push_tests {
         cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// A discard's Undo lasts until the next git job, whatever it is: after a
+    /// rebase what it kept may no longer be what the tree had.
+    #[gpui_kit::test]
+    fn a_rebase_ends_a_discard_s_undo(cx: &mut TestAppContext) {
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("ideae-discard-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+        sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t
+            echo one > f.txt; git add f.txt; git commit -qm base; echo two >> f.txt");
+        let repo = dir.join("repo").canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+        cx.run_until_parked();
+        let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+        // The jobs run on threads of their own: waited for, not parked on.
+        let done = |cx: &mut TestAppContext| {
+            for _ in 0..200 {
+                cx.run_until_parked();
+                if task.read_with(cx, |t, _| t.busy.is_none()) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            panic!("the git job never ended");
+        };
+        cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.confirm_discard("f.txt".into(), window, cx))).unwrap();
+        done(cx);
+        assert_eq!(std::fs::read_to_string(repo.join("f.txt")).unwrap(), "one\n");
+        assert!(task.read_with(cx, |t, _| t.discard_undo.is_some()), "Undo offered");
+        cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.rebase_onto_base("main".into(), window, cx))).unwrap();
+        done(cx);
+        assert!(task.read_with(cx, |t, _| t.discard_undo.is_none()), "no Undo after the rebase");
+        task.update(cx, |t, cx| t.shut_down(cx));
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A review comment is added from the keyboard: Enter is a new line in it,
     /// Ctrl+Enter (Cmd+Enter on macOS, Ctrl+Enter there too) adds it.
     #[gpui_kit::test]
