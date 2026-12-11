@@ -912,15 +912,10 @@ pub(super) fn name_chat(asked: &str, said: &str) -> Option<String> {
 
 /// One line the agent for quick questions answers `text` with.
 fn quick_title(text: String) -> Option<String> {
-    use std::io::Write as _;
     let profile = state::with_settings(|s| s.quick_profile().cloned())?;
     let asked = profile.adapter().one_shot(&profile, &crate::agents::Ask::Quick)?;
-    let mut child = asked.command().stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(text.as_bytes());
-    }
-    let out = child.wait_with_output().ok().filter(|out| out.status.success())?;
-    let name = asked.read_answer(&String::from_utf8_lossy(&out.stdout)).0;
+    let (out, _) = asked.ask(&text, None, std::time::Duration::from_secs(90)).ok()?;
+    let name = asked.read_answer(&out).0;
     let name = name.lines().next()?.trim().trim_matches(['"', '\'', '`', '.']).trim();
     (!name.is_empty()).then(|| crate::said::cap(name, 80))
 }

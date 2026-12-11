@@ -1899,7 +1899,6 @@ pub fn run(root: &Path, program: &str, args: &[&str]) -> Result<String, String> 
 /// all of them), written by the agent for quick questions (`claude -p`…)
 /// in the style of the latest commits.
 pub fn suggest_message(root: &Path, staged_only: bool) -> Result<String, String> {
-    use std::io::Write as _;
     let Some(profile) = crate::state::with_settings(|s| s.quick_profile().cloned()) else {
         return Err("No agent to write it: add one in Settings → Agents".into());
     };
@@ -1929,24 +1928,13 @@ pub fn suggest_message(root: &Path, staged_only: bool) -> Result<String, String>
         examples.join("\n---\n")
     );
     let name = profile.name.clone();
-    let mut child = asked
-        .command()
-        .current_dir(root)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{name}: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(prompt.as_bytes());
-    }
-    let out = child.wait_with_output().map_err(|e| format!("{name}: {e}"))?;
-    let text = asked.read_answer(&String::from_utf8_lossy(&out.stdout)).0.trim_matches('`').trim().to_string();
-    if out.status.success() && !text.is_empty() {
+    let (out, err) = asked.ask(&prompt, Some(root), std::time::Duration::from_secs(180)).map_err(|e| format!("{name}: {e}"))?;
+    let text = asked.read_answer(&out).0.trim_matches('`').trim().to_string();
+    if !text.is_empty() {
         Ok(text)
     } else {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(if err.is_empty() { format!("{name} gave no message") } else { err })
+        let err = err.trim();
+        Err(if err.is_empty() { format!("{name} gave no message") } else { err.to_string() })
     }
 }
 
