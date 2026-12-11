@@ -69,6 +69,10 @@ pub fn answer(call: Call, body: &[u8]) -> (Reply, Vec<u8>) {
 fn write(path: &Path, body: &[u8]) -> std::io::Result<()> {
     // Through a link, as a plain write goes: the file it points at is written.
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Nor a folder made again that was taken away meanwhile.
+    if path.parent().is_some_and(|dir| !dir.as_os_str().is_empty() && !dir.is_dir()) {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{}: no such folder", path.display())));
+    }
     crate::fsx::write_atomic_as(&path, body, crate::fsx::Mode::Like)
 }
 
@@ -97,6 +101,9 @@ mod tests {
         assert!(stat.file && !stat.dir && stat.len == 3 && stat.modified > 0);
         assert!(answer(Call::Read { path: dir.join("missing") }, b"").0.error.is_some());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no part file left");
+        // Into a folder gone meanwhile: as a plain write, an error, no folder made again.
+        assert!(answer(Call::Write { path: dir.join("gone/b.txt") }, b"x").0.error.is_some());
+        assert!(!dir.join("gone").exists());
         // Through a link: the file it points at, the link kept.
         std::os::unix::fs::symlink(&file, dir.join("link")).unwrap();
         assert!(answer(Call::Write { path: dir.join("link") }, b"via\n").0.error.is_none());
