@@ -3763,24 +3763,24 @@ pub(crate) struct Sidebar {
     /// the whole of it is open over the task for the pointer on it.
     pub sidebar_rail: bool,
     pub sidebar_peek: bool,
-    pub(crate) peek_wait: Task<()>,
+    peek_wait: Task<()>,
     /// Whether the pointer is on the rail or the sidebar open from it, as last told.
-    pub(crate) peek_hovered: bool,
+    peek_hovered: bool,
     /// The rail's width, as dragged between its narrowest and the sidebar's.
     pub rail_width: Pixels,
     /// The divider between the sidebar (or the rail) and the task: one for both, so a drag goes on as one becomes the other.
     pub(crate) sidebar_split: Entity<gpui_kit::component::resizable::ResizableState>,
     /// The row of the rail shown whole under the pointer, as a dock's icon grows, and its wait.
-    pub(crate) rail_flyout: Option<RailKey>,
-    pub(crate) rail_flyout_wait: Task<()>,
-    pub(crate) rail_flyout_coming: Option<RailKey>,
+    rail_flyout: Option<RailKey>,
+    rail_flyout_wait: Task<()>,
+    rail_flyout_coming: Option<RailKey>,
     /// Where the shown row of the rail and its whole were drawn, and whether the pointer was last on either.
-    pub(crate) rail_geom: Rc<RailGeom>,
+    rail_geom: Rc<RailGeom>,
     /// What the shown row is of: its task's or project's path.
-    pub(crate) rail_flyout_of: Option<std::path::PathBuf>,
+    rail_flyout_of: Option<std::path::PathBuf>,
     /// The row of the rail under the pointer, and whether the rail is being scrolled.
-    pub(crate) rail_hovered: Option<RailKey>,
-    pub(crate) rail_scrolling: bool,
+    rail_hovered: Option<RailKey>,
+    rail_scrolling: bool,
     pub rail_scroll: ScrollHandle,
     /// Filters the sidebar's tasks.
     pub search: Entity<InputState>,

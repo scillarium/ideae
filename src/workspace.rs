@@ -84,7 +84,7 @@ pub struct Workspace {
     /// Kept alive for the app's lifetime: dropping it removes the socket.
     _bridge: Option<agent::Bridge>,
     pub appearance: Appearance,
-    pub(crate) power: machine_ui::Power,
+    power: machine_ui::Power,
     /// When the window last lost the keyboard; None while it has it.
     window_left: Option<std::time::Instant>,
     /// In the GNOME dash; asked once, not while the menu opens.
@@ -97,7 +97,7 @@ pub struct Workspace {
     pub sysmon: Entity<crate::sysmon::SysMon>,
     /// How far down the window's buttons were last placed (macOS): Air's title bar is higher.
     pub(crate) window_buttons_y: Option<f32>,
-    pub(crate) saves: persist::Saves,
+    saves: persist::Saves,
     /// Tasks open in the last run and not loaded yet, the next one last.
     restoring: Vec<PathBuf>,
     /// Agents tasks' agents started (crew.rs).
@@ -110,7 +110,7 @@ pub struct Workspace {
     send_next_prompt: bool,
     /// Tasks named by a ticket's key alone, named once from their agent.
     naming_tasks: std::collections::HashSet<PathBuf>,
-    pub(crate) asides: questions::Asides,
+    asides: questions::Asides,
     _subscriptions: Vec<Subscription>,
     _tick: Task<()>,
     pub build: crate::build_watch::BuildWatch,
@@ -127,7 +127,7 @@ pub struct Workspace {
     pub(crate) updates: crate::update::Updates,
     /// Quitting while the agents go on: a restart, or the window's ×.
     keep_terminals: bool,
-    pub(crate) overlap: overlaps::Tracked,
+    overlap: overlaps::Tracked,
     /// What Insights follows as it happens, and its new findings by project.
     pub(crate) insight: insights::Watch,
     /// When each project's base branch was last fetched in the background.
@@ -141,12 +141,12 @@ pub struct Workspace {
     pub group_card: Option<PathBuf>,
     pub(crate) groups: variants::Groups,
     pub(crate) used: usage_ui::Used,
-    pub(crate) polling: children::Polling,
+    polling: children::Polling,
     /// Setups, teardowns, checks and what they wait for.
     auto: automation::AutoState,
     /// Where tasks are archived (archive.rs).
     pub archive_dir: PathBuf,
-    pub(crate) waking: archive_ui::Waking,
+    waking: archive_ui::Waking,
     /// Settings asked for and being opened (the language servers looked for first): asked again, nothing more.
     pub(crate) settings_opening: bool,
     /// Where agents' reports go, from this machine's daemon and others'.

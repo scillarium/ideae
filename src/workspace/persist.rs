@@ -248,7 +248,7 @@ fn write_state(last: &std::sync::Mutex<LastSaved>, seq: u64, (mut snapshot, take
 /// The state as last written, and the number of the save that wrote it:
 /// a write that comes after a later one is dropped.
 #[derive(Default)]
-pub(crate) struct Saves {
-    pub(crate) last_saved: std::sync::Arc<std::sync::Mutex<LastSaved>>,
-    pub(crate) save_seq: u64,
+pub(super) struct Saves {
+    pub(super) last_saved: std::sync::Arc<std::sync::Mutex<LastSaved>>,
+    pub(super) save_seq: u64,
 }

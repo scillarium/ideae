@@ -270,19 +270,19 @@ impl Workspace {
 
 /// What is known of the tasks' changed files and their overlaps.
 #[derive(Default)]
-pub(crate) struct Tracked {
+pub(super) struct Tracked {
     /// What each task changed since its fork, by worktree path: tasks of
     /// a project that touch the same files are marked before they clash.
     pub touched: std::collections::HashMap<PathBuf, std::collections::BTreeSet<String>>,
     /// What was read of the tasks not loaded, for `refresh_touched`.
-    pub(crate) touched_read: std::sync::Arc<std::sync::Mutex<crate::git::TouchedCache>>,
+    pub(super) touched_read: std::sync::Arc<std::sync::Mutex<crate::git::TouchedCache>>,
     /// Of those, the ones two tasks of a project both changed, by task.
-    pub(crate) overlaps: std::collections::HashMap<PathBuf, std::sync::Arc<Overlaps>>,
+    pub(super) overlaps: std::collections::HashMap<PathBuf, std::sync::Arc<Overlaps>>,
     /// The tasks that changed files in common, and those files.
-    pub(crate) pairs: Vec<(PathBuf, PathBuf, std::sync::Arc<Vec<String>>)>,
+    pub(super) pairs: Vec<(PathBuf, PathBuf, std::sync::Arc<Vec<String>>)>,
     /// Of those pairs, the files a merge of the two would leave in conflict.
-    pub(crate) clashes: std::collections::HashMap<(PathBuf, PathBuf), std::sync::Arc<Vec<String>>>,
-    pub(crate) clash_read: std::sync::Arc<std::sync::Mutex<crate::git::ClashCache>>,
+    pub(super) clashes: std::collections::HashMap<(PathBuf, PathBuf), std::sync::Arc<Vec<String>>>,
+    pub(super) clash_read: std::sync::Arc<std::sync::Mutex<crate::git::ClashCache>>,
 }
 
 #[cfg(test)]

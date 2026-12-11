@@ -637,10 +637,10 @@ fn read_children(root: &Path, sessions: &Sessions) -> Vec<(Who, Child, bool)> {
 }
 
 /// Subagents' files read again while some are at work.
-pub(crate) struct Polling {
+pub(super) struct Polling {
     /// Reads them again while some are at work.
-    pub(crate) children_poll: Task<()>,
-    pub(crate) children_polling: bool,
+    pub(super) children_poll: Task<()>,
+    pub(super) children_polling: bool,
 }
 
 impl Default for Polling {

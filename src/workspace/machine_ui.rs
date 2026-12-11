@@ -76,8 +76,8 @@ impl Workspace {
 
 /// The machine kept up while agents work, and whether a low battery was told.
 #[derive(Default)]
-pub(crate) struct Power {
+pub(super) struct Power {
     /// Told that the battery runs low, this time it runs down.
-    pub(crate) battery_told: bool,
-    pub(crate) awake: crate::awake::Awake,
+    pub(super) battery_told: bool,
+    pub(super) awake: crate::awake::Awake,
 }

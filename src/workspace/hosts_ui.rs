@@ -505,13 +505,13 @@ pub(crate) struct Hosts {
     pub more_elsewhere: std::collections::BTreeMap<String, Vec<(PathBuf, String)>>,
     /// Tasks of hosts being connected, by host ([`hosts_ui`]), and the one
     /// to show when its host is.
-    pub(crate) host_waiting: std::collections::BTreeMap<String, Vec<PathBuf>>,
+    pub(super) host_waiting: std::collections::BTreeMap<String, Vec<PathBuf>>,
     /// What waits for a host to be connected to be done ([`hosts_ui`]).
-    pub(crate) host_then: std::collections::BTreeMap<String, Vec<hosts_ui::Then>>,
+    pub(super) host_then: std::collections::BTreeMap<String, Vec<hosts_ui::Then>>,
     /// Hosts the last try to connect failed, and why (in words): told by
     /// their projects until tried again.
-    pub(crate) host_failed: std::collections::BTreeMap<String, String>,
-    pub(crate) host_shown: Option<PathBuf>,
+    pub(super) host_failed: std::collections::BTreeMap<String, String>,
+    pub(super) host_shown: Option<PathBuf>,
 }
 
 #[cfg(test)]

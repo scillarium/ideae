@@ -249,8 +249,8 @@ pub(crate) struct Used {
     /// change (`recount_usage`), not at each frame.
     pub usage_shown: UsageShown,
     /// The tasks the sums were last made of, in the list's order (`tell_what_is_hidden`).
-    pub(crate) usage_seen: Vec<PathBuf>,
-    pub(crate) reading_usage: bool,
+    pub(super) usage_seen: Vec<PathBuf>,
+    pub(super) reading_usage: bool,
     /// Sessions already told of as over the limit set.
-    pub(crate) usage_warned: std::collections::HashSet<PathBuf>,
+    pub(super) usage_warned: std::collections::HashSet<PathBuf>,
 }

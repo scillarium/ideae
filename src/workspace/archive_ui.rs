@@ -1050,10 +1050,10 @@ impl Workspace {
 
 /// Deferred tasks coming back now, and those that could not: told once.
 #[derive(Default)]
-pub(crate) struct Waking {
+pub(super) struct Waking {
     /// Deferred tasks coming back now, and those that could not: told once.
-    pub(crate) waking: std::collections::HashSet<PathBuf>,
-    pub(crate) wake_failed: std::collections::HashSet<PathBuf>,
+    pub(super) waking: std::collections::HashSet<PathBuf>,
+    pub(super) wake_failed: std::collections::HashSet<PathBuf>,
 }
 
 #[cfg(all(test, unix))]

@@ -2021,27 +2021,27 @@ pub(crate) struct Groups {
     /// What the group's screen shows of each variant, by worktree path.
     pub variant_info: std::collections::HashMap<PathBuf, VariantInfo>,
     /// Variants whose agent's answer is shown whole on the group's screen.
-    pub(crate) whole_answers: std::collections::HashSet<PathBuf>,
+    pub(super) whole_answers: std::collections::HashSet<PathBuf>,
     /// The command run in every variant of the group in view, how it went
     /// in each, and what runs it.
     pub check_command: Entity<InputState>,
-    pub(crate) checks: std::collections::HashMap<PathBuf, Run>,
-    pub(crate) check: Option<Check>,
+    pub(super) checks: std::collections::HashMap<PathBuf, Run>,
+    pub(super) check: Option<Check>,
     /// Groups whose check waits for the one that runs: (group, command,
     /// whether the judge follows).
-    pub(crate) check_queue: Vec<(String, String, bool)>,
+    pub(super) check_queue: Vec<(String, String, bool)>,
     /// What the judge said of each group; the judges that run; the groups
     /// it was asked about by itself already; and those that changed since
     /// it spoke.
-    pub(crate) judges: std::collections::HashMap<String, Run>,
-    pub(crate) judging: std::collections::HashMap<String, (RunSlot, Task<()>)>,
-    pub(crate) judged: std::collections::HashSet<String>,
-    pub(crate) stale_verdicts: std::collections::HashSet<String>,
-    pub(crate) read_variants_again: Option<bool>,
+    pub(super) judges: std::collections::HashMap<String, Run>,
+    pub(super) judging: std::collections::HashMap<String, (RunSlot, Task<()>)>,
+    pub(super) judged: std::collections::HashSet<String>,
+    pub(super) stale_verdicts: std::collections::HashSet<String>,
+    pub(super) read_variants_again: Option<bool>,
     /// A picture of each variant's site, taken when the judge looked: by
     /// worktree path.
-    pub(crate) shots: std::collections::HashMap<PathBuf, PathBuf>,
-    pub(crate) reading_variants: bool,
+    pub(super) shots: std::collections::HashMap<PathBuf, PathBuf>,
+    pub(super) reading_variants: bool,
     /// What to tell every agent of the group in view.
     pub group_message: Entity<InputState>,
 }

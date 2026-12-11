@@ -927,13 +927,13 @@ fn first_line(prompt: &str) -> String {
 }
 
 /// Questions' conversations copied to start from, how full their sessions are, an answer read from its row.
-pub(crate) struct Asides {
+pub(super) struct Asides {
     /// Conversations copied for a question to start from, until it has.
-    pub(crate) fork_copies: std::collections::HashMap<(PathBuf, u32), Vec<PathBuf>>,
+    pub(super) fork_copies: std::collections::HashMap<(PathBuf, u32), Vec<PathBuf>>,
     /// What questions' sessions were last read at, for how full they are.
-    pub(crate) question_usage: std::collections::HashMap<(PathBuf, u32), Option<std::time::SystemTime>>,
+    pub(super) question_usage: std::collections::HashMap<(PathBuf, u32), Option<std::time::SystemTime>>,
     /// An answer read from its row: the pointer stayed on it.
-    pub(crate) answer_hover: Task<()>,
+    pub(super) answer_hover: Task<()>,
 }
 
 impl Default for Asides {
