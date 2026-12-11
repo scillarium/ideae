@@ -246,7 +246,7 @@ impl CodeHost for GitLab {
 
     fn create_pr(&self, root: &Path, head: &str, base: &str, title: &str, body: &str) -> Result<String, IntError> {
         // A fork's: made in origin, into upstream.
-        let origin = crate::git::run(root, "git", &["remote", "get-url", "origin"]).ok().and_then(|u| super::remote_path(u.trim()));
+        let origin = crate::git::git_said(root, &["remote", "get-url", "origin"]).ok().and_then(|u| super::remote_path(u.trim()));
         let source = origin.clone().unwrap_or_else(|| self.path.clone());
         let mut fields = vec![("source_branch", head.to_string()), ("target_branch", base.to_string()), ("title", title.to_string()), ("description", body.to_string())];
         if source != self.path {

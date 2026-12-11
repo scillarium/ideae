@@ -85,12 +85,14 @@ src/task/          one task, a module: what is private to it is seen by all of i
   outline.rs       a file's structure: a query per language (`queries/outline/`, each with its case in `cases.txt`), regions, a `.sql` file's statements
 src/test_files.rs  which files are tests': built-in rules (folders, names by language) and a project's globs (layers' `tests`)
 src/copying.rs     text taken out of the app: selectable text, Copy items of menus, an error shown whole
+src/dialogs.rs     a question before an act (`confirm`, `Ask`): its words, its button, whether what it does is gone for good
+src/command_dialog.rs  the palette's, Search everywhere's and the finder's list over the window: opened, its list, its row of kinds
 src/menu.rs        the macOS menu bar, kept short: tasks, git and the window, not the editor's commands
 src/global_menu.rs Linux: the same menus on the session bus as GTK exports an app's (org.gtk.Menus, org.gtk.Actions), for GNOME Shell's global menu; where they are, told with each window by gpui-fast-linux (gtk_shell1 on Wayland, _GTK_* on X11)
 src/commands.rs    the commands on a task, its project, its variants, its git: names and what allows them, for the menu bar, the sidebar and the palette
 src/everywhere.rs  Search everywhere (Shift twice): classes, files, other declarations and the palette's commands in one list, each kind under its heading; Tab narrows to a kind, and to the files' text
 src/file_icons.rs  file and folder icons (assets/file-icons, JetBrains' new UI), by name
-src/state.rs       state.json; APP_ID (ideae vs ideae-dev)
+src/state.rs       state.json; APP_ID (ideae vs ideae-dev); Settings declared with their defaults (`with_defaults!`), a task's saved fields (`TaskRecord`)
 src/ui_scale.rs    the interface text (Settings, Ctrl+Alt+=/-/0, at first the system's text scale): gpui's platform wrapped, each window told it is
                    smaller and denser by the factor, places on their way in divided, out multiplied (scripts/ui-scale-traits.py: none of the traits' methods left out)
 src/style.rs       the window's style as what it draws (`look().plates`, `.cards`, `.tab_heads`…): Classic's values and Air's; views ask it, not which style it is
@@ -126,12 +128,16 @@ src/machine.rs     this machine's store, kept by the daemon for its windows (by 
                    store in goes to it; state.json written whole as before, with the store's rev (IDEAE_NO_STORE=1: state.json
                    alone). workspace/elsewhere.rs: what another window changed, taken into the model field by field
 src/secrets.rs     agents' keys out of the state: sealed for this machine in secrets.json, no keyring
+src/keyring.rs     the system's keyring: a kind of item (a connection's password, a token) read, written, deleted on each system, named as earlier builds did
+src/local_url.rs   an address of this machine (localhost, its names), a port's place in it
+src/testing.rs     the tests' setup: a folder of their own, a shell script, a throwaway repository
 src/meter.rs       Claude Code's status line (`ideae --statusline`): the window, cost and plan limits it tells, kept by session; the user's own line run in its place
 src/agent.rs       agents' reports bridge: Claude Code hooks, Codex notify, OpenCode plugin (unix socket, `ideae --hook`)
 src/agents/        agent profiles and adapters (docs/agents.md): how each kind starts, resumes, reports, is asked once
   mod.rs           profiles, resolution (task > project > default), the Adapter trait, Launch
   claude.rs codex.rs opencode.rs kimi.rs antigravity.rs glm.rs generic.rs   one adapter each (glm.rs: Claude Code on Z.ai, apart from claude.rs on purpose); Codex and OpenCode follow their source, Kimi and Antigravity their docs, not tried live
   own_config.rs    ideae's hooks put in an agent's own file when the user says so (Kimi's config.toml, Antigravity's hooks.json), and taken out
+  commit_message.rs  a commit message written by the agent for quick questions
   registry.rs      the ACP registry: how its agents would run here, a download checked and unpacked
 src/mac_notify.rs  macOS: notifications as the app's own (a click comes back), where the binary is in its bundle; else AppleScript's
 src/image_diff.rs  a changed image in a diff: its two versions as pictures, read from git or the worktree
@@ -139,6 +145,12 @@ src/local_time.rs  the machine's calendar: weekdays and hours for Defer
 src/crash.rs       what a panic leaves: crashes.log next to the state, told at the next start
 core/src/plan.rs   an agent's plan as steps, from each agent's form of it (a todo list, update_plan, a plan's Markdown)
 core/src/test_tmp.rs  a test run's temporary files in a folder of its own, gone when it ends
+core/src/fsx.rs    files written whole (a part of their own beside them, renamed), private or a script; jsonl.rs files of a value a line: read, appended, rewritten, capped, one followed as it grows (Followed)
+core/src/transcript.rs  Claude Code's answers: their usage, counted once (ByMessage), the last answer (LastAnswer); time.rs days of the calendar and transcripts' times; text.rs text cut to be shown (`ellipsized`)
+core/src/shell.rs  words quoted for sh or PowerShell, a line split into its words; ipc.rs a local endpoint (a unix socket, a loopback port and its token)
+core/src/download.rs  curl under one policy: HTTPS only, a connect timeout, an end to a stall, a whole time and size where set
+core/src/procs/table.rs  the process table: a process's stat, every pid, descendants, a tree ended, the TCP table, who listens on a port
+core/src/paths.rs  the app's folders and state, a stable hash for names found again (a state's own sockets: per_state)
 core/src/children/  subagents, no gpui: a transcript read as it grows into a chat's ops (mod.rs Reader), with the files its edits changed and what it spent; claude.rs their meta files listed,
                    codex.rs spawned threads' rollouts, opencode.rs what ideae's plugin writes of a child session, acp.rs a chat agent's child session as its host writes it
 core/src/sessions/  agents' past sessions for Insights: every transcript (claude.rs, codex.rs, acp.rs: a chat's journal) read into one
@@ -149,7 +161,9 @@ core/src/awake.rs  the machine kept up while agents work: by the window for its 
                    (a laptop's too, its own window closed), as its Machine layer says; core/src/battery.rs how full the
                    battery is and whether it is in use
 src/stalls.rs      debug aid: tells when the UI thread was held (debug builds, `IDEAE_DEBUG`): stderr and stalls.log
-src/git.rs         git CLI wrappers, worktrees
+src/git/           git: run.rs (Git, one runner through hostfs: no prompt, no stdin, a session of its own, a deadline), head.rs, patch.rs,
+                   status.rs (a task's refresh), stash.rs, history.rs, commit.rs (stage, commit, push, a pull request), touched.rs,
+                   blame.rs, review.rs, merge.rs (rebases, conflicts foreseen), branches.rs, worktree.rs (tasks' worktrees)
 src/lsp.rs         language server client
 src/lsp_columns.rs the editor's columns (characters) and those of a server that counts UTF-16, translated at the client's edge
 src/lsp_install.rs language servers installed on request, ~/.local/share/ideae/lsp
@@ -174,7 +188,7 @@ core/src/store/     a machine's store, kept by the daemon (host.rs; by the windo
 src/hosts.rs       projects on another machine: their key `ssh:/<host>/<path there>` (`hub>mac` for one reached through another), never a
                    path here; ssh_for (IDEAE_SSH); what ssh said, told in words (explain_ssh)
 src/askpass.rs     what ssh asks (a password, a passphrase, a host not met), asked in the window: ideae run as ssh's SSH_ASKPASS
-src/hostfs.rs      a task's programs and files there or here by its path: git, reads and writes of a remote task go through it
+src/hostfs.rs      a task's programs and files there or here by its path: git, reads and writes of a remote task go through it; run_with a deadline, a session of its own
 src/workspace/hosts_ui.rs  a remote project: added (checked there), its host connected before its tasks open, a task's worktree made there
 src/deep_link.rs   `ideae ticket KEY` and `ideae://ticket/KEY`: handed to the running window (a socket per state), or taken at start
 src/desktop.rs     launcher entry, dash pin, restart, `--install` / `--uninstall` (run by scripts/install.sh, install.ps1)

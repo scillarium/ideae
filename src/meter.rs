@@ -150,7 +150,7 @@ pub fn settings_entry(exe: &Path) -> Value {
     let command = if cfg!(windows) {
         format!("\"{}\" --statusline \"--dir={}\"", exe.display().to_string().replace('\\', "/"), dir.replace('\\', "/"))
     } else {
-        let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+        let quote = ideae_core::shell::posix;
         format!("{} --statusline --dir={}", quote(&exe.display().to_string()), quote(&dir))
     };
     let mut entry = json!({ "type": "command", "command": command });
@@ -186,11 +186,7 @@ pub fn run(args: &[String]) -> i32 {
     let dir = args.iter().find_map(|a| a.strip_prefix("--dir=")).filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(dir);
     if let Some((session, meter)) = of_status(&v, crate::state::now()) {
         if let Some(file) = file_of(&dir, &session) {
-            let _ = std::fs::create_dir_all(&dir);
-            let partial = file.with_extension(format!("json.{}", std::process::id()));
-            if std::fs::write(&partial, serde_json::to_vec(&meter).unwrap_or_default()).is_ok() {
-                let _ = std::fs::rename(&partial, &file);
-            }
+            let _ = ideae_core::fsx::write_atomic(&file, &serde_json::to_vec(&meter).unwrap_or_default());
         }
     }
     let project = v["workspace"]["project_dir"].as_str().or_else(|| v["cwd"].as_str()).map(PathBuf::from);

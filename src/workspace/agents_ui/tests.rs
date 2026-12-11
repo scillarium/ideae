@@ -34,10 +34,7 @@ fn two_agents_in_two_variants_and_one_carried_on(cx: &mut gpui_kit::TestAppConte
     let dir = std::env::temp_dir().join(format!("ideae-agents-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("bin")).unwrap();
-    let sh = |at: &std::path::Path, script: &str| {
-        assert!(std::process::Command::new("sh").arg("-ec").arg(script).current_dir(at).status().unwrap().success(), "{script}");
-    };
-    sh(&dir, "git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base");
+    crate::testing::new_repo(&dir, "echo one > f.txt; git add f.txt; git commit -qm base");
     let repo = dir.join("repo").canonicalize().unwrap();
     let script = |name: &str, body: &str| {
         let path = dir.join("bin").join(name);

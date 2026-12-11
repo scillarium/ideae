@@ -48,8 +48,8 @@ fn prepare(root: &Path) -> Result<(), String> {
     if !root.join(".git").exists() {
         git::make_repository(root)?;
     }
-    if git::git_status(root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).is_err() {
-        git::git_status(root, &["-c", "user.name=ideae", "-c", "user.email=ideae@localhost", "commit", "--allow-empty", "-q", "-m", "Chats"])?;
+    if git::git_ok(root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).is_err() {
+        git::git_ok(root, &["-c", "user.name=ideae", "-c", "user.email=ideae@localhost", "commit", "--allow-empty", "-q", "-m", "Chats"])?;
     }
     Ok(())
 }
@@ -209,18 +209,9 @@ impl Workspace {
         let Some((pi, ti)) = self.find(path).filter(|&(pi, ti)| self.projects[pi].chats && self.projects[pi].tasks[ti].live.busy.is_none()) else { return };
         let title = self.projects[pi].tasks[ti].label();
         let (this, path) = (cx.weak_entity(), path.to_path_buf());
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, path) = (this.clone(), path.clone());
-            dialog
-                .confirm()
-                .title(format!("Delete the chat \"{title}\"?"))
-                .description("Its folder goes to the system's trash, its files with it; its conversation is not kept. Archive keeps both, to bring back.")
-                .ok_text("Delete")
-                .on_ok(move |_, window, cx| {
-                    let _ = this.update(cx, |w, cx| w.delete_chat(&path, window, cx));
-                    true
-                })
-        });
+        let ask = crate::dialogs::Ask::new(format!("Delete the chat \"{title}\"?"), "Delete", crate::dialogs::Danger::GoneForGood)
+            .told("Its folder goes to the system's trash, its files with it; its conversation is not kept. Archive keeps both, to bring back.");
+        crate::dialogs::confirm(window, cx, this, ask, move |w, window, cx| w.delete_chat(&path, window, cx));
     }
 
     /// The chat's agent ended, its folder moved to the system's trash, then
@@ -450,16 +441,19 @@ impl Workspace {
         let p = &mut self.projects[pi];
         p.collapsed = false;
         p.tasks.push(TaskEntry {
-            path: task.clone(),
-            branch: branch.clone(),
-            title: title.clone(),
-            last_active: state::now(),
+            rec: crate::state::TaskRecord {
+                path: task.clone(),
+                branch: branch.clone(),
+                title: title.clone(),
+                last_active: state::now(),
+                prompt,
+                created: state::now(),
+                agent: profile.id.clone(),
+                sessions: session.iter().map(|id| state::AgentSession { profile: profile.id.clone(), id: Some(id.clone()), started: state::now() }).collect(),
+                fresh: session.is_none(),
+                ..Default::default()
+            },
             live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
-            prompt,
-            created: state::now(),
-            agent: profile.id.clone(),
-            sessions: session.iter().map(|id| state::AgentSession { profile: profile.id.clone(), id: Some(id.clone()), started: state::now() }).collect(),
-            fresh: session.is_none(),
             ..Default::default()
         });
         self.save_later(cx);

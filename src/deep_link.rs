@@ -5,7 +5,7 @@
 //! starts and takes it then. The task of that ticket comes to the front,
 //! or New task opens with its key.
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -158,31 +158,37 @@ pub fn connect(tx: async_channel::Sender<String>) {
 /// Where the running window listens: one per state file, so that a run on
 /// a scratch state (`IDEAE_STATE`) has its own.
 fn address() -> PathBuf {
-    use std::hash::{Hash as _, Hasher as _};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    crate::state::state_path().hash(&mut h);
+    let state = crate::state::state_path();
+    let mut of = state.as_os_str().as_encoded_bytes().to_vec();
     // A test's own, never the user's window.
-    if cfg!(test) {
-        std::process::id().hash(&mut h);
+    let test = cfg!(test).then(std::process::id);
+    if let Some(pid) = test {
+        of.extend(format!("#{pid}").bytes());
     }
-    crate::state::runtime_dir().join(format!("open-{:016x}", h.finish()))
+    let ext = if cfg!(unix) { ".sock" } else { ".addr" };
+    match test {
+        Some(pid) => ideae_core::paths::per_state(&crate::state::runtime_dir(), "open", ext, &of, (&state, pid)),
+        None => ideae_core::paths::per_state(&crate::state::runtime_dir(), "open", ext, &of, &state),
+    }
 }
 
-/// Listens for lines from another run of the app, each handed on.
-#[cfg(unix)]
+/// Listens for lines from another run of the app, each handed on. On
+/// Windows at a loopback port, its address and a token in a file only this
+/// user reads: any program can reach the port, only the token's holder is heard.
 pub fn listen() {
-    let socket = address().with_extension("sock");
-    if let Some(dir) = socket.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
+    let at = address();
     // Another window of this state listening already: it gets them.
-    if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+    if send("") {
         return;
     }
-    let _ = std::fs::remove_file(&socket);
-    let Ok(listener) = std::os::unix::net::UnixListener::bind(&socket) else { return };
+    let token = windows_token();
+    let Ok((address, incoming)) = ideae_core::ipc::listen(&at, token) else { return };
+    if cfg!(windows) && ideae_core::fsx::write_atomic_as(&at, address.as_bytes(), ideae_core::fsx::Mode::Private).is_err() {
+        return;
+    }
     let _ = std::thread::Builder::new().name("deep-link".into()).spawn(move || {
-        for stream in listener.incoming().flatten() {
+        for stream in incoming {
+            stream.set_timeout(Some(std::time::Duration::from_secs(2)));
             for line in BufReader::new(stream).lines().map_while(Result::ok).take(4) {
                 deliver(line);
             }
@@ -190,58 +196,26 @@ pub fn listen() {
     });
 }
 
-/// On Windows a loopback port, its address and a token in a file only this
-/// user reads: any program can reach the port, only the token's holder is heard.
-#[cfg(windows)]
-pub fn listen() {
-    let file = address().with_extension("addr");
-    if send_to(&file, "") {
-        return;
-    }
-    let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", 0)) else { return };
-    let Ok(at) = listener.local_addr() else { return };
-    let token = crate::secrets::random_hex(16);
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if std::fs::write(&file, format!("{at}/{token}")).is_err() {
-        return;
-    }
-    let _ = std::thread::Builder::new().name("deep-link".into()).spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-            let mut lines = BufReader::new(stream).lines().map_while(Result::ok);
-            if lines.next().as_deref() != Some(token.as_str()) {
-                continue;
-            }
-            for line in lines.take(4) {
-                deliver(line);
-            }
-        }
-    });
+#[cfg(unix)]
+fn windows_token() -> Option<String> {
+    None
 }
 
 #[cfg(windows)]
-fn send_to(file: &std::path::Path, line: &str) -> bool {
-    let Ok(text) = std::fs::read_to_string(file) else { return false };
-    let Some((at, token)) = text.trim().split_once('/') else { return false };
-    let Ok(at) = at.parse::<std::net::SocketAddr>() else { return false };
-    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&at, std::time::Duration::from_secs(1)) else { return false };
-    writeln!(stream, "{token}\n{line}").is_ok()
+fn windows_token() -> Option<String> {
+    Some(crate::secrets::random_hex(16))
 }
 
-/// Hands a line to the window that runs; false when none does.
+/// Hands a line to the window that runs; false when none does. An empty
+/// one only asks whether one does.
 pub fn send(line: &str) -> bool {
-    #[cfg(unix)]
-    {
-        let Ok(mut stream) = std::os::unix::net::UnixStream::connect(address().with_extension("sock")) else { return false };
-        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(1)));
-        writeln!(stream, "{line}").is_ok()
+    let at = address();
+    let address = if cfg!(unix) { Some(at.display().to_string()) } else { std::fs::read_to_string(&at).ok() };
+    let Some(address) = address else { return false };
+    if line.is_empty() {
+        return ideae_core::ipc::connect(address.trim(), std::time::Duration::from_secs(1)).is_ok();
     }
-    #[cfg(windows)]
-    {
-        send_to(&address().with_extension("addr"), line)
-    }
+    ideae_core::ipc::send_line(address.trim(), line)
 }
 
 #[cfg(test)]

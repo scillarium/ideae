@@ -186,7 +186,7 @@ impl TaskView {
             self.activate(ix, window, cx);
             return;
         }
-        let label = row.title().chars().take(40).collect::<String>();
+        let label = ideae_core::text::ellipsized(&row.title(), 40).into_owned();
         let (root, task) = (self.root.clone(), cx.weak_entity());
         let view = cx.new(|cx| ChildView::new(row, root, task, window, cx));
         self.place_tab(TabItem::new(label, TabKind::Child(view)), OpenAs::Kept, window, cx);

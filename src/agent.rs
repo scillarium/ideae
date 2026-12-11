@@ -10,9 +10,8 @@
 //! `~/.claude` or the repository.
 
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -52,50 +51,26 @@ pub struct Bridge {
     mcp_http: PathBuf,
 }
 
-#[cfg(unix)]
-fn listen(dir: &Path, pid: u32) -> std::io::Result<(String, Option<PathBuf>, impl Iterator<Item = impl Read + use<>> + Send + use<>)> {
+/// The bridge's own socket, or on Windows a loopback port whose address
+/// holds the token each report must begin with; the app's terminals get it.
+fn listen(dir: &Path, pid: u32) -> std::io::Result<(String, Option<PathBuf>, ideae_core::ipc::Incoming)> {
     let socket = dir.join(format!("{pid}.sock"));
-    let _ = std::fs::remove_file(&socket);
-    let listener = std::os::unix::net::UnixListener::bind(&socket)?;
-    let incoming = std::iter::from_fn(move || listener.accept().ok().map(|(stream, _)| stream));
-    Ok((socket.display().to_string(), Some(socket), incoming))
-}
-
-/// Any local program can reach a loopback port, so each line must carry the
-/// token, which only the app's terminals get.
-#[cfg(windows)]
-fn listen(_: &Path, _: u32) -> std::io::Result<(String, Option<PathBuf>, impl Iterator<Item = impl Read + use<>> + Send + use<>)> {
-    let token = crate::secrets::random_hex(16);
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
-    let address = format!("{}/{token}", listener.local_addr()?);
-    let incoming = std::iter::from_fn(move || loop {
-        let (mut stream, _) = listener.accept().ok()?;
-        let mut first = [0u8; 33];
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-        if stream.read_exact(&mut first).is_ok() && first[..32] == *token.as_bytes() && first[32] == b'\n' {
-            let _ = stream.set_read_timeout(None);
-            return Some(stream);
-        }
-    });
-    Ok((address, None, incoming))
+    let (address, incoming) = ideae_core::ipc::listen(&socket, windows_token())?;
+    Ok((address, cfg!(unix).then_some(socket), incoming))
 }
 
 #[cfg(unix)]
-fn send(address: &str, line: &str) {
-    if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(address) {
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
-        let _ = writeln!(stream, "{line}");
-    }
+fn windows_token() -> Option<String> {
+    None
 }
 
 #[cfg(windows)]
+fn windows_token() -> Option<String> {
+    Some(crate::secrets::random_hex(16))
+}
+
 fn send(address: &str, line: &str) {
-    let Some((addr, token)) = address.split_once('/') else { return };
-    let Ok(addr) = addr.parse::<std::net::SocketAddr>() else { return };
-    if let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(1)) {
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
-        let _ = write!(stream, "{token}\n{line}\n");
-    }
+    ideae_core::ipc::send_line(address, line);
 }
 
 impl Bridge {
@@ -118,10 +93,7 @@ impl Bridge {
         } else if let Some(state) = std::env::var_os("IDEAE_STATE") {
             // A run with its own state (tests, experiments) must not rewrite
             // the file the user's agents read.
-            use std::hash::{Hash as _, Hasher as _};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            state.hash(&mut h);
-            kept.join(format!("hooks-{:016x}.json", h.finish()))
+            ideae_core::paths::per_state(&kept, "hooks", ".json", state.as_encoded_bytes(), &state)
         } else if cfg!(unix) {
             kept.join("hooks.json")
         } else {
@@ -241,7 +213,7 @@ fn hook_command(exe: &Path, event: &str) -> String {
     if cfg!(windows) {
         format!("\"{}\" --hook {event}", exe.display().to_string().replace('\\', "/"))
     } else {
-        format!("{} --hook {event}", shell_quote(&exe.display().to_string()))
+        format!("{} --hook {event}", ideae_core::shell::for_platform(&exe.display().to_string()))
     }
 }
 
@@ -300,11 +272,6 @@ fn parse_line(line: &str) -> Option<HookEvent> {
     })
 }
 
-/// Single quotes, for sh and PowerShell alike; each escapes a quote its own way.
-fn shell_quote(s: &str) -> String {
-    if cfg!(windows) { format!("'{}'", s.replace('\'', "''")) } else { format!("'{}'", s.replace('\'', r"'\''")) }
-}
-
 /// `ideae --hook <Event>` ([`ideae_core::hook::run`]); a report for this
 /// window's own socket (no daemon) goes there.
 pub fn run_hook(args: &[String]) {
@@ -332,6 +299,9 @@ mod tests {
         assert_eq!(added("cd sub && git worktree add -B 'my branch' \"../with space\" HEAD"), at("/w/repo/with space"));
         assert_eq!(added("git -C .. worktree add --detach --reason why x"), at("/w/x"));
         assert_eq!(added("git worktree add \"$DIR\""), None, "a variable is not known");
+        assert_eq!(added("echo \"making $NAME\" && git worktree add ../wt -b x"), at("/w/wt"), "a variable in another command is none of its business");
+        assert_eq!(added("cd \"$DIR\" && git worktree add x"), None, "where it runs is not known");
+        assert_eq!(added("git -C $DIR worktree add x"), None);
         assert_eq!(added("git worktree list"), None);
         // An existing folder's links are followed, as git lists the worktree.
         let tmp = std::env::temp_dir();
@@ -353,13 +323,13 @@ mod tests {
         })
         .unwrap();
         send(&bridge.socket, r#"{"task":"/w/t","event":"Stop","session":"u-1"}"#);
-        let event = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let event = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         assert_eq!((event.task, event.event, event.session.as_deref()), (PathBuf::from("/w/t"), "Stop".to_string(), Some("u-1")));
         #[cfg(windows)]
         {
             let (addr, _) = bridge.socket.split_once('/').unwrap();
             send(&format!("{addr}/{}", "0".repeat(32)), r#"{"task":"/w/t","event":"Stop"}"#);
-            assert!(rx.recv_timeout(Duration::from_millis(500)).is_err(), "a wrong token got through");
+            assert!(rx.recv_timeout(std::time::Duration::from_millis(500)).is_err(), "a wrong token got through");
         }
     }
 

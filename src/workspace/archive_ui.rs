@@ -164,18 +164,8 @@ impl Workspace {
         let t = &self.projects[pi].tasks[ti];
         if t.live.view.as_ref().is_some_and(|v| v.read(cx).agent_busy()) {
             let (this, path) = (cx.weak_entity(), path.to_path_buf());
-            window.open_alert_dialog(cx, move |dialog, _, _| {
-                let (this, path) = (this.clone(), path.clone());
-                dialog
-                    .confirm()
-                    .title("Archive while the agent works?")
-                    .description("It is in the middle of a turn: it is stopped, and the conversation so far goes into the archive.")
-                    .ok_text("Archive")
-                    .on_ok(move |_, window, cx| {
-                        let _ = this.update(cx, |this, cx| this.archive_now(&path, None, window, cx));
-                        true
-                    })
-            });
+            let ask = crate::dialogs::Ask::new("Archive while the agent works?", "Archive", crate::dialogs::Danger::No).told("It is in the middle of a turn: it is stopped, and the conversation so far goes into the archive.");
+            crate::dialogs::confirm(window, cx, this, ask, move |this, window, cx| this.archive_now(&path, None, window, cx));
             return;
         }
         self.archive_now(path, None, window, cx);
@@ -367,21 +357,11 @@ impl Workspace {
         let description = format!("Each goes into an archive with its agent's conversation; their worktrees and local branches go.\n{names}");
         let this = cx.weak_entity();
         let paths: Vec<PathBuf> = merged.into_iter().map(|(p, _)| p).collect();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, paths) = (this.clone(), paths.clone());
-            dialog
-                .confirm()
-                .title(format!("Archive {} merged task{}?", paths.len(), if paths.len() == 1 { "" } else { "s" }))
-                .description(description.clone())
-                .ok_text("Archive")
-                .on_ok(move |_, window, cx| {
-                    let _ = this.update(cx, |w, cx| {
-                        for path in &paths {
-                            w.archive_now(path, None, window, cx);
-                        }
-                    });
-                    true
-                })
+        let title = format!("Archive {} merged task{}?", paths.len(), if paths.len() == 1 { "" } else { "s" });
+        crate::dialogs::confirm(window, cx, this, crate::dialogs::Ask::new(title, "Archive", crate::dialogs::Danger::No).told(description), move |w, window, cx| {
+            for path in &paths {
+                w.archive_now(path, None, window, cx);
+            }
         });
     }
 
@@ -593,35 +573,25 @@ impl Workspace {
         if !m.uncommitted.is_empty() {
             description.push_str(&format!("\nUncommitted changes to {} file(s) are lost.", m.uncommitted.len()));
         }
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        let ask = crate::dialogs::Ask::new(format!("Delete the archive of \"{}\"?", m.title), "Delete", crate::dialogs::Danger::GoneForGood).told(description);
+        let this = cx.weak_entity();
+        crate::dialogs::confirm(window, cx, this, ask, move |_, window, cx| {
             let (file, listed) = (item.file.clone(), listed.clone());
-            dialog
-                .confirm()
-                .title(format!("Delete the archive of \"{}\"?", m.title))
-                .description(description.clone())
-                .ok_text("Delete")
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                .on_ok(move |_, window, cx| {
-                    let (file, listed) = (file.clone(), listed.clone());
-                    window
-                        .spawn(cx, async move |cx| {
-                            let job = file.clone();
-                            let gone = cx.background_spawn(async move { archive::delete(&job) }).await;
-                            let _ = cx.update(|window, cx| {
-                                match gone {
-                                    Ok(()) => {
-                                        if let Some(all) = listed.borrow_mut().as_mut() {
-                                            all.retain(|(a, _)| a.file != file);
-                                        }
-                                        window.refresh();
-                                    }
-                                    Err(e) => window.push_notification(Notification::error(e.to_string()).title("Could not delete the archive"), cx),
-                                }
-                            });
-                        })
-                        .detach();
-                    true
+            window
+                .spawn(cx, async move |cx| {
+                    let job = file.clone();
+                    let gone = cx.background_spawn(async move { archive::delete(&job) }).await;
+                    let _ = cx.update(|window, cx| match gone {
+                        Ok(()) => {
+                            if let Some(all) = listed.borrow_mut().as_mut() {
+                                all.retain(|(a, _)| a.file != file);
+                            }
+                            window.refresh();
+                        }
+                        Err(e) => window.push_notification(Notification::error(e.to_string()).title("Could not delete the archive"), cx),
+                    });
                 })
+                .detach();
         });
     }
 
@@ -883,7 +853,7 @@ impl Workspace {
         if !woke {
             p.collapsed = false;
         }
-        p.tasks.push(TaskEntry { path: placeholder.clone(), branch: wanted.clone(), title: m.title.clone(), last_active: state::now(), live: TaskLive { busy: Some("restoring…".into()), ..Default::default() }, created: state::now(), ..Default::default() });
+        p.tasks.push(TaskEntry { rec: crate::state::TaskRecord { path: placeholder.clone(), branch: wanted.clone(), title: m.title.clone(), last_active: state::now(), created: state::now(), ..Default::default() }, live: TaskLive { busy: Some("restoring…".into()), ..Default::default() }, ..Default::default() });
         cx.notify();
         let file = item.file.clone();
         let key = item.key();
@@ -998,19 +968,9 @@ impl Workspace {
             return self.remove_side_now(path, window, cx);
         }
         let (this, path) = (cx.weak_entity(), path.to_path_buf());
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, path) = (this.clone(), path.clone());
-            dialog
-                .confirm()
-                .title("Remove the agent's worktree?")
-                .description("It has changes that are not committed: they are lost. Its commits stay on its branch unless they are on a remote or another branch already.")
-                .ok_text("Remove")
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                .on_ok(move |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| this.remove_side_now(&path, window, cx));
-                    true
-                })
-        });
+        let ask = crate::dialogs::Ask::new("Remove the agent's worktree?", "Remove", crate::dialogs::Danger::GoneForGood)
+            .told("It has changes that are not committed: they are lost. Its commits stay on its branch unless they are on a remote or another branch already.");
+        crate::dialogs::confirm(window, cx, this, ask, move |this, window, cx| this.remove_side_now(&path, window, cx));
     }
 
     fn remove_side_now(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {

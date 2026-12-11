@@ -18,22 +18,7 @@ use gpui_kit::{prelude::FluentBuilder as _, *};
 use super::Workspace;
 use crate::agent::AgentStatus;
 
-/// A set of projects; the mark it is known by in the title bar.
-#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct Space {
-    /// What projects find it by: a rename keeps it (`State::normalize_layers`).
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub id: String,
-    pub name: String,
-    /// A sign or a few letters; drawn on `color` when it has one.
-    pub icon: String,
-    /// One of [`COLORS`], counted from 1; 0 for none.
-    pub color: u8,
-    /// Its layer of the settings, over Global, under its projects' own.
-    #[serde(skip_serializing_if = "crate::layers::Overrides::is_empty")]
-    pub settings: crate::layers::Overrides,
-}
+pub use crate::state::Space;
 
 /// The colors a space's mark can be drawn on: they show on a light
 /// ground as on a dark one.

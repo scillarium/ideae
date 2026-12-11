@@ -90,12 +90,11 @@ impl Source {
     /// Off the UI thread: its size, by git or the disk, without reading it.
     fn size(&self) -> Option<u64> {
         if let Some(blob) = &self.blob {
-            let out = crate::procs::command("git").arg("-C").arg(&self.root).args(["cat-file", "-s", blob]).output().ok();
-            if let Some(size) = out.filter(|out| out.status.success()).and_then(|out| String::from_utf8_lossy(&out.stdout).trim().parse().ok()) {
+            if let Some(size) = crate::git::git_ok(&self.root, &["cat-file", "-s", blob]).ok().and_then(|out| out.trim().parse().ok()) {
                 return Some(size);
             }
         }
-        Some(std::fs::metadata(self.file.as_ref()?).ok()?.len())
+        Some(crate::hostfs::stat(self.file.as_ref()?).ok()?.len)
     }
 
     fn key(&self) -> String {
@@ -105,16 +104,16 @@ impl Source {
     /// Off the UI thread: git or the disk.
     fn read(&self) -> Option<Vec<u8>> {
         if let Some(blob) = &self.blob {
-            let out = crate::procs::command("git").arg("-C").arg(&self.root).args(["cat-file", "blob", blob]).output().ok();
-            if let Some(out) = out.filter(|out| out.status.success() && out.stdout.len() as u64 <= MOST_BYTES) {
+            let out = crate::git::Git::new(&self.root, &["cat-file", "blob", blob]).out().ok();
+            if let Some(out) = out.filter(|out| out.success() && out.stdout.len() as u64 <= MOST_BYTES) {
                 return Some(out.stdout);
             }
         }
         let file = self.file.as_ref()?;
-        if std::fs::metadata(file).ok()?.len() > MOST_BYTES {
+        if crate::hostfs::stat(file).ok()?.len > MOST_BYTES {
             return None;
         }
-        std::fs::read(file).ok()
+        crate::hostfs::read(file).ok()
     }
 }
 
@@ -442,9 +441,7 @@ mod tests {
 
     #[test]
     fn a_side_is_read_from_its_blob_or_else_the_worktree() {
-        let dir = std::env::temp_dir().join(format!("ideae-image-diff-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::fresh("image-diff");
         let root = dir.as_path();
         let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap().status.success(), "{args:?}");
         git(&["init", "-q"]);

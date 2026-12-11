@@ -545,9 +545,7 @@ fn ssh_said(code: Option<i32>, said: String) -> String {
     if code == Some(255) { format!("{said}\n{}", crate::hosts::SSH_FAILED) } else { said }
 }
 
-fn quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', r"'\''"))
-}
+use ideae_core::shell::posix as quote;
 
 /// The line the first host runs to reach the one beyond it: its own ssh,
 /// asking nothing (no one is there to answer), with a master connection
@@ -612,7 +610,7 @@ fn ssh_with(remote: &Remote, extra: &[&str]) -> Result<std::process::Command, St
     let mut command = crate::procs::command(program);
     command.args(options).args(["-T", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"]);
     // IDEAE_ASKPASS_PROGRAM: the app's binary, for a test whose own is not.
-    let askpass = std::env::var_os("IDEAE_ASKPASS_PROGRAM").map(PathBuf::from).map_or_else(crate::desktop::exe, Ok);
+    let askpass = std::env::var_os("IDEAE_ASKPASS_PROGRAM").map(PathBuf::from).map_or_else(ideae_core::paths::exe, Ok);
     match (crate::askpass::socket(), askpass) {
         (Some(socket), Ok(exe)) => {
             command.env("SSH_ASKPASS", exe).env("SSH_ASKPASS_REQUIRE", "force").env(crate::askpass::SOCK_ENV, socket).env(crate::askpass::MODE_ENV, "1");

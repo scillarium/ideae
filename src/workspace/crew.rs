@@ -317,18 +317,9 @@ impl Workspace {
         let working = if archive { 0 } else { self.entry_mut(path).map_or(0, |e| e.live.children.iter().filter(|r| r.state == crate::workspace::children::ChildState::Running).count()) };
         if children.is_empty() && working > 0 {
             let (this, path) = (cx.weak_entity(), path.to_path_buf());
-            window.open_alert_dialog(cx, move |dialog, _, _| {
-                let (this, path) = (this.clone(), path.clone());
-                dialog
-                    .confirm()
-                    .title(format!("Pause while {}?", if working == 1 { "a subagent works".to_string() } else { format!("{working} subagents work") }))
-                    .description("Its agent started them for parts of its work. They stop with it; what they did so far stays in the worktree.")
-                    .ok_text("Pause")
-                    .on_ok(move |_, window, cx| {
-                        let _ = this.update(cx, |w, cx| end(w, &path, window, cx));
-                        true
-                    })
-            });
+            let title = format!("Pause while {}?", if working == 1 { "a subagent works".to_string() } else { format!("{working} subagents work") });
+            let ask = crate::dialogs::Ask::new(title, "Pause", crate::dialogs::Danger::No).told("Its agent started them for parts of its work. They stop with it; what they did so far stays in the worktree.");
+            crate::dialogs::confirm(window, cx, this, ask, move |w, window, cx| end(w, &path, window, cx));
             return;
         }
         if children.is_empty() {
@@ -337,29 +328,24 @@ impl Workspace {
         let (verb, n) = (if archive { "Archive" } else { "Pause" }, children.len());
         let this = cx.weak_entity();
         let path = path.to_path_buf();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, path, children) = (this.clone(), path.clone(), children.clone());
-            let (alone_this, alone_path) = (this.clone(), path.clone());
-            dialog
-                .confirm()
-                .title(format!("{verb} the {} its agent started too?", if n == 1 { "task".to_string() } else { format!("{n} tasks") }))
-                .description("They were started for this task's work. Left alone, they go on as tasks of their own.")
-                .ok_text(format!("{verb} them too"))
-                .cancel_text("Only this one")
-                .on_ok(move |_, window, cx| {
-                    let _ = this.update(cx, |w, cx| {
-                        for child in &children {
-                            end(w, child, window, cx);
-                        }
-                        end(w, &path, window, cx);
-                    });
-                    true
-                })
-                .on_cancel(move |_, window, cx| {
-                    let _ = alone_this.update(cx, |w, cx| end(w, &alone_path, window, cx));
-                    true
-                })
-        });
+        let title = format!("{verb} the {} its agent started too?", if n == 1 { "task".to_string() } else { format!("{n} tasks") });
+        let ask = crate::dialogs::Ask::new(title, format!("{verb} them too"), crate::dialogs::Danger::No)
+            .told("They were started for this task's work. Left alone, they go on as tasks of their own.")
+            .cancel("Only this one");
+        let alone = path.clone();
+        crate::dialogs::confirm_or(
+            window,
+            cx,
+            this,
+            ask,
+            move |w, window, cx| {
+                for child in &children {
+                    end(w, child, window, cx);
+                }
+                end(w, &path, window, cx);
+            },
+            move |w, window, cx| end(w, &alone, window, cx),
+        );
     }
 
     fn child_now(&self, id: u32, cx: &App) -> Option<Now> {
@@ -475,10 +461,8 @@ impl Crew {
 /// an agent reads. Not on the UI thread.
 fn changes_of(root: &Path, base: &str) -> Result<String, String> {
     const MOST: usize = 60_000;
-    let git = |args: &[&str]| -> Result<String, String> {
-        let out = crate::procs::command("git").current_dir(root).args(args).output().map_err(|e| e.to_string())?;
-        if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
-    };
+    // Where the task is: on another machine, there.
+    let git = |args: &[&str]| crate::git::git_ok(root, args);
     let fork = git(&["merge-base", "HEAD", base]).map(|s| s.trim().to_string()).unwrap_or_else(|_| "HEAD".into());
     let log = git(&["log", "--format=%h %s", &format!("{fork}..HEAD")])?;
     let stat = git(&["diff", "--stat", &fork])?;

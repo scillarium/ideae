@@ -131,13 +131,35 @@ fn load() -> Store {
     Store { salt, values, unread }
 }
 
-/// `bytes` from the system's secure random source, as hex: a token only its
-/// holder can know (std's hasher keys are not that). Windows' loopback listeners'.
+/// `N` bytes from the system's secure random source (std's hasher keys
+/// are not that).
+pub fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut buf = [0u8; N];
+    let _ = SystemRandom::new().fill(&mut buf);
+    buf
+}
+
+/// `bytes` random bytes as hex: a token only its holder can know.
+/// Windows' loopback listeners'.
 #[cfg(windows)]
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     let _ = SystemRandom::new().fill(&mut buf);
     buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn random_u64() -> u64 {
+    u64::from_le_bytes(random_bytes())
+}
+
+/// A random version-4 UUID: what Claude Code takes for a session id, what
+/// a `.http` file's `$uuid` gives.
+pub fn uuid() -> String {
+    let mut bytes: [u8; 16] = random_bytes();
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = |range: std::ops::Range<usize>| bytes[range].iter().map(|b| format!("{b:02x}")).collect::<String>();
+    format!("{}-{}-{}-{}-{}", hex(0..4), hex(4..6), hex(6..8), hex(8..10), hex(10..16))
 }
 
 /// Reads the file off the thread that will ask for a value first.
@@ -219,23 +241,7 @@ fn write() -> std::io::Result<()> {
     }
     let file = File { v: 1, salt: b64().encode(&salt), items };
     let json = serde_json::to_vec_pretty(&file).map_err(std::io::Error::other)?;
-    let path = path();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        use std::io::Write as _;
-        options.open(&tmp)?.write_all(&json)?;
-    }
-    std::fs::rename(&tmp, &path)
+    ideae_core::fsx::write_atomic_as(&path(), &json, ideae_core::fsx::Mode::Private)
 }
 
 /// Bytes sealed for this machine and user, as the values above are: a file

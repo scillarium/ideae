@@ -65,39 +65,11 @@ fn answer_in_tail(path: &Path) -> Option<String> {
 /// The text the agent wrote after its last tool call of the turn: none
 /// when a tool came after it, as when the file lags behind the session.
 fn answer_in<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
-    let mut answer: Option<(String, String)> = None;
-    for line in lines {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        if v["isSidechain"] == true || v["isMeta"] == true {
-            continue;
-        }
-        let content = &v["message"]["content"];
-        let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
-        let has = |kind: &str| blocks.iter().any(|b| b["type"] == kind);
-        match v["type"].as_str() {
-            Some("user") => {
-                if content.is_string() || has("text") || has("tool_result") {
-                    answer = None;
-                }
-            }
-            Some("assistant") => {
-                let text: Vec<&str> = blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect();
-                let text = text.join("\n");
-                let id = v["message"]["id"].as_str().unwrap_or_default().to_string();
-                if has("tool_use") {
-                    answer = None;
-                } else if !text.trim().is_empty() {
-                    // One answer may come in several lines, a block each.
-                    answer = Some(match answer.take() {
-                        Some((same, before)) if same == id && !id.is_empty() => (id, format!("{before}\n{text}")),
-                        _ => (id, text),
-                    });
-                }
-            }
-            _ => {}
-        }
+    let mut answer = crate::transcript::LastAnswer::default();
+    for v in lines.filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
+        answer.take(&v);
     }
-    answer.map(|(_, text)| text)
+    answer.of_turn()
 }
 
 /// Markdown made plain text: no code blocks or tables, no marks; headings

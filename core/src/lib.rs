@@ -12,8 +12,12 @@ pub mod children;
 pub mod cut;
 #[cfg(unix)]
 pub mod daemon;
+pub mod download;
 pub mod env;
+pub mod fsx;
 pub mod hook;
+pub mod ipc;
+pub mod jsonl;
 pub mod mcp;
 pub mod out;
 pub mod paths;
@@ -21,10 +25,14 @@ pub mod plan;
 pub mod procs;
 pub mod said;
 pub mod sessions;
+pub mod shell;
 pub mod status;
 pub mod store;
 #[doc(hidden)]
 pub mod test_tmp;
+pub mod text;
+pub mod time;
+pub mod transcript;
 pub mod watch;
 
 #[cfg(test)]

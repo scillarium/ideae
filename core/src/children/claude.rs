@@ -60,7 +60,7 @@ fn first_time(transcript: &Path) -> Option<u64> {
     let mut file = std::fs::File::open(transcript).ok()?;
     let n = file.read(&mut head).ok()?;
     let head = String::from_utf8_lossy(&head[..n]);
-    head.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find_map(|v| v["timestamp"].as_str().and_then(crate::sessions::epoch))
+    head.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find_map(|v| v["timestamp"].as_str().and_then(crate::time::epoch))
 }
 
 /// The most of a file's text a diff of its writing keeps.
@@ -95,7 +95,12 @@ pub(super) fn line(r: &mut Reader, v: &Value, ops: &mut Vec<Op>) {
         Some("assistant") => {
             if let Some(model) = v["message"]["model"].as_str().filter(|m| !m.starts_with('<')) {
                 r.model = Some(model.to_string());
-                count(r, model, &v["message"]);
+            }
+            if let Some(answer) = crate::transcript::answer(v) {
+                let more = r.counted.take(&answer);
+                if let Some(model) = answer.priced_as() {
+                    r.spent.entry(model).or_default().add(&more);
+                }
             }
             for block in content.as_array().into_iter().flatten() {
                 match block["type"].as_str() {
@@ -108,24 +113,6 @@ pub(super) fn line(r: &mut Reader, v: &Value, ops: &mut Vec<Op>) {
         }
         _ => {}
     }
-}
-
-fn count(r: &mut Reader, model: &str, message: &Value) {
-    let usage = &message["usage"];
-    let id = message["id"].as_str().unwrap_or_default();
-    // Each part of an answer is a line of its own, all with the answer's usage.
-    if !usage.is_object() || (!id.is_empty() && id == r.counted) {
-        return;
-    }
-    r.counted = id.to_string();
-    let n = |key: &str| usage[key].as_u64().unwrap_or(0);
-    let model = if usage["speed"] == "fast" { format!("{model} fast") } else { model.to_string() };
-    let spent = r.spent.entry(model).or_default();
-    spent.input += n("input_tokens");
-    spent.cache_write += n("cache_creation_input_tokens");
-    spent.cache_write_1h += usage["cache_creation"]["ephemeral_1h_input_tokens"].as_u64().unwrap_or(0);
-    spent.cache_read += n("cache_read_input_tokens");
-    spent.output += n("output_tokens");
 }
 
 fn called(r: &mut Reader, block: &Value, ops: &mut Vec<Op>) {
@@ -199,7 +186,7 @@ mod tests {
         assert_eq!((c.kind.as_deref(), c.about.as_deref(), c.call.as_deref(), c.model.as_deref()), (Some("Explore"), Some("Find the login form"), Some("toolu_1"), Some("claude-haiku-5-5")));
         assert!(c.background && c.finished);
         assert_eq!((c.parent.as_deref(), c.worktree.as_deref()), (Some("a0"), Some(Path::new("/w/repo/.claude/worktrees/agent-a2"))));
-        assert_eq!(c.started, crate::sessions::epoch("2026-12-09T15:03:54Z").unwrap());
+        assert_eq!(c.started, crate::time::epoch("2026-12-09T15:03:54Z").unwrap());
         assert!(!children[0].finished && !children[0].background);
         assert!(list(&dir.join("none")).is_empty());
     }

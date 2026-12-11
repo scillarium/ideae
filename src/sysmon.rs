@@ -240,22 +240,10 @@ mod os {
             }
             text.clear();
             let Ok(_) = std::fs::File::open(format!("/proc/{pid}/stat")).and_then(|mut f| std::io::Read::read_to_string(&mut f, &mut text)) else { continue };
-            let (Some(open), Some(close)) = (text.find('('), text.rfind(')')) else { continue };
-            let f: Vec<&str> = text[close + 1..].split_whitespace().collect();
-            if f.first() == Some(&"Z") {
-                continue;
-            }
-            let num = |i: usize| f.get(i).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+            let Some(stat) = ideae_core::procs::table::parse_stat(&text).filter(|s| !s.zombie()) else { continue };
             all.insert(
                 pid,
-                Raw {
-                    ppid: num(1) as i32,
-                    sid: num(3) as i32,
-                    name: text[open + 1..close].to_string(),
-                    ticks: (num(11) + num(12)) as u64,
-                    start: num(19) as u64,
-                    rss: num(21).max(0) as u64 * page,
-                },
+                Raw { ppid: stat.ppid, sid: stat.session, name: stat.name, ticks: stat.ticks, start: stat.start, rss: stat.rss_pages * page },
             );
         }
         all

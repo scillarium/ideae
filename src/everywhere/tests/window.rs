@@ -12,11 +12,8 @@ use gpui_kit::{AppContext as _, Bounds, Entity, Modifiers, Point, TestAppContext
 fn classes_files_and_commands_are_found_in_one_list(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-everywhere-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
-    sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; mkdir src
+    let dir = crate::testing::fresh("everywhere");
+    crate::testing::new_repo(&dir, "mkdir src
             printf 'pub struct PaymentFactory;\\n\\nimpl PaymentFactory {\\n    pub fn refusal(&self) {}\\n}\\n' > src/payment_factory.rs
             echo 'fn main() {}' > src/main.rs; git add .; git commit -qm base");
     let repo = dir.join("repo").canonicalize().unwrap();

@@ -214,7 +214,7 @@ impl TaskView {
         cx.spawn(async move |this, cx| {
             let prompt = cx
                 .background_spawn(async move {
-                    let diff = git::git_status(&root, &["diff", &from, &to]).unwrap_or_default();
+                    let diff = git::git_ok(&root, &["diff", &from, &to]).unwrap_or_default();
                     review_prompt(&read, &diff, &check)
                 })
                 .await;
@@ -323,8 +323,8 @@ impl TaskView {
                 .background_spawn(async move {
                     let now = steps::snapshot(&root, &branch)?;
                     // The first: what is not committed is what the turns did.
-                    let from = match since.is_empty() || git::git_status(&root, &["cat-file", "-e", &since]).is_err() {
-                        true => git::git_status(&root, &["rev-parse", "HEAD^{tree}"]).ok()?.trim().to_string(),
+                    let from = match since.is_empty() || git::git_ok(&root, &["cat-file", "-e", &since]).is_err() {
+                        true => git::git_ok(&root, &["rev-parse", "HEAD^{tree}"]).ok()?.trim().to_string(),
                         false => since,
                     };
                     Some((from, now))

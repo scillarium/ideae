@@ -536,21 +536,13 @@ impl Workspace {
         let focused = self.front_row(pi, ti, cx);
         for q in t.questions.iter().filter(|q| q.closed == 0) {
             let n = q.id;
-            let v = t.live.view.as_ref().map(|view| view.read(cx));
-            let agent = v.and_then(|v| v.agent_of(crate::task::Who::Question(n)));
-            let asks = agent.is_some_and(|a| matches!(a.status, AgentStatus::NeedsInput(_)));
+            let QuestionFacts { asks, glyph, state, .. } = self.question_facts(pi, ti, q, cx);
             if rows == QuestionRows::Needed && !asks && !q.unread {
                 continue;
             }
-            let asleep = v.is_none_or(|v| v.question_asleep(n));
-            let glyph = agent.and_then(|a| task::status_glyph(&a.status, cx)).filter(|_| !asleep && !q.unread);
-            let state = if q.unread && !asks {
-                "answered".to_string()
-            } else if asleep {
-                "asleep".to_string()
-            } else {
-                agent.and_then(|a| a.doing.clone()).unwrap_or_default()
-            };
+            // Not read yet, its mark says it in the question's color.
+            let glyph = glyph.filter(|_| !q.unread);
+            let state = state.unwrap_or_default();
             let told: SharedString = match (answer_shown(&q.answer), state.is_empty()) {
                 (Some(answer), _) => format!("{}\n\n{answer}", q.title).into(),
                 (None, true) => q.title.clone().into(),

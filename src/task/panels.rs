@@ -116,15 +116,7 @@ impl TaskView {
                     let (id, front, label) = (tab.id, shown == Some(tab.id), self.tab_label(tab));
                     let menu_tab = self.menu_tab.clone();
                     let content: AnyElement = if tab.agent == Some(Who::Main) {
-                        let (root, who) = (self.root.clone(), self.agent.session_ref());
-                        let asleep = matches!(tab.kind, TabKind::Asleep);
-                        h_flex()
-                            .id("agent-usage")
-                            .gap_1p5()
-                            .when(asleep, |agent| agent.text_color(cx.theme().muted_foreground))
-                            .child(label.clone())
-                            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into())
-                            .into_any_element()
+                        self.main_agent_face(tab, label.clone(), cx)
                     } else {
                         div().child(label.clone()).into_any_element()
                     };
@@ -322,16 +314,7 @@ impl TaskView {
                 };
                 // The agent's own: in Air, moved to another pane than the left one, a tab of that pane's.
                 let item = if tab.agent == Some(Who::Main) {
-                    let root = self.root.clone();
-                    let who = self.agent.session_ref();
-                    Tab::new().child(wrap(
-                        h_flex()
-                            .id("agent-usage")
-                            .gap_1p5()
-                            .child(label)
-                            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into())
-                            .into_any_element(),
-                    ))
+                    Tab::new().child(wrap(self.main_agent_face(tab, label, cx)))
                 } else if let TabKind::File(file) = &tab.kind {
                     // As in the Files panel: the icon of its kind, and its name in the color of what git knows of it.
                     let mark = self.rel(&file.read(cx).path).and_then(|path| self.files_tree.tree_marks.get(&path).copied());
@@ -501,6 +484,18 @@ impl TaskView {
             .into_any_element()
     }
 
+    /// The main agent's tab: its name, dimmed while it is asleep, and what it spent in a tooltip.
+    fn main_agent_face(&self, tab: &TabItem, label: SharedString, cx: &App) -> AnyElement {
+        let (root, who) = (self.root.clone(), self.agent.session_ref());
+        h_flex()
+            .id("agent-usage")
+            .gap_1p5()
+            .when(matches!(tab.kind, TabKind::Asleep), |agent| agent.text_color(cx.theme().muted_foreground))
+            .child(label)
+            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into())
+            .into_any_element()
+    }
+
     /// What a tab is called in its row: the agent's status and letter and a word (the rest is said in its head),
     /// what a terminal or a page shows, a file's unsaved edits, a pin.
     pub(super) fn tab_label(&self, tab: &TabItem) -> SharedString {
@@ -520,7 +515,7 @@ impl TaskView {
         }
         if matches!(tab.kind, TabKind::Browser(_)) && !tab.shown.is_empty() && tab.shown != "about:blank" {
             // Its start: a page's title is no path, and its end is mostly the site's name.
-            label = truncate(tab.shown.trim(), 28).into();
+            label = ideae_core::text::ellipsized(tab.shown.trim(), 28).into_owned().into();
         }
         if matches!(tab.kind, TabKind::File(_)) {
             if tab.dirty {
@@ -624,17 +619,7 @@ pub(super) fn tab_menu(
                 .when(all, |menu| menu.item(act("Close all", |t, _, pane, window, cx| t.close_many(pane, |_, _| true, window, cx))))
                 .when(close || others || to_right || all, |menu| menu.separator())
                 .when_some(paths, |menu, (path, relative)| {
-                    let (shown, revealed) = (path.clone(), path.clone());
-                    let view = view.downgrade();
-                    menu.item(crate::copying::item("Copy path", path.display().to_string()).icon(icon("copy")))
-                        .item(crate::copying::item("Copy relative path", relative))
-                        .item(PopupMenuItem::new("Show in Files").icon(icon("locate-fixed")).on_click(move |_, _, cx| {
-                            let _ = view.update(cx, |t, cx| t.show_in_files(&shown, cx));
-                        }))
-                        .item(PopupMenuItem::new("Reveal in file manager").icon(icon("folder-open")).on_click(move |_, _, cx| {
-                            super::file_tree::reveal(revealed.clone(), false, cx)
-                        }))
-                        .separator()
+                    super::file_tree::place_items(menu, view.downgrade(), path, relative, false, super::file_tree::PlaceItems { show_in_files: true, reveal: true, terminal: false }).separator()
                 })
                 .when_some(kept, |menu, (shown, kept)| {
                     let view = view.downgrade();

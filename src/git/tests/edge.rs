@@ -191,3 +191,11 @@ fn the_worktree_is_committed_without_touching_the_index() {
     assert!(out(&dir, "git stash list").is_empty() && out(&dir, "git status --short").contains("A  staged.txt"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What went wrong in running git, said once with its name.
+#[test]
+fn git_that_did_not_answer_is_named_once() {
+    let gave_up = std::io::Error::new(std::io::ErrorKind::TimedOut, "git: no answer in 8 s");
+    assert_eq!(run::failed(gave_up), "git: no answer in 8 s");
+    assert_eq!(run::failed(std::io::Error::from(std::io::ErrorKind::NotFound)), format!("git: {}", std::io::Error::from(std::io::ErrorKind::NotFound)));
+}

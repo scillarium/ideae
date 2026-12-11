@@ -9,7 +9,6 @@ pub mod http;
 
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-#[cfg(windows)]
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -67,12 +66,7 @@ impl Answer {
 
 /// Where the key of the worktrees' tokens is kept: next to the state.
 pub fn key_file() -> PathBuf {
-    let data = || crate::paths::data_home().join(crate::paths::APP_ID);
-    let dir = match std::env::var_os("IDEAE_STATE") {
-        Some(state) => PathBuf::from(state).parent().map(PathBuf::from).unwrap_or_else(data),
-        None => data(),
-    };
-    dir.join("mcp.key")
+    crate::paths::state_dir().join("mcp.key")
 }
 
 type Mac = hmac::Hmac<sha2::Sha256>;
@@ -104,32 +98,21 @@ pub fn token_ok_with(key: &[u8], root: &Path, token: &str) -> bool {
 pub fn window_socket() -> PathBuf {
     let dir = crate::paths::runtime_dir();
     match std::env::var_os("IDEAE_STATE") {
-        Some(state) => {
-            use std::hash::{Hash as _, Hasher as _};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            state.hash(&mut h);
-            dir.join(format!("mcp-{:016x}.sock", h.finish()))
-        }
+        Some(state) => crate::paths::per_state(&dir, "mcp", ".sock", state.as_encoded_bytes(), &state),
         None => dir.join("mcp.sock"),
     }
 }
 
-pub trait Stream: std::io::Read + std::io::Write + Send {}
-impl<T: std::io::Read + std::io::Write + Send> Stream for T {}
+pub use crate::ipc::Stream;
 
 /// Asks the window; a check can take as long as it runs.
 pub fn ask(address: &str, request: &Request) -> Answer {
     if address.is_empty() {
         return Answer::error("ideae's window is not reached from this machine: its socket was not forwarded here (the window says why)");
     }
-    #[cfg(unix)]
-    let stream = std::os::unix::net::UnixStream::connect(address).map(|s| Box::new(s) as Box<dyn Stream>);
-    #[cfg(windows)]
-    let stream = std::fs::read_to_string(address)
-        .map_err(std::io::Error::other)
-        .and_then(|a| a.trim().parse::<std::net::SocketAddr>().map_err(std::io::Error::other))
-        .and_then(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_secs(2)))
-        .map(|s| Box::new(s) as Box<dyn Stream>);
+    // On Windows the port is in a file, read at each question: it changes with each window.
+    let address = if cfg!(unix) { Ok(address.to_string()) } else { std::fs::read_to_string(address) };
+    let stream = address.and_then(|a| crate::ipc::connect(a.trim(), Duration::from_secs(2)));
     let Ok(mut stream) = stream else {
         return Answer::error("ideae's window is not open: what it shows (open files, problems, the check) and its language servers are not at hand now");
     };

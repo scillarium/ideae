@@ -25,7 +25,7 @@ fn branch(name: &str, tip: &str, time: &str, in_default: bool) -> RemoteBranch {
 
 #[test]
 fn the_clock_of_the_tests() {
-    assert_eq!(crate::usage::stamp(at("2026-11-10T12")), "2026-11-10T12:00:00.000Z");
+    assert_eq!(format!("{}.000Z", ideae_core::time::iso(at("2026-11-10T12") as i64)), "2026-11-10T12:00:00.000Z");
 }
 
 #[test]

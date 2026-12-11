@@ -4,7 +4,6 @@
 
 use std::{
     collections::HashMap,
-    io::{BufRead as _, BufReader},
     path::{Path, PathBuf},
 };
 
@@ -15,16 +14,7 @@ use serde_json::Value;
 /// The agent's latest answer, in its own words: what it says it did. Read
 /// on from where the last read of the transcript ended.
 pub fn last_answer(path: &Path) -> Option<String> {
-    with_tail(path, |tail| tail.answer.clone()).flatten()
-}
-
-/// An answer's text, when `v` is one of the agent's own (not what a subagent told it).
-fn answer_text(v: &Value) -> Option<String> {
-    if v["type"] != "assistant" || v["isSidechain"] == true {
-        return None;
-    }
-    let text: Vec<&str> = v["message"]["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "text").filter_map(|c| c["text"].as_str()).collect();
-    Some(text.join("\n").trim().to_string()).filter(|text| !text.is_empty())
+    with_tail(path, |tail| tail.answer.latest()).flatten()
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -112,46 +102,18 @@ pub fn guessed_window(model: &str, context: u64) -> u64 {
     }
 }
 
-/// Seconds since 1970 of a time as transcripts write it: `2026-11-15T19:45:55.123Z`.
-pub fn epoch(time: &str) -> Option<u64> {
-    let number = |range: std::ops::Range<usize>| time.get(range)?.parse::<u64>().ok();
-    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
-    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
-    // Days from the civil date, the year starting in March.
-    let year = if month <= 2 { year - 1 } else { year };
-    let (era, of_era) = (year / 400, year % 400);
-    let of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
-    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year;
-    Some((days.checked_sub(719_468)?) * 86_400 + hour * 3600 + minute * 60 + second)
-}
-
-/// A time as transcripts write it, of seconds since 1970.
-pub fn stamp(secs: u64) -> String {
-    let (days, rest) = (secs / 86_400, secs % 86_400);
-    // Civil from days (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let (era, doe) = (z / 146_097, z % 146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + u64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z", rest / 3600, rest % 3600 / 60, rest % 60)
-}
-
 /// What was read of a transcript so far: a session only grows, so the next
 /// read takes up where this one ended.
 #[derive(Default)]
 struct Tail {
     /// Up to where whole lines were read.
-    offset: u64,
+    file: ideae_core::jsonl::Followed,
     /// A message is written again as it grows: the last copy of each counts.
     answers: HashMap<String, (u64, u64, u64, u64)>,
     context: u64,
     model: String,
     used: u64,
-    answer: Option<String>,
+    answer: ideae_core::transcript::LastAnswer,
 }
 
 /// The transcripts read lately, by path. A few bytes per answer; the ones
@@ -166,21 +128,12 @@ impl Tail {
             return;
         }
         let Ok(v) = serde_json::from_slice::<Value>(line) else { return };
-        if let Some(text) = answer_text(&v) {
-            self.answer = Some(text);
-        }
-        let message = &v["message"];
-        let u = &message["usage"];
-        if v["type"] != "assistant" || !u.is_object() {
-            return;
-        }
-        let n = |key: &str| u[key].as_u64().unwrap_or(0);
-        let (input, created, read, output) = (n("input_tokens"), n("cache_creation_input_tokens"), n("cache_read_input_tokens"), n("output_tokens"));
-        let id = message["id"].as_str().unwrap_or_default().to_string();
-        let at = v["timestamp"].as_str().and_then(epoch).unwrap_or(0);
-        self.answers.insert(id, (input + created, read, output, at));
-        self.context = input + created + read;
-        if let Some(model) = message["model"].as_str().filter(|m| !m.starts_with('<')) {
+        self.answer.take(&v);
+        let Some(answer) = ideae_core::transcript::answer(&v) else { return };
+        let u = answer.usage;
+        self.answers.insert(answer.id.to_string(), (u.input + u.cache_write, u.cache_read, u.output, answer.at.unwrap_or(0)));
+        self.context = u.input + u.cache_write + u.cache_read;
+        if let Some(model) = answer.model {
             self.model = model.to_string();
         }
     }
@@ -212,31 +165,15 @@ pub fn read(path: &Path) -> Option<Usage> {
 }
 
 fn with_tail<T>(path: &Path, what: impl FnOnce(&Tail) -> T) -> Option<T> {
-    use std::io::Seek as _;
-    let mut file = std::fs::File::open(path).ok()?;
-    let length = file.metadata().ok()?.len();
+    use ideae_core::jsonl::Line;
     let mut tail = TAILS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).remove(path).unwrap_or_default();
-    // Shorter than what was read: another file under the name.
-    if length < tail.offset {
-        tail = Tail::default();
-    }
-    file.seek(std::io::SeekFrom::Start(tail.offset)).ok()?;
-    let mut reader = BufReader::new(file);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                tail.take(&line);
-                // A line still being written is read again when it is whole.
-                if line.last() != Some(&b'\n') {
-                    break;
-                }
-                tail.offset += n as u64;
-            }
-        }
-    }
+    let mut file = tail.file;
+    file.read_on(path, |line| match line {
+        Line::Anew => tail = Tail::default(),
+        Line::Whole(line) => tail.take(line),
+    })
+    .ok()?;
+    tail.file = file;
     let usage = what(&tail);
     tail.used = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut tails = TAILS.lock().unwrap_or_else(|e| e.into_inner());
@@ -330,41 +267,25 @@ mod tests {
             r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"A subagent's report."}]}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}"#,
         ];
-        std::fs::write(&path, lines.join("\n")).unwrap();
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
         assert_eq!(last_answer(&path).as_deref(), Some("Fixed the login.\nTests pass."));
         let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn the_last_day_and_how_full_the_context_is() {
-        use super::{Usage, epoch};
-        assert_eq!(epoch("1970-01-01T00:00:00.000Z"), Some(0));
-        assert_eq!(epoch("2026-11-15T19:45:55.123Z"), Some(1_794_771_955));
-        assert_eq!(epoch("2024-02-29T12:00:00Z"), Some(1_709_208_000), "a leap day");
-        assert_eq!(epoch("yesterday"), None);
+        use super::Usage;
 
         let path = std::env::temp_dir().join(format!("ideae-recent-{}.jsonl", std::process::id()));
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-        // Back to a date: the inverse of what is read.
-        let written = |ago: u64| {
-            let at = now - ago;
-            let (days, of_day) = (at / 86_400, at % 86_400);
-            let shifted = days + 719_468;
-            let (era, of_era) = (shifted / 146_097, shifted % 146_097);
-            let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
-            let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-            let month_part = (5 * of_year + 2) / 153;
-            let (day, month) = (of_year - (153 * month_part + 2) / 5 + 1, if month_part < 10 { month_part + 3 } else { month_part - 9 });
-            let year = year_of_era + era * 400 + u64::from(month <= 2);
-            format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z", of_day / 3600, of_day % 3600 / 60, of_day % 60)
-        };
+        let written = |ago: u64| format!("{}.000Z", ideae_core::time::iso((now - ago) as i64));
         let answer = |id: &str, ago: u64, input: u64, read: u64, output: u64| {
             format!(
                 r#"{{"type":"assistant","timestamp":"{}","message":{{"id":"{id}","model":"claude-sonnet-4-5","usage":{{"input_tokens":{input},"cache_creation_input_tokens":0,"cache_read_input_tokens":{read},"output_tokens":{output}}}}}}}"#,
                 written(ago)
             )
         };
-        std::fs::write(&path, [answer("old", 3 * 86_400, 1000, 0, 500), answer("new", 3600, 200, 149_800, 50)].join("\n")).unwrap();
+        std::fs::write(&path, [answer("old", 3 * 86_400, 1000, 0, 500), answer("new", 3600, 200, 149_800, 50)].join("\n") + "\n").unwrap();
         let usage = read(&path).unwrap();
         assert_eq!((usage.spent(), usage.recent), (1750, 250), "of the last day only the later answer");
         assert!(usage.recent_ages.abs_diff(now - 3600 + 86_401) <= 1, "read again when that answer leaves the day");
@@ -407,24 +328,26 @@ mod tests {
             )
         };
         let lines = [answer("a", 10, 100, 1), answer("a", 10, 100, 5), r#"{"type":"user","message":{}}"#.into(), answer("b", 20, 300, 7)];
-        std::fs::write(&path, lines.join("\n")).unwrap();
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
         let u = read(&path).unwrap();
         assert_eq!((u.answers, u.input, u.cache_read, u.output, u.context), (2, 30, 400, 12, 320));
         assert_eq!(u.model, "claude-x");
-        // More is written: only that is read, a line begun is not counted twice, and an answer written again replaces itself.
+        // More is written: only that is read, a line begun waits for its end, and an answer written again replaces itself.
         let mut more = lines.join("\n");
         more.push('\n');
         more.push_str(&answer("b", 20, 300, 9));
         more.push('\n');
         more.push_str(&answer("c", 5, 400, 2));
+        more.push('\n');
+        more.push_str(r#"{"type":"assistant","message":{"id":"d","#);
         std::fs::write(&path, &more).unwrap();
         let u = read(&path).unwrap();
         assert_eq!((u.answers, u.input, u.cache_read, u.output, u.context), (3, 35, 800, 16, 405));
-        let read_to = super::TAILS.lock().unwrap().as_ref().unwrap()[&path].offset;
+        let read_to = super::TAILS.lock().unwrap().as_ref().unwrap()[&path].file.offset;
         assert_eq!(read_to as usize, more.rfind('\n').unwrap() + 1, "up to the last whole line");
         assert_eq!(read(&path).unwrap(), u, "nothing new: the same");
         // Another file under the name is read from its start.
-        std::fs::write(&path, answer("z", 1, 2, 3)).unwrap();
+        std::fs::write(&path, answer("z", 1, 2, 3) + "\n").unwrap();
         assert_eq!(read(&path).unwrap().answers, 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }

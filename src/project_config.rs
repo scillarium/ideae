@@ -732,7 +732,7 @@ pub fn setup_script(commands: &[String], status: &Path) -> String {
         ));
         return out;
     }
-    let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+    let quote = ideae_core::shell::posix;
     let mut out = String::from("(\n");
     for c in commands {
         out.push_str(&format!("printf '\\033[2m$ %s\\033[0m\\n' {}\n{{ {c}\n}} || exit $?\n", quote(c)));

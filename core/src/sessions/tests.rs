@@ -30,7 +30,7 @@ fn entry(of: Of, mtime: u64, events: Vec<Event>) -> Entry {
     for e in events {
         digest.take(e);
     }
-    Entry { of, mtime, digest, ..Entry::default() }
+    Entry { of, file: crate::jsonl::Followed { mtime, ..Default::default() }, digest, ..Entry::default() }
 }
 
 fn run(command: &str, ok: bool) -> Event {
@@ -169,7 +169,7 @@ fn sessions_are_read_on_as_they_grow() {
         files.push(file);
     }
     let first = update(&index, &claude(&files));
-    let read = first.files[&files[0]].offset;
+    let read = first.files[&files[0]].file.offset;
     assert!(read > 0 && first.files[&files[0]].digest.commands["cargo test"].fails == 1);
     use std::io::Write as _;
     let mut grow = std::fs::OpenOptions::new().append(true).open(&files[0]).unwrap();
@@ -179,7 +179,7 @@ fn sessions_are_read_on_as_they_grow() {
     let again = update(&index, &claude(&files));
     let entry = &again.files[&files[0]];
     assert_eq!(entry.digest.commands["cargo test"].runs, 3, "read on, not again");
-    assert!(entry.offset > read && entry.offset < std::fs::metadata(&files[0]).unwrap().len());
+    assert!(entry.file.offset > read && entry.file.offset < std::fs::metadata(&files[0]).unwrap().len());
     let found = find(&again, &Context::default());
     let cmd = the(&found, "cmd:cargo test");
     assert!(matches!(&cmd.actions[0], Action::Rule { text } if text.contains("as `cargo test --bin app`, not as `cargo test --lib`") && text.contains("no library targets")), "{cmd:?}");

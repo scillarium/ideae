@@ -39,14 +39,7 @@ impl Workspace {
         let this = cx.weak_entity();
         let then = Rc::new(then);
         let description = format!("{}: an uncommitted transaction or cell changes not saved will be lost.", files.join(", "));
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, then) = (this.clone(), then.clone());
-            dialog.confirm().title("Lose database changes?").description(description.clone()).ok_text("Lose them").on_ok(move |_, window, cx| {
-                let then = then.clone();
-                let _ = this.update(cx, |w, cx| then(w, window, cx));
-                true
-            })
-        });
+        crate::dialogs::confirm(window, cx, this, crate::dialogs::Ask::new("Lose database changes?", "Lose them", crate::dialogs::Danger::GoneForGood).told(description), move |w, window, cx| then(w, window, cx));
         true
     }
 
@@ -87,16 +80,10 @@ impl Workspace {
         }
         description.push_str(". Closing the window (×) keeps them running instead.");
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let this = this.clone();
-            dialog.confirm().title("Quit ideae?").description(description.clone()).ok_text("Quit").on_ok(move |_, _, cx| {
-                let _ = this.update(cx, |w, cx| {
-                    w.keep_terminals = false;
-                    w.save(cx);
-                    cx.quit();
-                });
-                true
-            })
+        crate::dialogs::confirm(window, cx, this, crate::dialogs::Ask::new("Quit ideae?", "Quit", crate::dialogs::Danger::No).told(description), |w, _, cx| {
+            w.keep_terminals = false;
+            w.save(cx);
+            cx.quit();
         });
     }
 

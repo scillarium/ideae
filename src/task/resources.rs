@@ -246,26 +246,19 @@ impl Render for ResourcesView {
 /// Only if the latest sample still has it, under that name: a pid of a
 /// process gone may have been given to another since.
 fn end_process_dialog(mon: Entity<SysMon>, pid: i32, name: String, window: &mut Window, cx: &mut App) {
-    window.open_alert_dialog(cx, move |dialog, _, _| {
-        let (mon, name) = (mon.clone(), name.clone());
-        dialog
-            .confirm()
-            .title(format!("End {name} ({pid})?"))
-            .description("It is asked to end, as at a logout. What it had not saved may be lost; a terminal or an agent of a task it ran in ends with it.")
-            .ok_text("End Process")
-            .on_ok(move |_, window, cx| {
-                let still = mon.read(cx).snap.procs.iter().any(|p| p.pid == pid && p.name == name && !matches!(p.kind, Kind::Editor | Kind::Daemon));
-                if !still {
-                    window.push_notification(gpui_kit::component::notification::Notification::info(format!("{name} ({pid}) has ended already.")), cx);
-                    return true;
-                }
-                #[cfg(unix)]
-                // SAFETY: kill takes any pid and signal; a pid gone by now is an error, nothing more.
-                unsafe {
-                    libc::kill(pid, libc::SIGTERM);
-                }
-                true
-            })
+    let ask = crate::dialogs::Ask::new(format!("End {name} ({pid})?"), "End Process", crate::dialogs::Danger::No)
+        .told("It is asked to end, as at a logout. What it had not saved may be lost; a terminal or an agent of a task it ran in ends with it.");
+    crate::dialogs::confirm(window, cx, mon.downgrade(), ask, move |mon, window, cx| {
+        let still = mon.snap.procs.iter().any(|p| p.pid == pid && p.name == name && !matches!(p.kind, Kind::Editor | Kind::Daemon));
+        if !still {
+            window.push_notification(gpui_kit::component::notification::Notification::info(format!("{name} ({pid}) has ended already.")), cx);
+            return;
+        }
+        #[cfg(unix)]
+        // SAFETY: kill takes any pid and signal; a pid gone by now is an error, nothing more.
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
     });
 }
 

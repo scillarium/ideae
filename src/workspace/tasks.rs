@@ -229,18 +229,7 @@ impl Workspace {
             let told = SharedString::from(told);
             let this = cx.weak_entity();
             let path = path.to_path_buf();
-            window.open_alert_dialog(cx, move |dialog, _, _| {
-                let (this, path) = (this.clone(), path.clone());
-                dialog
-                    .confirm()
-                    .title("Stop the agent?")
-                    .description(told.clone())
-                    .ok_text("Stop")
-                    .on_ok(move |_, window, cx| {
-                        let _ = this.update(cx, |this, cx| this.stop(&path, window, cx));
-                        true
-                    })
-            });
+            crate::dialogs::confirm(window, cx, this, crate::dialogs::Ask::new("Stop the agent?", "Stop", crate::dialogs::Danger::No).told(told), move |this, window, cx| this.stop(&path, window, cx));
             return;
         }
         self.stop(path, window, cx);
@@ -344,15 +333,18 @@ impl Workspace {
             p.tasks.insert(
                 0,
                 TaskEntry {
-                    path: p.path.clone(),
-                    // The task tells its branch once it has read it.
-                    branch: String::new(),
-                    title: String::new(),
-                    main: true,
-                    starred: false,
-                    last_active: 0,
+                    rec: crate::state::TaskRecord {
+                        path: p.path.clone(),
+                        // The task tells its branch once it has read it.
+                        branch: String::new(),
+                        title: String::new(),
+                        main: true,
+                        starred: false,
+                        last_active: 0,
+                        port_slot: 0,
+                        ..Default::default()
+                    },
                     session: TaskSession::default(),
-                    port_slot: 0,
                     ..Default::default()
                 },
             );

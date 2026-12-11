@@ -1690,11 +1690,13 @@ fn write_snapshot(path: &Path, thread: &Thread) -> Option<(std::fs::File, u64)> 
         Reset { thread: &'a Thread },
     }
     let line = wire::line(&Snapshot::Reset { thread });
-    let new = path.with_extension("jsonl.new");
+    let new = crate::fsx::part_beside(path);
     let mut file = private_file(&new).ok()?;
-    file.write_all(&line).ok()?;
-    file.sync_data().ok()?;
-    std::fs::rename(&new, path).ok()?;
+    let written = file.write_all(&line).and_then(|()| file.sync_data()).and_then(|()| std::fs::rename(&new, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&new);
+        return None;
+    }
     let file = std::fs::OpenOptions::new().append(true).open(path).ok()?;
     Some((file, line.len() as u64))
 }

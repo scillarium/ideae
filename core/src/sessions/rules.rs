@@ -824,7 +824,7 @@ fn skills(entries: &[(&Path, &Entry)], sessions: &[Session], ctx: &Context, out:
         if loaded.contains(skill.name.as_str()) {
             continue;
         }
-        let offered = sessions.iter().filter(|s| s.entry.kind == Kind::Claude && s.entry.of == Of::Main && s.entry.mtime >= skill.since).count();
+        let offered = sessions.iter().filter(|s| s.entry.kind == Kind::Claude && s.entry.of == Of::Main && s.entry.file.mtime >= skill.since).count();
         if offered < SKILL_SESSIONS {
             continue;
         }
@@ -860,7 +860,7 @@ fn untested(entries: &[(&Path, &Entry)], sessions: &[Session], ctx: &Context, ou
         }
     }
     let Some((head, _)) = heads.into_iter().max_by_key(|(_, n)| *n) else { return };
-    let changed: Vec<&Session> = sessions.iter().filter(|s| s.entry.of == Of::Main && !s.edits.is_empty() && s.entry.mtime + QUIET <= ctx.now).collect();
+    let changed: Vec<&Session> = sessions.iter().filter(|s| s.entry.of == Of::Main && !s.edits.is_empty() && s.entry.file.mtime + QUIET <= ctx.now).collect();
     let untested: Vec<&&Session> = changed.iter().filter(|s| s.entry.digest.untested).collect();
     if untested.len() < UNTESTED_SESSIONS || untested.len() * 100 < changed.len() * UNTESTED_SHARE {
         return;

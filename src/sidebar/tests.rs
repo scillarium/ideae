@@ -25,7 +25,7 @@ fn many_tasks_scroll_and_are_not_squeezed(cx: &mut gpui_kit::TestAppContext) {
         std::env::set_var("IDEAE_NO_DAEMON", "1");
     }
     let tasks = (0..40)
-        .map(|i| TaskState { path: dir.join(format!("t{i}")), branch: format!("t{i}"), title: format!("Task {i}"), ..Default::default() })
+        .map(|i| TaskState { record: crate::state::TaskRecord { path: dir.join(format!("t{i}")), branch: format!("t{i}"), title: format!("Task {i}"), ..Default::default() }, ..Default::default() })
         .collect();
     let saved = State { projects: vec![ProjectState { path: dir.join("repo"), tasks, ..Default::default() }], ..Default::default() };
     std::fs::create_dir_all(&dir).unwrap();
@@ -84,10 +84,13 @@ fn questions_are_under_their_task_and_closed_ones_are_found(cx: &mut gpui_kit::T
     let repo = dir.join("repo");
     let question = |id: u32, title: &str, closed: u64| QuestionState { id, title: title.into(), created: 1, closed, ..Default::default() };
     let main = TaskState {
-        path: repo.clone(),
-        branch: "main".into(),
-        main: true,
-        questions: vec![question(1, "Why does the import fail", 0), question(2, "Old talk about keys", 1)],
+        record: crate::state::TaskRecord {
+            path: repo.clone(),
+            branch: "main".into(),
+            main: true,
+            questions: vec![question(1, "Why does the import fail", 0), question(2, "Old talk about keys", 1)],
+            ..Default::default()
+        },
         ..Default::default()
     };
     let saved = State {
@@ -151,13 +154,16 @@ fn grouping_is_a_setting_of_its_own(cx: &mut gpui_kit::TestAppContext) {
     }
     let repo = dir.join("repo");
     let paused = TaskState {
-        path: dir.join("t1"),
-        branch: "t1".into(),
-        title: "Paused task".into(),
-        questions: vec![QuestionState { id: 1, title: "Why is it slow".into(), created: 1, ..Default::default() }],
+        record: crate::state::TaskRecord {
+            path: dir.join("t1"),
+            branch: "t1".into(),
+            title: "Paused task".into(),
+            questions: vec![QuestionState { id: 1, title: "Why is it slow".into(), created: 1, ..Default::default() }],
+            ..Default::default()
+        },
         ..Default::default()
     };
-    let main = TaskState { path: repo.clone(), branch: "main".into(), main: true, ..Default::default() };
+    let main = TaskState { record: crate::state::TaskRecord { path: repo.clone(), branch: "main".into(), main: true, ..Default::default() }, ..Default::default() };
     let saved = State { projects: vec![ProjectState { path: repo.clone(), tasks: vec![main, paused], ..Default::default() }], ..Default::default() };
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
@@ -217,11 +223,14 @@ fn paused_tasks_wait_folded_latest_first(cx: &mut gpui_kit::TestAppContext) {
         std::env::set_var("IDEAE_NO_DAEMON", "1");
     }
     let task = |i: usize, last_active: u64, starred: bool| TaskState {
-        path: dir.join(format!("t{i}")),
-        branch: format!("t{i}"),
-        title: format!("Task {i}"),
-        last_active,
-        starred,
+        record: crate::state::TaskRecord {
+            path: dir.join(format!("t{i}")),
+            branch: format!("t{i}"),
+            title: format!("Task {i}"),
+            last_active,
+            starred,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let mut tasks = vec![task(0, 10, false), task(1, 30, false), task(2, 20, true), task(3, 5, false), task(4, 5, false), task(5, 5, false)];

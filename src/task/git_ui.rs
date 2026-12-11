@@ -55,12 +55,26 @@ pub(super) fn ignore_submenu(view: WeakEntity<TaskView>, path: String, folder: b
                 let (view, pattern) = (view.clone(), pattern.clone());
                 menu = menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, window, cx| {
                     let pattern = pattern.clone();
-                    let _ = view.update(cx, |t, cx| t.run_action("Ignore", move |root| git::ignore(&root, &pattern, place), false, window, cx));
+                    let _ = view.update(cx, |t, cx| t.run_action("Ignore", move |root| git::ignore(&root, &pattern, place), After::Nothing, window, cx));
                 }));
             }
         }
         menu
     }
+}
+
+/// What a git action does once it went well, besides telling its result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum After {
+    Nothing,
+    /// Opens the address it printed (a pull request's).
+    OpenLink,
+    /// The commit box made empty again, amend off.
+    ResetCommitBox,
+    /// The message of a commit taken back, put in the box to make it again.
+    MessageBack,
+    /// A worktree came, or this one is on another branch: the tasks' list follows.
+    Worktrees,
 }
 
 impl TaskView {
@@ -339,8 +353,8 @@ impl TaskView {
                         cx.stop_propagation();
                         let stash = stash.clone();
                         match id {
-                            "stash-apply" => this.run_action("Stash", move |root| git::stash_apply(&root, &stash, false), false, window, cx),
-                            "stash-pop" => this.run_action("Stash", move |root| git::stash_apply(&root, &stash, true), false, window, cx),
+                            "stash-apply" => this.run_action("Stash", move |root| git::stash_apply(&root, &stash, false), After::Nothing, window, cx),
+                            "stash-pop" => this.run_action("Stash", move |root| git::stash_apply(&root, &stash, true), After::Nothing, window, cx),
                             _ => this.drop_stash_dialog(stash, window, cx),
                         }
                     }))
@@ -393,18 +407,10 @@ impl TaskView {
     pub(super) fn drop_stash_dialog(&mut self, stash: git::Stash, window: &mut Window, cx: &mut Context<Self>) {
         let (name, what) = (stash.name.clone(), stash.what.clone());
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, stash) = (this.clone(), stash.clone());
-            dialog
-                .confirm()
-                .title(format!("Drop {name}?"))
-                .description(format!("{what}\n\nWhat it holds is gone for good."))
-                .ok_text("Drop")
-                .on_ok(move |_, window, cx| {
-                    let stash = stash.clone();
-                    let _ = this.update(cx, |this, cx| this.run_action("Stash", move |root| git::stash_drop(&root, &stash), false, window, cx));
-                    true
-                })
+        let ask = crate::dialogs::Ask::new(format!("Drop {name}?"), "Drop", crate::dialogs::Danger::GoneForGood).told(format!("{what}\n\nWhat it holds is gone for good."));
+        crate::dialogs::confirm(window, cx, this, ask, move |this, window, cx| {
+            let stash = stash.clone();
+            this.run_action("Stash", move |root| git::stash_drop(&root, &stash), After::Nothing, window, cx);
         });
     }
 
@@ -537,11 +543,9 @@ impl TaskView {
     /// The hash of a file's diff in `scope`: a mark holds while it is the same.
     fn scope_hash(&self, scope: DiffScope, path: &str) -> Option<u64> {
         match scope {
+            // Its marks are kept by the file's own hash, saved with the session.
             DiffScope::Uncommitted => self.diffs.files.iter().find(|f| f.path.as_ref() == path).map(|f| f.hash),
-            DiffScope::Branch => self.diffs.branch_keys.get(path).copied(),
-            DiffScope::Step => self.steps_view.step_shown.keys.get(path).copied(),
-            DiffScope::Commit => self.steps_view.commit_shown.keys.get(path).copied(),
-            DiffScope::Since => self.diffs.since_keys.get(path).copied(),
+            _ => self.scope(scope).keys.get(path).copied(),
         }
     }
 
@@ -730,11 +734,11 @@ impl TaskView {
                 let (stage_view, stage_path) = (view.clone(), menu_path.clone());
                 let (viewed_view, viewed_path) = (view.clone(), menu_path.clone());
                 let (discard_view, discard_path) = (view.clone(), menu_path.clone());
-                let (absolute, relative) = (open_path.to_string_lossy().to_string(), menu_path.clone());
-                let (system_path, reveal_path, shown_path, shown_view) = (open_path.clone(), open_path.clone(), open_path.clone(), view.clone());
-                let (terminal_view, here) = (view.clone(), open_path.parent().map(PathBuf::from).unwrap_or_default());
+                let (absolute, relative) = (open_path.clone(), menu_path.clone());
+                let system_path = open_path.clone();
+                let places = super::file_tree::PlaceItems { show_in_files: !deleted, reveal: !deleted, terminal: !deleted };
                 let (compare_view, compare_path) = (view.clone(), menu_path.clone());
-                menu.item(PopupMenuItem::new(if in_staged { "Unstage" } else { "Stage" }).icon(icon(if in_staged { "minus" } else { "plus" })).on_click(move |_, window, cx| {
+                let menu = menu.item(PopupMenuItem::new(if in_staged { "Unstage" } else { "Stage" }).icon(icon(if in_staged { "minus" } else { "plus" })).on_click(move |_, window, cx| {
                     let path = stage_path.clone();
                     stage_view.update(cx, |this, cx| this.stage_paths(vec![path], !in_staged, window, cx)).ok();
                 }))
@@ -748,19 +752,8 @@ impl TaskView {
                     }))
                     .item(PopupMenuItem::new("Open in the system app").icon(icon("external-link")).on_click(move |_, _, cx| cx.open_with_system(&system_path)))
                 })
-                .separator()
-                .item(crate::copying::item("Copy path", absolute).icon(icon("copy")))
-                .item(crate::copying::item("Copy relative path", relative))
-                .when(!deleted, |menu| {
-                    menu.item(PopupMenuItem::new("Show in Files").icon(icon("locate-fixed")).on_click(move |_, _, cx| {
-                        let _ = shown_view.update(cx, |task, cx| task.show_in_files(&shown_path, cx));
-                    }))
-                    .item(PopupMenuItem::new("Reveal in file manager").icon(icon("folder-open")).on_click(move |_, _, cx| super::file_tree::reveal(reveal_path.clone(), false, cx)))
-                    .item(PopupMenuItem::new("Open terminal here").icon(icon("square-terminal")).on_click(move |_, window, cx| {
-                        let here = here.clone();
-                        let _ = terminal_view.update(cx, |task, cx| task.new_terminal_in(here, window, cx));
-                    }))
-                })
+                .separator();
+                super::file_tree::place_items(menu, view.clone(), absolute, relative, false, places)
                 .when(!deleted || untracked, |menu| menu.separator())
                 .when(!deleted, |menu| {
                     menu.item(PopupMenuItem::new("Compare with…").icon(icon("git-compare")).on_click(move |_, window, cx| {
@@ -793,7 +786,7 @@ impl TaskView {
                 *slot.lock().unwrap() = Some(git::snapshot(&root, &hunk.path));
                 git::apply_hunk(&root, &hunk.patch(), true, false).map(|_| format!("Took a change of {} back", hunk.path))
             },
-            false,
+            After::Nothing,
             window,
             cx,
         );
@@ -807,7 +800,7 @@ impl TaskView {
                 let done = if stage { "Staged" } else { "Unstaged" };
                 git::stage_change(&root, &hunk, stage).map(|_| format!("{done} a change of {}", hunk.path))
             },
-            false,
+            After::Nothing,
             window,
             cx,
         );
@@ -827,7 +820,7 @@ impl TaskView {
                 *slot.lock().unwrap() = Some(git::snapshot(&root, &path));
                 git::discard(&root, &path).map(|_| format!("Discarded {path}"))
             },
-            false,
+            After::Nothing,
             window,
             cx,
         );
@@ -836,7 +829,7 @@ impl TaskView {
 
     pub(super) fn undo_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(snapshot) = self.job.discard_undo.take().and_then(|kept| kept.lock().unwrap().take()) else { return };
-        self.run_action("Undo", move |root| git::restore(&root, &snapshot), false, window, cx);
+        self.run_action("Undo", move |root| git::restore(&root, &snapshot), After::Nothing, window, cx);
     }
 
     pub(super) fn stage_paths(&mut self, paths: Vec<String>, stage: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -847,7 +840,7 @@ impl TaskView {
         self.run_action(
             label,
             move |root| if stage { git::stage(&root, &paths) } else { git::unstage(&root, &paths) },
-            false,
+            After::Nothing,
             window,
             cx,
         );
@@ -865,7 +858,7 @@ impl TaskView {
         let root = self.root.clone();
         let staged_only = !self.staged_paths().is_empty();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_spawn(crate::procs::on_thread(move || { git::suggest_message(&root, staged_only) })).await;
+            let result = cx.background_spawn(crate::procs::on_thread(move || { crate::agents::commit_message::suggest(&root, staged_only) })).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.job.busy = None;
                 match result {
@@ -937,11 +930,11 @@ impl TaskView {
             GitCommand::WriteMessage => self.suggest_message(window, cx),
             GitCommand::Stash => {
                 let message = self.commit_input.read(cx).value().trim().to_string();
-                self.run_action("Stash", move |root| git::stash(&root, &message), false, window, cx)
+                self.run_action("Stash", move |root| git::stash(&root, &message), After::Nothing, window, cx)
             }
             GitCommand::Push => self.push(window, cx),
             GitCommand::PullRequest => self.make_request(upstream, window, cx),
-            GitCommand::Fetch => self.run_action("Fetch", |root| git::fetch(&root), false, window, cx),
+            GitCommand::Fetch => self.run_action("Fetch", |root| git::fetch(&root), After::Nothing, window, cx),
             GitCommand::Pull => {
                 // Known to conflict: not tried, the agent is asked to merge it.
                 let files = self.branch_info.pull_conflicts.clone();
@@ -956,11 +949,11 @@ impl TaskView {
                     self.job.action = Some((false, format!("Pull: {} file(s) would conflict, nothing changed{told}", files.len())));
                     return cx.notify();
                 }
-                self.run_action("Pull", |root| git::pull_safe(&root), false, window, cx)
+                self.run_action("Pull", |root| git::pull_safe(&root), After::Nothing, window, cx)
             }
             GitCommand::Unstash => {
                 if let Some(stash) = self.own_stash().cloned() {
-                    self.run_action("Unstash", move |root| git::stash_apply(&root, &stash, true), false, window, cx)
+                    self.run_action("Unstash", move |root| git::stash_apply(&root, &stash, true), After::Nothing, window, cx)
                 }
             }
             GitCommand::Rebase => {
@@ -1025,7 +1018,7 @@ impl TaskView {
             return;
         }
         let amend = self.job.amend.is_some() && self.can_amend();
-        self.run_action(if amend { "Amend" } else { "Commit" }, move |root| git::commit(&root, &message, amend), false, window, cx);
+        self.run_action(if amend { "Amend" } else { "Commit" }, move |root| git::commit(&root, &message, amend), After::ResetCommitBox, window, cx);
     }
 
     /// Pushes; turned down for commits the remote has, asks whether to
@@ -1248,23 +1241,14 @@ impl TaskView {
         let tracking = diverged.target.tracking();
         let theirs = diverged.theirs.len();
         let listed = diverged.theirs.iter().take(6).cloned().collect::<Vec<_>>().join("\n");
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, diverged) = (this.clone(), diverged.clone());
-            dialog
-                .confirm()
-                .title(format!("Overwrite {tracking}?"))
-                .description(format!(
-                    "{} on {tracking} that {} not here will be lost:\n{listed}\n\nIf the remote branch moves again before this push, nothing is overwritten.",
-                    if theirs == 1 { "The commit".to_string() } else { format!("The {theirs} commits") },
-                    if theirs == 1 { "is" } else { "are" }
-                ))
-                .ok_text("Overwrite")
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                .on_ok(move |_, window, cx| {
-                    let diverged = diverged.clone();
-                    let _ = this.update(cx, |task, cx| task.run_action("Overwrite", move |root| git::push_overwrite(&root, &diverged), false, window, cx));
-                    true
-                })
+        let told = format!(
+            "{} on {tracking} that {} not here will be lost:\n{listed}\n\nIf the remote branch moves again before this push, nothing is overwritten.",
+            if theirs == 1 { "The commit".to_string() } else { format!("The {theirs} commits") },
+            if theirs == 1 { "is" } else { "are" }
+        );
+        crate::dialogs::confirm(window, cx, this, crate::dialogs::Ask::new(format!("Overwrite {tracking}?"), "Overwrite", crate::dialogs::Danger::GoneForGood).told(told), move |task, window, cx| {
+            let diverged = diverged.clone();
+            task.run_action("Overwrite", move |root| git::push_overwrite(&root, &diverged), After::Nothing, window, cx);
         });
     }
 
@@ -1278,30 +1262,21 @@ impl TaskView {
             return;
         }
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, hash) = (this.clone(), hash.clone());
-            let (title, told, ok) = if pushed {
-                ("Revert the last commit?", "It is pushed, so it stays in the history: a new commit undoes what it changed. On a conflict nothing changes and the agent is asked.", "Revert")
+        let (title, told, ok) = if pushed {
+            ("Revert the last commit?", "It is pushed, so it stays in the history: a new commit undoes what it changed. On a conflict nothing changes and the agent is asked.", "Revert")
+        } else {
+            ("Undo the last commit?", "It is not pushed, so it is taken out: its changes are staged again and its message is back in the box. No file changes.", "Undo commit")
+        };
+        // Which commit, in a line: a subject can be a paragraph, and read as the dialog's own words.
+        let named = ideae_core::text::ellipsized(&subject, 90);
+        let told = format!("{told}\n\nThe commit: {hash} · {named}");
+        crate::dialogs::confirm(window, cx, this, crate::dialogs::Ask::new(title, ok, crate::dialogs::Danger::No).told(told), move |this, window, cx| {
+            let hash = hash.clone();
+            if pushed {
+                this.commit_action(1, hash, window, cx)
             } else {
-                ("Undo the last commit?", "It is not pushed, so it is taken out: its changes are staged again and its message is back in the box. No file changes.", "Undo commit")
-            };
-            // Which commit, in a line: a subject can be a paragraph, and read as the dialog's own words.
-            let mut named: String = subject.chars().take(90).collect();
-            if named.len() < subject.len() {
-                named.push('…');
+                this.run_action("Undo commit", move |root| git::undo_commit(&root, &hash), After::MessageBack, window, cx)
             }
-            let (title, told) = (title.to_string(), format!("{told}\n\nThe commit: {hash} · {named}"));
-            dialog.confirm().title(title).description(told).ok_text(ok).on_ok(move |_, window, cx| {
-                let hash = hash.clone();
-                let _ = this.update(cx, |this, cx| {
-                    if pushed {
-                        this.commit_action(1, hash, window, cx)
-                    } else {
-                        this.run_action("Undo commit", move |root| git::undo_commit(&root, &hash), false, window, cx)
-                    }
-                });
-                true
-            })
         });
     }
 
@@ -1315,7 +1290,7 @@ impl TaskView {
         match what {
             2 => {
                 let copy_env = crate::state::settings().copy_env;
-                self.run_action("Open", move |root| git::commit_worktree(&root, &hash, copy_env).map(|dir| format!("Opened in {}", dir.display())), false, window, cx)
+                self.run_action("Open", move |root| git::commit_worktree(&root, &hash, copy_env).map(|dir| format!("Opened in {}", dir.display())), After::Worktrees, window, cx)
             }
             revert => {
                 let revert = revert == 1;
@@ -1379,7 +1354,7 @@ impl TaskView {
         &mut self,
         label: &'static str,
         job: impl FnOnce(PathBuf) -> Result<String, String> + Send + 'static,
-        open_url: bool,
+        after: After,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1389,24 +1364,25 @@ impl TaskView {
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(out) => {
-                        if open_url {
-                            this.open_link(&out, window, cx);
-                        }
-                        if label == "Commit" || label == "Amend" {
-                            let start = this.commit_start();
-                            this.commit_input.update(cx, |input, cx| input.set_value(start, window, cx));
-                            this.job.amend = None;
-                        }
-                        // The message of the commit taken back, to make it again: unless another is being written.
-                        if let (true, Some((_, message))) = (label == "Undo commit", out.split_once('\n')) {
-                            if this.commit_box_blank(cx) {
-                                let message = message.to_string();
-                                this.commit_input.update(cx, |input, cx| input.set_value(message, window, cx));
+                        match after {
+                            After::Nothing => {}
+                            After::OpenLink => this.open_link(&out, window, cx),
+                            After::ResetCommitBox => {
+                                let start = this.commit_start();
+                                this.commit_input.update(cx, |input, cx| input.set_value(start, window, cx));
+                                this.job.amend = None;
                             }
-                        }
-                        // A worktree came, or the one here is on another branch: the list of tasks follows now.
-                        if matches!(label, "Open" | "Switch" | "Move") {
-                            cx.emit(TaskEvent::Worktrees);
+                            // The message of the commit taken back, to make it again: unless another is being written.
+                            After::MessageBack => {
+                                if let Some((_, message)) = out.split_once('\n')
+                                    && this.commit_box_blank(cx)
+                                {
+                                    let message = message.to_string();
+                                    this.commit_input.update(cx, |input, cx| input.set_value(message, window, cx));
+                                }
+                            }
+                            // A worktree came, or the one here is on another branch: the list of tasks follows now.
+                            After::Worktrees => cx.emit(TaskEvent::Worktrees),
                         }
                         let summary = out.lines().next().unwrap_or_default().to_string();
                         this.job.action = Some((true, if summary.is_empty() { format!("{label}: done") } else { summary }));
@@ -1462,15 +1438,7 @@ pub(super) fn short_title(title: &str) -> String {
     } else {
         title
     };
-    truncate(tail, 24)
-}
-
-pub(super) fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        s.chars().take(max).collect::<String>() + "…"
-    }
+    ideae_core::text::ellipsized(tail, 24).into_owned()
 }
 
 /// Stage or Unstage of a row of the changed files: a sign to hit, not a letter of the row's size.

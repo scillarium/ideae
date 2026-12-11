@@ -18,7 +18,7 @@ pub fn notify(hook: &proto::Hook) {
     let Some(status) = hook.event().status().filter(|s| s.is_attention()) else { return };
     let words = saved.settings.notify_said && saved.settings.show_said && saved.presenting.is_none();
     let said = hook.said.as_deref().filter(|_| words);
-    let body = crate::said::notice(&status, said, words);
+    let body = ideae_core::said::notice(&status, said, words);
     let task = std::path::Path::new(&hook.task).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let path = std::path::PathBuf::from(&hook.task);
     crate::desktop::notify_with(&task, &body, move || crate::desktop::open_window_on(&path));

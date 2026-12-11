@@ -23,7 +23,7 @@ pub fn line(text: &str, reading: &mut Reading, out: &mut dyn FnMut(Event)) {
     if let Some(id) = v["sessionId"].as_str().filter(|_| reading.session.is_empty()) {
         reading.session = id.to_string();
     }
-    let at = v["timestamp"].as_str().and_then(super::epoch).unwrap_or(0);
+    let at = v["timestamp"].as_str().and_then(crate::time::epoch).unwrap_or(0);
     match v["type"].as_str() {
         Some("system") if v["subtype"] == "compact_boundary" => out(Event::Compact),
         Some("assistant") => assistant(&v, at, reading, out),
@@ -33,17 +33,14 @@ pub fn line(text: &str, reading: &mut Reading, out: &mut dyn FnMut(Event)) {
 }
 
 fn assistant(v: &Value, at: u64, reading: &mut Reading, out: &mut dyn FnMut(Event)) {
-    let message = &v["message"];
-    // Each part of an answer is a line of its own, all with the answer's usage.
-    let usage = &message["usage"];
-    let id = message["id"].as_str().unwrap_or_default();
-    if usage.is_object() && (id.is_empty() || id != reading.message) {
-        reading.message = id.to_string();
-        let n = |key: &str| usage[key].as_u64().unwrap_or(0);
-        let tokens = Tokens { input: n("input_tokens"), output: n("output_tokens"), cache_read: n("cache_read_input_tokens"), cache_write: n("cache_creation_input_tokens") };
-        out(Event::Usage { tokens, cost: None });
+    if let Some(answer) = crate::transcript::answer(v) {
+        let more = reading.answer.take(&answer);
+        if !more.is_empty() {
+            let tokens = Tokens { input: more.input, output: more.output, cache_read: more.cache_read, cache_write: more.cache_write };
+            out(Event::Usage { tokens, cost: None });
+        }
     }
-    let Some(items) = message["content"].as_array() else { return };
+    let Some(items) = v["message"]["content"].as_array() else { return };
     for item in items.iter().filter(|i| i["type"] == "tool_use") {
         let (Some(id), Some(name)) = (item["id"].as_str(), item["name"].as_str()) else { continue };
         let input = &item["input"];

@@ -26,18 +26,21 @@ fn a_group_draws_in_the_sidebar_and_on_its_screen(cx: &mut TestAppContext) {
     // The group comes from a saved state, as after a restart; with a
     // project in it the app does not open the directory it runs in.
     let variant = |variant: u32, note: &str| TaskState {
-        path: dir.join(format!("fix-login-{variant}")),
-        branch: super::branch_for("fix-login-x1", variant),
-        title: "Fix login".into(),
-        group: "fix-login-x1".into(),
-        variant,
-        note: note.into(),
-        prompt: "Users cannot log in with a plus in their address.".into(),
-        created: crate::state::now() - 300,
-        last_active: crate::state::now(),
+        record: crate::state::TaskRecord {
+            path: dir.join(format!("fix-login-{variant}")),
+            branch: super::branch_for("fix-login-x1", variant),
+            title: "Fix login".into(),
+            group: "fix-login-x1".into(),
+            variant,
+            note: note.into(),
+            prompt: "Users cannot log in with a plus in their address.".into(),
+            created: crate::state::now() - 300,
+            last_active: crate::state::now(),
+            ..Default::default()
+        },
         ..Default::default()
     };
-    let other = TaskState { path: dir.join("other"), branch: "other".into(), title: "Something else".into(), ..Default::default() };
+    let other = TaskState { record: crate::state::TaskRecord { path: dir.join("other"), branch: "other".into(), title: "Something else".into(), ..Default::default() }, ..Default::default() };
     let mut tasks = vec![variant(1, ""), variant(2, "the smallest patch that works"), variant(3, ""), other];
     tasks[0].check = Some(super::Run { seconds: 4.2, output: "ok".into(), ..super::Run::new("cargo test", super::RunState::Passed) });
     let saved = State { projects: vec![ProjectState {
@@ -204,13 +207,11 @@ fn two_variants_from_the_prompt_to_the_one_kept(cx: &mut TestAppContext) {
     let dir = std::env::temp_dir().join(format!("ideae-scenario-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("bin")).unwrap();
-    let sh = |at: &std::path::Path, script: &str| {
-        assert!(std::process::Command::new("sh").arg("-ec").arg(script).current_dir(at).status().unwrap().success(), "{script}");
-    };
+    let sh = crate::testing::sh;
     let git = |at: &std::path::Path, args: &[&str]| {
         String::from_utf8_lossy(&std::process::Command::new("git").args(args).current_dir(at).output().unwrap().stdout).trim().to_string()
     };
-    sh(&dir, "git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; \
+    crate::testing::new_repo(&dir, "echo one > f.txt; \
             printf '[[service]]\\nname = \"web\"\\ncommand = \"sleep 30\"\\nport = 43100\\nurl = \"http://localhost:{port}/\"\\n' > .ideae.toml; \
             git add f.txt .ideae.toml; git commit -qm base");
     let repo = dir.join("repo").canonicalize().unwrap();
@@ -571,9 +572,7 @@ fn two_variants_from_the_prompt_to_the_one_kept(cx: &mut TestAppContext) {
 fn the_tasks_of_the_last_run_come_back_after_the_one_in_view(cx: &mut TestAppContext) {
     let _one = ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-restore-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("restore");
     let script = "git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; \
             git commit -qm base; git worktree add -q ../repo.worktrees/other -b other";
     assert!(std::process::Command::new("sh").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success());
@@ -587,22 +586,25 @@ fn the_tasks_of_the_last_run_come_back_after_the_one_in_view(cx: &mut TestAppCon
     let tasks = vec![
         // With a file open, which asks for the keyboard as it is restored.
         TaskState {
-            path: repo.clone(),
-            branch: "main".into(),
-            main: true,
-            open: true,
-            session: crate::state::TaskSession {
-                tabs: vec![
-                    crate::state::TabSession { kind: "agent".into(), ..Default::default() },
-                    crate::state::TabSession { kind: "file".into(), path: Some("f.txt".into()), ..Default::default() },
-                ],
-                left_active: Some(1),
+            record: crate::state::TaskRecord {
+                path: repo.clone(),
+                branch: "main".into(),
+                main: true,
+                seen_at: 100,
                 ..Default::default()
             },
-            seen_at: 100,
+            open: true,
+            session: crate::state::TaskSession {
+            tabs: vec![
+            crate::state::TabSession { kind: "agent".into(), ..Default::default() },
+            crate::state::TabSession { kind: "file".into(), path: Some("f.txt".into()), ..Default::default() },
+            ],
+            left_active: Some(1),
+            ..Default::default()
+            },
             ..Default::default()
         },
-        TaskState { path: other.clone(), branch: "other".into(), title: "Other".into(), open: true, ..Default::default() },
+        TaskState { record: crate::state::TaskRecord { path: other.clone(), branch: "other".into(), title: "Other".into(), ..Default::default() }, open: true, ..Default::default() },
     ];
     let saved = State { projects: vec![ProjectState { path: repo.clone(), tasks, ..Default::default() }], active_task: Some(other.clone()), ..Default::default() };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();

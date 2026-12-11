@@ -178,11 +178,12 @@ pub fn download(pinned: &Pinned, to: &Path, progress: &mut dyn Progress) -> Resu
 
 fn fetch(pinned: &Pinned, part: &Path, progress: &mut dyn Progress) -> Result<()> {
     let mut child = super::server::tied(
-        crate::procs::command("curl")
-            .args(["-fsSL", "--retry", "3", "--connect-timeout", "20", "-C", "-", "-o"])
+        ideae_core::download::Fetch::new(pinned.url)
+            .retries(3)
+            .resume()
+            .command()
+            .arg("-o")
             .arg(part)
-            .arg(pinned.url)
-            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped()),
     )

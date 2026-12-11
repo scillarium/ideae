@@ -51,6 +51,18 @@ pub fn of_value(v: &Value) -> Option<Plan> {
     (!plan.is_empty()).then_some(plan)
 }
 
+/// The plan of a line of Codex's rollout, when it gives one: the
+/// update_plan call the model made (its arguments a JSON text: `plan`,
+/// each a `step` and its `status`), or the event Codex records of it.
+pub fn of_codex_line(v: &Value) -> Option<Plan> {
+    let payload = &v["payload"];
+    match (v["type"].as_str()?, payload["type"].as_str()?) {
+        ("response_item", "function_call") if payload["name"] == "update_plan" => of_json(payload["arguments"].as_str()?),
+        ("event_msg", "plan_update") => of_value(payload),
+        _ => None,
+    }
+}
+
 /// A status in the words agents use for it, as one of the panel's.
 fn status(word: &str) -> &str {
     match word.trim().to_lowercase().replace(['-', ' '], "_").as_str() {

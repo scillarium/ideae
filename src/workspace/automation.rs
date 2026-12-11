@@ -162,7 +162,7 @@ impl Workspace {
                 if self.a_child_s_plan(&request.root, &request.args) {
                     return reply(Answer::error("The plan is the task's own agent's: a subagent keeps its part's steps to itself."));
                 }
-                let Some(plan) = crate::task::steps::plan_in(&request.args) else {
+                let Some(plan) = ideae_core::plan::of_value(&request.args) else {
                     return reply(Answer::error("No steps: give plan, a list of {step, status}."));
                 };
                 let (n, done) = (plan.len(), plan.iter().filter(|(_, s)| s == "completed").count());
@@ -1018,30 +1018,24 @@ impl Workspace {
     fn delete_project_archives(&mut self, project: &Path, files: Vec<PathBuf>, listed: Rc<RefCell<Vec<(PathBuf, u64, bool)>>>, window: &mut Window, cx: &mut Context<Self>) {
         let name = project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let count = files.len();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        let ask = crate::dialogs::Ask::new(format!("Delete the {count} archived task{} of {name}?", if count == 1 { "" } else { "s" }), "Delete", crate::dialogs::Danger::GoneForGood)
+            .told("Their agents' conversations and any work in them that was never pushed go for good; deferred ones do not come back.");
+        let this = cx.weak_entity();
+        crate::dialogs::confirm(window, cx, this, ask, move |_, window, cx| {
             let (files, listed) = (files.clone(), listed.clone());
-            dialog
-                .confirm()
-                .title(format!("Delete the {count} archived task{} of {name}?", if count == 1 { "" } else { "s" }))
-                .description("Their agents' conversations and any work in them that was never pushed go for good; deferred ones do not come back.")
-                .ok_text("Delete")
-                .on_ok(move |_, window, cx| {
-                    let (files, listed) = (files.clone(), listed.clone());
-                    window
-                        .spawn(cx, async move |cx| {
-                            let job = files.clone();
-                            let failed = cx.background_spawn(async move { job.iter().filter(|f| std::fs::remove_file(f).is_err()).count() }).await;
-                            let _ = cx.update(|window, cx| {
-                                listed.borrow_mut().retain(|(file, _, _)| file.exists());
-                                if failed > 0 {
-                                    window.push_notification(Notification::error(format!("{failed} could not be deleted.")).title("Archived tasks"), cx);
-                                }
-                                window.refresh();
-                            });
-                        })
-                        .detach();
-                    true
+            window
+                .spawn(cx, async move |cx| {
+                    let job = files.clone();
+                    let failed = cx.background_spawn(async move { job.iter().filter(|f| std::fs::remove_file(f).is_err()).count() }).await;
+                    let _ = cx.update(|window, cx| {
+                        listed.borrow_mut().retain(|(file, _, _)| file.exists());
+                        if failed > 0 {
+                            window.push_notification(Notification::error(format!("{failed} could not be deleted.")).title("Archived tasks"), cx);
+                        }
+                        window.refresh();
+                    });
                 })
+                .detach();
         });
     }
 

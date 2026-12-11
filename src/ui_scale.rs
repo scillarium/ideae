@@ -16,8 +16,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The interface text's size at 100%: gpui's `text_sm`, what most of the interface is written in.
 pub const BASE_TEXT: f32 = 14.;
-pub const LEAST_TEXT: f32 = 10.;
-pub const MOST_TEXT: f32 = 28.;
+pub use crate::state::{LEAST_TEXT, MOST_TEXT};
 
 static FACTOR: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
 /// The interface text as the system's text is scaled, once read (`read_system_text`): 14 until then and where the

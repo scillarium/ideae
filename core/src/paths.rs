@@ -1,7 +1,7 @@
 //! Where things are: the app's name on the system, the folder of its
 //! sockets, the running binary.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A debug build is another app (`ideae-dev`): its own sockets and state.
 pub const APP_ID: &str = if cfg!(debug_assertions) { "ideae-dev" } else { "ideae" };
@@ -79,13 +79,23 @@ pub fn data_home() -> PathBuf {
     var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share"))).unwrap_or_else(std::env::temp_dir)
 }
 
+/// This app's own folder in [`data_home`], of the app this process serves ([`app`]).
+pub fn data_dir() -> PathBuf {
+    data_home().join(app())
+}
+
 /// This app's state.json, of the app this process serves ([`app`]): as a
 /// window here keeps it (IDEAE_STATE for a run of its own).
 pub fn state_file() -> PathBuf {
     match std::env::var_os("IDEAE_STATE") {
         Some(path) => PathBuf::from(path),
-        None => data_home().join(app()).join("state.json"),
+        None => data_dir().join("state.json"),
     }
+}
+
+/// Where the state is, and what is kept next to it.
+pub fn state_dir() -> PathBuf {
+    state_file().parent().map(PathBuf::from).unwrap_or_else(data_dir)
 }
 
 /// [`runtime_dir`], made if missing, refused unless it is this user's and
@@ -120,15 +130,30 @@ pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-#[cfg(test)]
-mod tests {
-    /// Without the session's variables (ssh), the same folder as with them.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_sockets_folder_is_the_desktop_s_without_its_variables() {
-        let Some(tmp) = std::env::var_os(crate::test_tmp::WAS).or_else(|| std::env::var_os("TMPDIR")) else { return };
-        let with = std::path::PathBuf::from(tmp).join("x");
-        let canon = |p: &std::path::Path| std::fs::canonicalize(p.parent().unwrap()).unwrap();
-        assert_eq!(canon(&super::no_runtime_var("x")), canon(&with));
-    }
+/// FNV-1a: the same in every run and every build, for names that are
+/// found again later (a file, a socket), which std's hasher may not keep.
+pub fn stable_hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
+
+/// `{prefix}-{key}{ext}` in `dir`: a name of its own for each state (a
+/// run on a scratch IDEAE_STATE has its own daemon, its own window socket),
+/// `key` a stable hash of `of`. While one of the name std's hasher gave it
+/// before (of `before`) is there, that one: a window of a newer build still
+/// finds the daemon of an older one to take its terminals over, an agent
+/// that outlived a window the socket it was told, and every side of it
+/// agrees on the name.
+pub fn per_state(dir: &Path, prefix: &str, ext: &str, of: &[u8], before: impl std::hash::Hash) -> PathBuf {
+    use std::hash::Hasher as _;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    before.hash(&mut h);
+    let old = dir.join(format!("{prefix}-{:016x}{ext}", h.finish()));
+    // Windows has no socket there: the window's address is written beside its name.
+    if std::fs::symlink_metadata(&old).is_ok() || std::fs::symlink_metadata(old.with_extension("addr")).is_ok() {
+        return old;
+    }
+    dir.join(format!("{prefix}-{:016x}{ext}", stable_hash(of)))
+}
+
+#[cfg(test)]
+mod tests;

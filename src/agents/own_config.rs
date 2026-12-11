@@ -109,17 +109,7 @@ pub fn write_script(exe: &Path) -> std::io::Result<()> {
     if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
         return Ok(());
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
-    }
-    std::fs::rename(&tmp, &path)
+    ideae_core::fsx::write_atomic_as(&path, text.as_bytes(), ideae_core::fsx::Mode::Exec)
 }
 
 /// Reads whether each of these profiles' files has the hooks. Not for the
@@ -210,9 +200,7 @@ pub fn set(profile: &Profile, on: bool) -> Result<(), String> {
         if !text.is_empty() && !backup.exists() {
             let _ = std::fs::write(&backup, &text);
         }
-        let tmp = file.with_extension("ideae-tmp");
-        std::fs::write(&tmp, &new).map_err(|e| say(e.to_string()))?;
-        std::fs::rename(&tmp, &file).map_err(|e| say(e.to_string()))?;
+        ideae_core::fsx::write_atomic_as(&file, new.as_bytes(), ideae_core::fsx::Mode::Like).map_err(|e| say(e.to_string()))?;
     }
     note(&file, on);
     Ok(())

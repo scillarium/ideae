@@ -202,11 +202,12 @@ impl Workspace {
         let this = cx.weak_entity();
         let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
             let (a, b, another, stop) = (this.clone(), this.clone(), another.clone(), stop.clone());
-            menu.item(PopupMenuItem::new("Another variant…").on_click(move |_, window, cx| {
-                let _ = a.update(cx, |w, cx| w.another_variant_dialog(&another, window, cx));
+            let another_variant = crate::commands::TaskCommand::AnotherVariant;
+            menu.item(PopupMenuItem::new(another_variant.in_row(false)).on_click(move |_, window, cx| {
+                let _ = a.update(cx, |w, cx| w.task_command_at(&another, another_variant, window, cx));
             }))
-            .item(PopupMenuItem::new("Stop all").on_click(move |_, window, cx| {
-                let _ = b.update(cx, |w, cx| w.stop_group(&stop, window, cx));
+            .item(PopupMenuItem::new(crate::commands::sentence(crate::commands::GroupCommand::Stop.name())).on_click(move |_, window, cx| {
+                let _ = b.update(cx, |w, cx| w.group_command_at(&stop, crate::commands::GroupCommand::Stop, window, cx));
             }))
         };
         let cards = crate::style::look().cards;
@@ -270,13 +271,43 @@ impl Workspace {
     /// a click to its tab, × to close it.
     /// In Needs you (`waiting`), only those that ask something.
     /// `query`: the sidebar's search, lowercased.
+    /// What a question's row tells, in the list and the rail alike.
+    pub(super) fn question_facts(&self, pi: usize, ti: usize, q: &crate::state::QuestionState, cx: &App) -> QuestionFacts {
+        let t = &self.projects[pi].tasks[ti];
+        let v = t.live.view.as_ref().map(|view| view.read(cx));
+        let agent = v.and_then(|v| v.agent_of(crate::task::Who::Question(q.id)));
+        let asks = agent.is_some_and(|a| matches!(a.status, AgentStatus::NeedsInput(_)));
+        let works = agent.is_some_and(|a| a.status == AgentStatus::Working);
+        let asleep = v.is_none_or(|v| v.question_asleep(q.id));
+        // Asleep, what its agent last was is not what it is.
+        let glyph = agent.and_then(|a| task::status_glyph(&a.status, cx)).filter(|_| !asleep);
+        let doing = agent.and_then(|a| match &a.status {
+            AgentStatus::Working => a.doing.clone(),
+            AgentStatus::NeedsInput(message) => Some(message.clone()),
+            _ => None,
+        });
+        // Asked by a task's agent, for it: whose, when nothing else is to say.
+        let by = q.asked_by.as_ref().map(|by| match self.projects[pi].tasks.iter().find(|o| o.path == *by) {
+            Some(o) => format!("for {}", o.label()),
+            None => "for an agent".to_string(),
+        });
+        let state = if q.unread && !asks && !works {
+            Some("answered".to_string())
+        } else if !asks && !works && by.is_some() {
+            by
+        } else if asleep {
+            Some("asleep".to_string())
+        } else {
+            doing
+        };
+        QuestionFacts { asks, works, glyph, state }
+    }
+
     pub(super) fn render_questions(&self, mut list: Stateful<Div>, pi: usize, ti: usize, rows: QuestionRows, query: &str, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = &self.projects[pi].tasks[ti];
         // Searching: all of a task or a project it finds, else those it finds by their own name; closed ones
         // too, by their name, to open again.
         let all = query.is_empty() || self.projects[pi].name.to_lowercase().contains(query) || self.task_matches(pi, ti, query, cx);
-        // A paused task's are listed too: each goes on when it is opened.
-        let view = t.live.view.as_ref();
         let muted = cx.theme().muted_foreground;
         let front = self.front_row(pi, ti, cx);
         // Under its task's row, a step in.
@@ -284,13 +315,11 @@ impl Workspace {
         if nested {
             list = self.render_children(list, pi, ti, crate::task::Who::Main, cx);
         }
+        // A paused task's are listed too: each goes on when it is opened.
         for q in t.questions.iter().filter(|q| q.closed == 0 || (!query.is_empty() && q.title.to_lowercase().contains(query))) {
             let closed = q.closed != 0;
             let (n, path) = (q.id, t.path.clone());
-            let v = view.map(|view| view.read(cx));
-            let agent = v.and_then(|v| v.agent_of(crate::task::Who::Question(n)));
-            let asks = agent.is_some_and(|a| matches!(a.status, AgentStatus::NeedsInput(_)));
-            let works = agent.is_some_and(|a| a.status == AgentStatus::Working);
+            let QuestionFacts { asks, works, glyph, state } = self.question_facts(pi, ti, q, cx);
             let wanted = match rows {
                 QuestionRows::All => true,
                 QuestionRows::Asked => true,
@@ -300,30 +329,13 @@ impl Workspace {
             if !wanted || (closed && !nested) || !(all || q.title.to_lowercase().contains(query)) {
                 continue;
             }
-            let glyph = agent.and_then(|a| task::status_glyph(&a.status, cx));
-            let doing = agent.and_then(|a| match &a.status {
-                AgentStatus::Working => a.doing.clone(),
-                AgentStatus::NeedsInput(message) => Some(message.clone()),
-                _ => None,
-            });
-            // Asked by a task's agent, for it: whose, when nothing else is to say.
-            let by = q.asked_by.as_ref().map(|by| match self.projects[pi].tasks.iter().find(|o| o.path == *by) {
-                Some(o) => format!("for {}", o.label()),
-                None => "for an agent".to_string(),
-            });
             let doing = if closed {
                 Some(match ago(q.closed) {
                     when if when.is_empty() => "closed".to_string(),
                     when => format!("closed {when}"),
                 })
-            } else if q.unread && !asks && !works {
-                Some("answered".to_string())
-            } else if !asks && !works && by.is_some() {
-                by
-            } else if v.is_none_or(|v| v.question_asleep(n)) {
-                Some("asleep".to_string())
             } else {
-                doing
+                state
             };
             let in_hand = !closed && front == Some(crate::task::FrontRow::Question(n));
             let group = SharedString::from(format!("{}question-{}-{n}", match rows { QuestionRows::All | QuestionRows::Asked => "", QuestionRows::Needed => "waiting-", QuestionRows::Live => "folded-" }, t.path.display()));

@@ -43,7 +43,7 @@ fn folder() -> PathBuf {
 
 /// Its file by a hash of its address that stays the same from one build to the next (FNV-1a).
 fn file_of(href: &str) -> String {
-    let hash = href.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+    let hash = ideae_core::paths::stable_hash(href.as_bytes());
     format!("{hash:016x}")
 }
 

@@ -185,7 +185,7 @@ impl TaskView {
         let number = self.pr_threads.shown.number;
         // Renamed since the request's last commit: a thread on the old name is on the new one.
         let renamed: Rc<std::collections::BTreeMap<String, String>> = Rc::new(
-            self.diffs.uncommitted_diff
+            self.diffs.uncommitted.files
                 .iter()
                 .filter_map(|f| f.original_path().filter(|old| *old != f.path()).map(|old| (old.to_string(), f.path().to_string())))
                 .filter(|(old, _)| feedback.threads.iter().any(|t| t.path == *old))
@@ -442,10 +442,7 @@ const SUMMARY_CHARS: usize = 60;
 pub(super) fn thread_summary(thread: &crate::pr::Thread) -> String {
     let (who, text) = thread.comments.first().map(|(who, text)| (who.as_str(), text.as_str())).unwrap_or_default();
     let first = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
-    let mut shown: String = first.chars().take(SUMMARY_CHARS).collect();
-    if first.chars().nth(SUMMARY_CHARS).is_some() {
-        shown.push('…');
-    }
+    let shown = ideae_core::text::ellipsized(first, SUMMARY_CHARS);
     let more = if thread.comments.len() > 1 { format!(" · {}", thread.comments.len()) } else { String::new() };
     format!("💬 {who}: {shown}{more}")
 }
@@ -876,7 +873,7 @@ impl TaskView {
         // Its request there already: opened, nothing to ask.
         if tickets.is_empty() || self.pr.is_some() || !crate::state::with_settings(|s| s.tickets) {
             let text = self.request_text("none");
-            return self.run_action("PR", move |root| git::pull_request(&root, upstream, &text), true, window, cx);
+            return self.run_action("PR", move |root| git::pull_request(&root, upstream, &text), After::OpenLink, window, cx);
         }
         let first = crate::layers::of_root(&self.root).values.closes.clone();
         let chosen = std::rc::Rc::new(std::cell::RefCell::new(first));
@@ -902,7 +899,7 @@ impl TaskView {
                 let closes = chosen.borrow().clone();
                 let _ = view.update(cx, |t, cx| {
                     let text = t.request_text(&closes);
-                    t.run_action("PR", move |root| git::pull_request(&root, upstream, &text), true, window, cx)
+                    t.run_action("PR", move |root| git::pull_request(&root, upstream, &text), After::OpenLink, window, cx)
                 });
             };
             let make = std::rc::Rc::new(make);

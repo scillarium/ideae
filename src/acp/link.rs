@@ -12,7 +12,7 @@ pub fn host_program() -> Vec<String> {
     if let Some(program) = std::env::var("IDEAE_ACP_HOST").ok().and_then(|p| serde_json::from_str::<Vec<String>>(&p).ok()) {
         return program;
     }
-    let exe = crate::desktop::exe().unwrap_or_default();
+    let exe = ideae_core::paths::exe().unwrap_or_default();
     vec![exe.display().to_string(), "--acp-host".into()]
 }
 

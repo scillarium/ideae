@@ -13,9 +13,7 @@ diff --git a/ünï code.rs b/ünï code.rs\n--- a/ünï code.rs\n+++ b/ünï cod
 /// yet is all of it, added.
 #[test]
 fn a_whole_file_within_bounds_new_ones_too() {
-    let dir = std::env::temp_dir().join(format!("ideae-whole-file-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("whole-file");
     let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap().status.success(), "{args:?}");
     git(&["init", "-q", "-b", "main"]);
     let lines: String = (1..=40).map(|n| format!("{n}\n")).collect();
@@ -39,9 +37,7 @@ fn a_whole_file_within_bounds_new_ones_too() {
 /// to show (no prefixes, mnemonic ones, a textconv driver); a renamed file by its new name.
 #[test]
 fn changes_are_read_as_git_writes_them() {
-    let dir = std::env::temp_dir().join(format!("ideae-line-changes-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("line-changes");
     let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap().status.success(), "{args:?}");
     git(&["init", "-q", "-b", "main"]);
     let lines: String = (1..=20).map(|n| format!("{n}\n")).collect();

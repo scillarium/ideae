@@ -115,36 +115,7 @@ fn change_size(path: &Path, base: &str, mark: Option<u64>) -> (usize, usize, usi
     size
 }
 
-/// Something run for a group off the UI thread, whose output is shown:
-/// a check in a variant, the judge.
-#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
-pub enum RunState {
-    /// Its turn has not come: checks run one after another.
-    Waiting,
-    Running,
-    Passed,
-    /// With its exit code.
-    Failed(i32),
-    Stopped,
-}
-
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Run {
-    /// The command, for a check.
-    pub what: String,
-    pub state: RunState,
-    pub seconds: f32,
-    /// The end of what it printed: what its card shows.
-    pub output: String,
-    /// More of it, for the judge: a failing test is named above the end.
-    log: String,
-    /// For the judge: what its verdicts on this group took in all, and how
-    /// many it has given.
-    #[serde(default)]
-    pub tokens: u64,
-    #[serde(default)]
-    pub asked: u32,
-}
+pub use crate::state::{Run, RunState};
 
 /// The check that runs: its group, its process, and what drives it.
 pub struct Check {
@@ -543,21 +514,24 @@ impl Workspace {
         let links = crate::integrations::tickets::links_for_task(&title, &prompt, &crate::integrations::of_resolved(&p.resolved));
         for (branch, (variant, note)) in branches.iter().zip((1..).zip(notes)) {
             p.tasks.push(TaskEntry {
-                links: links.clone(),
-                links_read: true,
-                path: git::task_worktree_dir(&repo, branch),
-                branch: branch.clone(),
-                title: title.clone(),
-                last_active: created,
+                rec: crate::state::TaskRecord {
+                    links: links.clone(),
+                    links_read: true,
+                    path: git::task_worktree_dir(&repo, branch),
+                    branch: branch.clone(),
+                    title: title.clone(),
+                    last_active: created,
+                    group: group.clone(),
+                    variant,
+                    agent: super::agents_ui::pick_profile(agents.get(variant as usize - 1).map_or("", String::as_str)),
+                    choices: super::agents_ui::pick_choices(agents.get(variant as usize - 1).map_or("", String::as_str)),
+                    note,
+                    prompt: prompt.clone(),
+                    created,
+                    fresh: true,
+                    ..Default::default()
+                },
                 live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
-                group: group.clone(),
-                variant,
-                agent: super::agents_ui::pick_profile(agents.get(variant as usize - 1).map_or("", String::as_str)),
-                choices: super::agents_ui::pick_choices(agents.get(variant as usize - 1).map_or("", String::as_str)),
-                note,
-                prompt: prompt.clone(),
-                created,
-                fresh: true,
                 ..Default::default()
             });
         }
@@ -737,20 +711,23 @@ impl Workspace {
         self.projects[pi].tasks.insert(
             after,
             TaskEntry {
-                path: git::task_worktree_dir(&repo, &branch),
-                branch: branch.clone(),
-                title,
-                last_active: created,
+                rec: crate::state::TaskRecord {
+                    path: git::task_worktree_dir(&repo, &branch),
+                    branch: branch.clone(),
+                    title,
+                    last_active: created,
+                    group: group.clone(),
+                    variant,
+                    note,
+                    prompt,
+                    created,
+                    agent,
+                    links,
+                    links_read: true,
+                    fresh: true,
+                    ..Default::default()
+                },
                 live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
-                group: group.clone(),
-                variant,
-                note,
-                prompt,
-                created,
-                agent,
-                links,
-                links_read: true,
-                fresh: true,
                 ..Default::default()
             },
         );
@@ -798,22 +775,12 @@ impl Workspace {
     pub fn stop_group(&mut self, group: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (paths, group) = (self.member_paths(group), group.to_string());
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, paths, group) = (this.clone(), paths.clone(), group.clone());
-            dialog
-                .confirm()
-                .title("Stop every variant?")
-                .description("Their agents and terminals are stopped. The worktrees stay, with what is in them.")
-                .ok_text("Stop all")
-                .on_ok(move |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.stop_runs(&group, window, cx);
-                        for path in &paths {
-                            this.stop(path, window, cx);
-                        }
-                    });
-                    true
-                })
+        let ask = crate::dialogs::Ask::new("Stop every variant?", "Stop all", crate::dialogs::Danger::No).told("Their agents and terminals are stopped. The worktrees stay, with what is in them.");
+        crate::dialogs::confirm(window, cx, this, ask, move |this, window, cx| {
+            this.stop_runs(&group, window, cx);
+            for path in &paths {
+                this.stop(path, window, cx);
+            }
         });
     }
 
@@ -892,13 +859,8 @@ impl Workspace {
         };
         let this = cx.weak_entity();
         let (group, keep) = (group.to_string(), keep.map(Path::to_path_buf));
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, group, keep, pushed) = (this.clone(), group.clone(), keep.clone(), pushed_ones.clone());
-            dialog.confirm().title(title.clone()).description(lines.join("\n")).ok_text(ok.clone()).on_ok(move |_, window, cx| {
-                let _ = this.update(cx, |this, cx| this.settle_group(&group, keep.as_deref(), &pushed, window, cx));
-                true
-            })
-        });
+        let ask = crate::dialogs::Ask::new(title, ok, crate::dialogs::Danger::GoneForGood).told(lines.join("\n"));
+        crate::dialogs::confirm(window, cx, this, ask, move |this, window, cx| this.settle_group(&group, keep.as_deref(), &pushed_ones, window, cx));
     }
 
     /// `pushed`: the variants that stay whatever is kept, as the dialog said.
@@ -1857,11 +1819,7 @@ impl Workspace {
                     )
                 })
         });
-        let prompt: String = if head.prompt.chars().count() > 240 {
-            format!("{}…", head.prompt.chars().take(240).collect::<String>())
-        } else {
-            head.prompt.clone()
-        };
+        let prompt = ideae_core::text::ellipsized(&head.prompt, 240).into_owned();
         let mut about = vec![format!("{} variants", members.len()), self.projects[pi].name.clone()];
         // The judge's verdicts are part of what the task cost.
         let (judged, asked) = self.groups.judges.get(group).map_or((0, 0), |run| (run.tokens, run.asked));

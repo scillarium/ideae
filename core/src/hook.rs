@@ -58,7 +58,13 @@ pub fn worktree_added(payload: &Value) -> Option<String> {
     let command = payload["tool_input"]["command"].as_str()?;
     let mut here = PathBuf::from(payload["cwd"].as_str()?);
     for part in command.split(|c| matches!(c, '\n' | ';' | '|' | '&')) {
-        let words = shell_words(part);
+        // A word the shell makes (`cd $DIR`) leaves where it runs unknown; in another command, it does not matter.
+        let Some(words) = crate::shell::words(part) else {
+            if matches!(part.split_whitespace().next(), Some("cd" | "pushd" | "git")) {
+                return None;
+            }
+            continue;
+        };
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         match words.as_slice() {
             ["cd", dir] => here = here.join(dir),
@@ -97,32 +103,6 @@ pub fn as_git_lists(path: &Path) -> PathBuf {
     }
 }
 
-/// Words as a shell splits them, quotes taken off; enough for a command line.
-fn shell_words(line: &str) -> Vec<String> {
-    let (mut words, mut word, mut quote, mut any) = (Vec::new(), String::new(), None, false);
-    for c in line.chars() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), c) => word.push(c),
-            (None, '\'' | '"') => {
-                quote = Some(c);
-                any = true;
-            }
-            (None, c) if c.is_whitespace() => {
-                if any || !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
-                }
-                any = false;
-            }
-            (None, c) => word.push(c),
-        }
-    }
-    if any || !word.is_empty() {
-        words.push(word);
-    }
-    words
-}
-
 /// `a/./b/../c` as `a/c`, without asking the disk: the folder may not be there yet.
 fn normal(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -150,12 +130,10 @@ fn call_print(payload: &Value) -> Option<String> {
     Some(call_of(tool, &payload["tool_input"]))
 }
 
-/// A tool call's print: its name, a colon, a hash of its input.
+/// A tool call's print: its name, a colon, a hash of its input. The same
+/// in the window and in a hook run by ideae-server of another build.
 pub fn call_of(tool: &str, input: &Value) -> String {
-    use std::hash::{Hash as _, Hasher as _};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    input.to_string().hash(&mut hasher);
-    format!("{tool}:{:016x}", hasher.finish())
+    format!("{tool}:{:016x}", crate::paths::stable_hash(input.to_string().as_bytes()))
 }
 
 /// Whether a tool call waits for the user to answer.
@@ -410,9 +388,7 @@ fn ancestors() -> Vec<String> {
         let args = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
         let args: String = String::from_utf8_lossy(&args).replace('\0', " ").trim().chars().take(160).collect();
         chain.push(format!("{pid} {args}"));
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-        // After the command's name in parentheses: state, then the parent.
-        pid = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1)?.parse().ok()).unwrap_or(0);
+        pid = crate::procs::stat(pid as i32).map_or(0, |s| s.ppid as u32);
     }
     chain
 }
@@ -514,17 +490,7 @@ fn a_codex_subagent_s_turn_is_its_own() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let day = (now / 86_400) as i64;
     // As codex.rs names days.
-    let (y, m, d) = {
-        let z = day + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z - era * 146_097;
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 };
-        (yoe + era * 400 + i64::from(m <= 2), m, d)
-    };
+    let (y, m, d) = crate::time::civil(day);
     let dir = home.join(format!("sessions/{y:04}/{m:02}/{d:02}"));
     std::fs::create_dir_all(&dir).unwrap();
     let meta = |id: &str, parent: &str| json!({ "type": "session_meta", "payload": { "id": id, "source": { "subagent": { "thread_spawn": { "parent_thread_id": parent, "depth": 1, "agent_role": "worker" } } } } }).to_string() + "\n";

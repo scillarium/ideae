@@ -4,6 +4,7 @@
 //! pulled and built over the running binary, which the new-build notice then
 //! offers to restart into.
 
+use ideae_core::download::Fetch;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -47,15 +48,9 @@ fn suffix() -> &'static str {
 /// A newer release than this one, off the UI thread.
 pub fn newer() -> Option<Release> {
     let current = current()?;
-    let out = crate::procs::command("curl")
-        .args(["-fsSL", "--max-time", "20", "-H", "Accept: application/vnd.github+json"])
-        .arg(format!("https://api.github.com/repos/{}/releases?per_page=20", repo()?))
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let release = newest(&serde_json::from_slice(&out.stdout).ok()?)?;
+    let url = format!("https://api.github.com/repos/{}/releases?per_page=20", repo()?);
+    let bytes = Fetch::new(&url).within(20).header("Accept: application/vnd.github+json").bytes().ok()?;
+    let release = newest(&serde_json::from_slice(&bytes).ok()?)?;
     (release.tag.parse::<u64>().ok()? > current).then_some(release)
 }
 
@@ -108,16 +103,7 @@ pub fn server_release(target: crate::daemon::install::Target) -> Option<Result<P
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let part = dir.join(format!(".{name}.download"));
         let url = format!("https://github.com/{}/releases/download/{tag}/{name}", repo().ok_or("no repository")?);
-        let status = crate::procs::command("curl")
-            .args(["-fsSL", "--max-time", "300", "-o"])
-            .arg(&part)
-            .arg(&url)
-            .status()
-            .map_err(|e| format!("curl: {e}"))?;
-        if !status.success() {
-            let _ = std::fs::remove_file(&part);
-            return Err(format!("could not download {url}"));
-        }
+        Fetch::new(&url).within(300).to_file(&part)?;
         std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
         Ok(path.clone())
     };
@@ -126,17 +112,12 @@ pub fn server_release(target: crate::daemon::install::Target) -> Option<Result<P
 
 /// Downloads `release` and puts it in place of the running binary.
 pub fn install(release: &Release) -> Result<PathBuf, String> {
-    let exe = crate::desktop::exe().map_err(|e| e.to_string())?;
+    let exe = ideae_core::paths::exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().ok_or("no directory")?;
     let download = dir.join(format!(".{}.download", release.asset));
-    let status = crate::procs::command("curl")
-        .args(["-fsSL", "--max-time", "600", "-o"])
-        .arg(&download)
-        .arg(&release.url)
-        .status()
-        .map_err(|e| format!("curl: {e}"))?;
+    let fetched = Fetch::new(&release.url).within(600).to_file(&download);
     let size = std::fs::metadata(&download).map(|m| m.len()).unwrap_or(0);
-    if !status.success() || (release.size > 0 && size != release.size) {
+    if fetched.is_err() || (release.size > 0 && size != release.size) {
         let _ = std::fs::remove_file(&download);
         return Err(format!("the download failed ({size} of {} bytes)", release.size));
     }
@@ -255,7 +236,7 @@ pub fn rebuild(dir: &Path) -> Result<(), String> {
     }
     // The base that was counted, not whatever the branch tracks.
     git(dir, &["merge", "--ff-only", "--quiet", &base])?;
-    let exe = crate::desktop::exe().map_err(|e| e.to_string())?;
+    let exe = ideae_core::paths::exe().map_err(|e| e.to_string())?;
     let mut cargo = crate::procs::command("cargo");
     cargo.current_dir(dir).args(["build", "--release"]);
     if let Some(target) = target_dir(&exe) {
@@ -334,9 +315,7 @@ mod tests {
 
     #[test]
     fn a_checkout_off_its_main_branch_or_changed_is_not_pulled() {
-        let dir = std::env::temp_dir().join(format!("ideae-update-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::fresh("update");
         let d = dir.as_path();
         let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(d).args(args).output().unwrap().status.success(), "{args:?}");
         git(&["init", "-q", "-b", "main"]);

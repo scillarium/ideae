@@ -9,16 +9,14 @@ use std::path::Path;
 fn a_start_that_finds_both_changed_opens_and_tells(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("ideae-both-changed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("both-changed");
     // SAFETY: set before anything of the app reads them, under the lock the tests that set them share.
     unsafe {
         std::env::set_var("IDEAE_STATE", dir.join("state.json"));
         std::env::set_var("IDEAE_NO_DAEMON", "1");
     }
     let p = dir.join("p");
-    let main = state::TaskState { path: p.clone(), branch: "main".into(), main: true, title: "Older's".into(), ..Default::default() };
+    let main = state::TaskState { record: crate::state::TaskRecord { path: p.clone(), branch: "main".into(), main: true, title: "Older's".into(), ..Default::default() }, ..Default::default() };
     let saved = State { projects: vec![ProjectState { path: p.clone(), tasks: vec![main], ..Default::default() }], ..Default::default() };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
     let mut machine = ideae_core::store::migrate::from_state(&serde_json::to_value(&saved).unwrap()).unwrap();
@@ -52,17 +50,15 @@ fn a_start_that_finds_both_changed_opens_and_tells(cx: &mut gpui_kit::TestAppCon
 fn what_another_window_changed_shows_here(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("ideae-elsewhere-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("elsewhere");
     // SAFETY: set before anything of the app reads them, under the lock the tests that set them share.
     unsafe {
         std::env::set_var("IDEAE_STATE", dir.join("state.json"));
         std::env::set_var("IDEAE_NO_DAEMON", "1");
     }
     let p = dir.join("p");
-    let task = |name: &str, slot: u32| state::TaskState { path: dir.join(name), branch: name.into(), title: name.to_uppercase(), port_slot: slot, ..Default::default() };
-    let main = state::TaskState { path: p.clone(), branch: "main".into(), main: true, ..Default::default() };
+    let task = |name: &str, slot: u32| state::TaskState { record: crate::state::TaskRecord { path: dir.join(name), branch: name.into(), title: name.to_uppercase(), port_slot: slot, ..Default::default() }, ..Default::default() };
+    let main = state::TaskState { record: crate::state::TaskRecord { path: p.clone(), branch: "main".into(), main: true, ..Default::default() }, ..Default::default() };
     let saved = State { projects: vec![ProjectState { path: p.clone(), tasks: vec![main, task("a", 1), task("b", 2)], ..Default::default() }], ..Default::default() };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
     cx.update(|cx| {
@@ -155,7 +151,7 @@ fn what_another_window_changed_shows_here(cx: &mut gpui_kit::TestAppContext) {
         store.apply(2, Op::CreateTask { project: p.clone(), task: taken, after: None }).unwrap();
     });
     workspace.update(cx, |w, cx| {
-        let mut e = super::super::TaskEntry::of_saved(&state::TaskState { path: at("e"), branch: "e".into(), port_slot: 7, ..Default::default() });
+        let mut e = super::super::TaskEntry::of_saved(&state::TaskState { record: crate::state::TaskRecord { path: at("e"), branch: "e".into(), port_slot: 7, ..Default::default() }, ..Default::default() });
         e.title = "E".into();
         w.projects[0].tasks.push(e);
         w.save(cx);
@@ -177,4 +173,38 @@ fn what_another_window_changed_shows_here(cx: &mut gpui_kit::TestAppContext) {
         std::env::remove_var("IDEAE_NO_DAEMON");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every field of a project the store shares (not a window's own) is taken in when another window
+/// changes it: one added to `ProjectState` fails here until `take_in_changes` has its arm.
+#[test]
+fn a_project_s_shared_fields_are_all_taken_from_another_window() {
+    let full = ProjectState {
+        path: "/w/p".into(),
+        space: Some("Work".into()),
+        space_id: Some("s1".into()),
+        settings: crate::layers::Overrides { base: Some("develop".into()), ..Default::default() },
+        collapsed: true,
+        tasks: vec![state::TaskState::default()],
+        check: "make test".into(),
+        check_auto: true,
+        verdicts: Default::default(),
+        stale_verdicts: vec!["g".into()],
+        own: Some(Default::default()),
+        trusted: [("k".to_string(), true)].into(),
+        hints_off: vec!["h".into()],
+        agent: Some("claude".into()),
+        base: "develop".into(),
+        worktrees: "/w".into(),
+        lsp_off: true,
+        pr_off: true,
+        check_to_agent: 1,
+        made_by_agents: [("/w/x".into(), "/w/p".into())].into(),
+    };
+    let json = serde_json::to_value(&full).unwrap();
+    let window = ideae_core::store::migrate::PROJECT_WINDOW;
+    let mut shared: Vec<&str> = json.as_object().unwrap().keys().map(String::as_str).filter(|k| !window.contains(k) && !["path", "tasks"].contains(k)).collect();
+    shared.sort_unstable();
+    // The arms of `take_in_changes`' match on a project's fields.
+    assert_eq!(shared, ["check", "check_auto", "hints_off", "made_by_agents", "own", "settings", "stale_verdicts", "trusted", "verdicts"]);
 }

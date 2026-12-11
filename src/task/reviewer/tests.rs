@@ -18,11 +18,8 @@ use gpui_kit::{AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBou
 fn a_step_reads_by_itself_and_its_reviewer_s_findings_wait_to_be_kept(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-by-step-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
-    sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base");
+    let dir = crate::testing::fresh("by-step");
+    crate::testing::new_repo(&dir, "echo one > f.txt; git add f.txt; git commit -qm base");
     let repo = dir.join("repo").canonicalize().unwrap();
     // SAFETY: set before anything of the app reads them, one window at a time.
     unsafe {

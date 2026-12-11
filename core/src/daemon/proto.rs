@@ -403,12 +403,7 @@ pub fn socket_path() -> PathBuf {
 pub fn socket_for(state: Option<&std::ffi::OsStr>) -> PathBuf {
     let dir = crate::paths::runtime_dir();
     match state {
-        Some(state) => {
-            use std::hash::{Hash as _, Hasher as _};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            state.hash(&mut h);
-            dir.join(format!("daemon-{:016x}.sock", h.finish()))
-        }
+        Some(state) => crate::paths::per_state(&dir, "daemon", ".sock", state.as_encoded_bytes(), state),
         None => dir.join("daemon.sock"),
     }
 }

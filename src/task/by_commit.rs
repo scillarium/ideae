@@ -156,7 +156,7 @@ impl TaskView {
         if shown.tree.is_empty() {
             return;
         }
-        let all = !shown.keys.is_empty() && shown.keys.iter().all(|(path, hash)| shown.viewed.get(path) == Some(hash));
+        let all = !shown.diff.keys.is_empty() && shown.diff.keys.iter().all(|(path, hash)| shown.viewed.get(path) == Some(hash));
         if all {
             self.steps_view.branch_commits.done.insert(shown.tree.clone());
         } else {
@@ -174,8 +174,8 @@ impl ChangesView {
         let (list, body, viewed) = {
             let t = task.read(cx);
             let shown = &t.steps_view.commit_shown;
-            let viewed = shown.keys.iter().filter(|(path, hash)| shown.viewed.get(*path) == Some(*hash)).count();
-            (t.steps_view.branch_commits.list.clone(), t.steps_view.branch_commits.body.clone(), (shown.tree.clone(), viewed, shown.keys.len()))
+            let viewed = shown.diff.keys.iter().filter(|(path, hash)| shown.viewed.get(*path) == Some(*hash)).count();
+            (t.steps_view.branch_commits.list.clone(), t.steps_view.branch_commits.body.clone(), (shown.tree.clone(), viewed, shown.diff.keys.len()))
         };
         let n = list.len();
         let ix = self.commit.min(n.checked_sub(1)?);

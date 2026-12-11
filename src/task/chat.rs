@@ -715,7 +715,7 @@ impl ChatView {
                 .dropdown_menu(move |mut menu, _, _| {
                     for (at, prompt) in queued.iter().enumerate() {
                         let (view, prompt) = (view.clone(), prompt.clone());
-                        let short: String = prompt.lines().next().unwrap_or_default().chars().take(48).collect();
+                        let short = ideae_core::text::ellipsized(prompt.lines().next().unwrap_or_default(), 48).into_owned();
                         menu = menu.item(gpui_kit::component::menu::PopupMenuItem::new(format!("Change: {short}")).on_click(move |_, window, cx| {
                             let _ = view.update(cx, |this, cx| {
                                 this.send(ToHost::Take { at });
@@ -812,7 +812,7 @@ impl ChatView {
         let (ix, files) = self.restoring.clone()?;
         let theme = cx.theme();
         let what = match self.thread.entries.get(ix) {
-            Some(Entry::User { text }) => format!("Put the files back as they were before “{}”?", text.lines().next().unwrap_or_default().chars().take(60).collect::<String>()),
+            Some(Entry::User { text }) => format!("Put the files back as they were before “{}”?", ideae_core::text::ellipsized(text.lines().next().unwrap_or_default(), 60)),
             _ => "Undo: put the files back as they were before that?".to_string(),
         };
         let cancel = Button::new("chat-restore-cancel").xsmall().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {

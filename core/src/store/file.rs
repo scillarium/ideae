@@ -75,15 +75,17 @@ pub fn load(dir: &Path) -> Result<Option<Machine>, String> {
 pub fn save(dir: &Path, machine: &Machine) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let json = serde_json::to_vec_pretty(machine).map_err(std::io::Error::other)?;
-    let tmp = dir.join(format!("machine.json.tmp{}", std::process::id()));
-    {
-        let mut file = File::create(&tmp)?;
-        file.write_all(&json)?;
-    }
     let at = path(dir);
-    if at.exists() {
-        std::fs::rename(&at, backup(dir))?;
+    let tmp = crate::fsx::part_beside(&at);
+    let written = File::create(&tmp).and_then(|mut file| file.write_all(&json)).and_then(|()| {
+        if at.exists() {
+            std::fs::rename(&at, backup(dir))?;
+        }
+        std::fs::rename(&tmp, &at)
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, &at)
+    written
 
 }

@@ -4,70 +4,26 @@ use super::*;
 
 #[derive(Default)]
 pub struct TaskEntry {
-    pub path: PathBuf,
-    pub branch: String,
-    pub title: String,
-    /// The project's own worktree: one per project, never deleted.
-    pub main: bool,
-    pub starred: bool,
-    pub last_active: u64,
+    /// What is saved of it (`t.title` and the like through Deref).
+    pub rec: state::TaskRecord,
     /// The tabs to open when the task starts again.
     pub(super) session: TaskSession,
-    /// Ports of `.ideae.toml` services: base + 100 × this; 0 for main.
-    pub port_slot: u32,
-    /// One of several tries at the same task (variants.rs): the group
-    /// they share (empty for a task on its own), its number there, and
-    /// what its agent alone was told on top of the prompt.
-    pub group: String,
-    pub variant: u32,
-    pub note: String,
-    /// What the agent was told to start with, and when: Unix seconds.
-    pub prompt: String,
-    pub created: u64,
-    /// When its agent's latest turn ended. Not `last_active`, which a
-    /// look at the task moves too.
-    pub done_at: u64,
-    /// When it was last looked at: in view in the active window. What its
-    /// agent reported before stays out of Needs you after a restart.
-    pub seen_at: u64,
-    /// The commit a variant was made from: what its diff is counted against.
-    pub base: String,
-    /// The agent chosen when it was made, by profile id; empty for its
-    /// project's or the default.
-    pub agent: String,
-    /// A chat agent's choices for this task alone (a variant's model), by
-    /// the agent's option ids.
-    pub choices: Vec<(String, String)>,
-    /// Its agents' sessions; the last is the one it runs.
-    pub sessions: Vec<state::AgentSession>,
-    /// Questions asked aside of its agent, open and closed, and how many
-    /// it was ever asked (questions.rs).
-    pub questions: Vec<state::QuestionState>,
-    pub asked: u32,
-    /// Started by the agent of this task (crew.rs).
-    pub spawned_by: Option<PathBuf>,
-    /// Made this run and not started yet, or its latest session recorded
-    /// and not run: its agent starts a new session.
-    pub fresh: bool,
-    /// The archive it was restored from, and whether that one keeps work
-    /// it did not get back (archive.rs).
-    pub archive: String,
-    pub archive_keep: bool,
-    /// A deferred task come back on its own: when it is first opened, its
-    /// project's setup runs and its agent is told this (empty: nothing).
-    pub woke: Option<String>,
-    /// Its tickets, request and addresses (state::TaskLink), and whether a
-    /// task of before them had them read out of its prompt and branch.
-    pub links: Vec<state::TaskLink>,
-    pub links_read: bool,
-    /// On a colleague's request, not one of yours: to review or go on with.
-    pub review: bool,
-    /// A chat's (a task of no project, chats.rs): the space it was started
-    /// in, by id; none, and it is seen in All alone.
-    pub chat_space: Option<String>,
     /// What this run has of it and nothing saves: kept whole when another
     /// window changes what is saved (`take_saved`).
     pub live: TaskLive,
+}
+
+impl std::ops::Deref for TaskEntry {
+    type Target = state::TaskRecord;
+    fn deref(&self) -> &state::TaskRecord {
+        &self.rec
+    }
+}
+
+impl std::ops::DerefMut for TaskEntry {
+    fn deref_mut(&mut self) -> &mut state::TaskRecord {
+        &mut self.rec
+    }
 }
 
 #[derive(Default)]
@@ -108,58 +64,20 @@ pub struct TaskLive {
 impl TaskEntry {
     /// A task as it was saved (or as the store has it): not running.
     pub(super) fn of_saved(t: &state::TaskState) -> Self {
-        TaskEntry {
-                path: t.path.clone(),
-                branch: t.branch.clone(),
-                title: t.title.clone(),
-                main: t.main,
-                starred: t.starred,
-                last_active: t.last_active,
-                session: {
-                    let mut session = t.session.clone();
-                    if !t.open {
-                        session.pause_agent();
-                    }
-                    session
-                },
-                port_slot: t.port_slot,
-                group: t.group.clone(),
-                variant: t.variant,
-                note: t.note.clone(),
-                prompt: t.prompt.clone(),
-                created: t.created,
-                done_at: t.done_at,
-                seen_at: t.seen_at,
-                base: t.base.clone(),
-                live: TaskLive::default(),
-                agent: t.agent.clone(),
-                choices: t.choices.clone(),
-                sessions: t.sessions.clone(),
-                fresh: t.fresh,
-                archive: t.archive.clone(),
-                archive_keep: t.archive_keep,
-                woke: t.woke.clone(),
-                questions: t.questions.clone(),
-                asked: t.asked,
-                spawned_by: t.spawned_by.clone(),
-                links: t.links.clone(),
-                links_read: t.links_read,
-                review: t.review,
-                chat_space: t.chat_space.clone(),
-            }
+        let mut session = t.session.clone();
+        if !t.open {
+            session.pause_agent();
+        }
+        TaskEntry { rec: t.record.clone(), session, live: TaskLive::default() }
     }
 
     /// What a saved task (another window's, by way of the store) has of the
     /// machine's, over this one's; its tabs and what runs stay.
     pub(super) fn take_saved(&mut self, t: &state::TaskState) {
-        let mut again = Self::of_saved(t);
-        let mut session = std::mem::take(&mut self.session);
-        session.review = t.session.review.clone();
-        session.viewed = t.session.viewed.clone();
-        session.bookmarks = t.session.bookmarks.clone();
-        again.session = session;
-        again.live = std::mem::take(&mut self.live);
-        *self = again;
+        self.rec = t.record.clone();
+        self.session.review = t.session.review.clone();
+        self.session.viewed = t.session.viewed.clone();
+        self.session.bookmarks = t.session.bookmarks.clone();
     }
 
     /// In the state now: not one being made, restored or deleted, which the

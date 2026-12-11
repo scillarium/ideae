@@ -5,51 +5,22 @@
 //! (an estimate, marked ≈). A subscription's tokens cost nothing more.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead as _, Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 
+use ideae_core::jsonl::{Followed, Line};
 use serde::{Deserialize, Serialize};
 
 /// Bumped when what is read changes: an index of before is read again.
 const VERSION: u32 = 2;
-/// The tail of what was read, hashed: unchanged, a grown file is read on.
-const TAIL: u64 = 4096;
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
-#[serde(default)]
-pub struct Tokens {
-    pub input: u64,
-    pub cache_write: u64,
-    /// Of `cache_write`, what is kept an hour (Claude Code's): twice the input's price, not 1.25 times.
-    pub cache_write_1h: u64,
-    pub cache_read: u64,
-    pub output: u64,
-}
-
-impl Tokens {
-    /// What is shown: what the model read anew and wrote; reads of its cache are cheap and left out.
-    pub fn shown(&self) -> u64 {
-        self.input + self.cache_write + self.output
-    }
-
-    fn add(&mut self, other: &Tokens, sign: bool) {
-        let f = |a: &mut u64, b: u64| *a = if sign { *a + b } else { a.saturating_sub(b) };
-        f(&mut self.input, other.input);
-        f(&mut self.cache_write, other.cache_write);
-        f(&mut self.cache_write_1h, other.cache_write_1h);
-        f(&mut self.cache_read, other.cache_read);
-        f(&mut self.output, other.output);
-    }
-}
+pub use ideae_core::transcript::{FAST, Usage as Tokens};
 
 /// A transcript as last read.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Entry {
-    len: u64,
-    mtime: u64,
-    offset: u64,
-    tail: u64,
+    #[serde(flatten)]
+    file: Followed,
     /// An answer is written again as it grows: its last copy counts.
     last_id: String,
     last: (u32, String, Tokens),
@@ -63,30 +34,20 @@ impl Entry {
             return;
         }
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { return };
-        let message = &v["message"];
-        let u = &message["usage"];
-        if v["type"] != "assistant" || !u.is_object() {
-            return;
-        }
-        let Some(model) = message["model"].as_str().filter(|m| !m.starts_with('<')) else { return };
-        let n = |key: &str| u[key].as_u64().unwrap_or(0);
-        let cache_write_1h = u["cache_creation"]["ephemeral_1h_input_tokens"].as_u64().unwrap_or(0);
-        let tokens = Tokens { input: n("input_tokens"), cache_write: n("cache_creation_input_tokens"), cache_write_1h, cache_read: n("cache_read_input_tokens"), output: n("output_tokens") };
+        let Some(answer) = ideae_core::transcript::answer(&v) else { return };
         // Fast mode is priced apart: its answers counted as a model of their own.
-        let model = if u["speed"] == "fast" { format!("{model} {FAST}") } else { model.to_string() };
-        let model = model.as_str();
-        let Some(at) = v["timestamp"].as_str().and_then(crate::usage::epoch) else { return };
+        let (Some(model), Some(at)) = (answer.priced_as(), answer.at) else { return };
         let day = (at / 86_400) as u32;
-        let id = message["id"].as_str().unwrap_or_default();
-        if !id.is_empty() && id == self.last_id {
+        // Taken back where it was counted: another day, maybe.
+        if !answer.id.is_empty() && answer.id == self.last_id {
             let (d, m, before) = self.last.clone();
             if let Some(t) = self.days.get_mut(&d).and_then(|by| by.get_mut(&m)) {
-                t.add(&before, false);
+                t.take_back(&before);
             }
         }
-        self.days.entry(day).or_default().entry(model.to_string()).or_default().add(&tokens, true);
-        self.last_id = id.to_string();
-        self.last = (day, model.to_string(), tokens);
+        self.days.entry(day).or_default().entry(model.clone()).or_default().add(&answer.usage);
+        self.last_id = answer.id.to_string();
+        self.last = (day, model, answer.usage);
     }
 }
 
@@ -97,41 +58,13 @@ pub struct Index {
     pub files: BTreeMap<PathBuf, Entry>,
 }
 
-fn hash_tail(file: &mut std::fs::File, offset: u64) -> u64 {
-    let from = offset.saturating_sub(TAIL);
-    let mut bytes = vec![0; (offset - from) as usize];
-    if file.seek(std::io::SeekFrom::Start(from)).is_err() || file.read_exact(&mut bytes).is_err() {
-        return 0;
-    }
-    ideae_core::sessions::hash(&bytes)
-}
-
 fn read_on(path: &Path, entry: &mut Entry) -> std::io::Result<()> {
-    let mut file = std::fs::File::open(path)?;
-    let meta = file.metadata()?;
-    let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    if entry.len == meta.len() && entry.mtime == mtime {
-        return Ok(());
-    }
-    if meta.len() < entry.offset || hash_tail(&mut file, entry.offset) != entry.tail {
-        *entry = Entry::default();
-    }
-    file.seek(std::io::SeekFrom::Start(entry.offset))?;
-    let mut reader = std::io::BufReader::new(&mut file);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let read = reader.read_line(&mut line)?;
-        // A line still being written is read when it is whole.
-        if read == 0 || !line.ends_with('\n') {
-            break;
-        }
-        entry.offset += read as u64;
-        entry.line(line.trim_end());
-    }
-    drop(reader);
-    entry.tail = hash_tail(&mut file, entry.offset);
-    (entry.len, entry.mtime) = (meta.len(), mtime);
+    let mut file = entry.file;
+    file.read_on(path, |line| match line {
+        Line::Anew => *entry = Entry::default(),
+        Line::Whole(line) => entry.line(String::from_utf8_lossy(line).trim_end()),
+    })?;
+    entry.file = file;
     Ok(())
 }
 
@@ -147,14 +80,8 @@ pub fn update(file: &Path, transcripts: &[PathBuf]) -> Index {
             index.files.remove(path);
         }
     }
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     if let Ok(bytes) = serde_json::to_vec(&index) {
-        let tmp = file.with_extension("tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, file);
-        }
+        let _ = ideae_core::fsx::write_atomic(file, &bytes);
     }
     index
 }
@@ -199,8 +126,6 @@ pub fn price(model: &str) -> Option<Price> {
     TABLE.iter().find(|(part, ..)| model.contains(part)).map(|&(_, input, output, cache_read)| Price { input, output, cache_read })
 }
 
-/// What a model's answers in fast mode are named by, after its id.
-pub const FAST: &str = "fast";
 
 /// What `tokens` of `model` cost by the table; None when its price is not
 /// known. A write to the cache is 1.25 times the input's price for five
@@ -264,7 +189,7 @@ pub struct Charts {
 
 /// The date of a day since 1970: `2026-12-09`.
 pub fn date(day: u32) -> String {
-    crate::usage::stamp(u64::from(day) * 86_400).chars().take(10).collect()
+    ideae_core::time::day(i64::from(day) * 86_400)
 }
 
 pub fn tokens_label(n: f64) -> String {
@@ -321,8 +246,8 @@ pub fn charts(index: &Index, billing: impl Fn(&Path) -> Billing, reported: &[(u3
             let d = (day - first) as usize;
             for (model, t) in by {
                 tokens.entry(model.clone()).or_insert_with(|| vec![0.; n])[d] += t.shown() as f64;
-                kinds.entry(model.clone()).or_insert_with(|| vec![Tokens::default(); n])[d].add(t, true);
-                split.add(t, true);
+                kinds.entry(model.clone()).or_insert_with(|| vec![Tokens::default(); n])[d].add(t);
+                split.add(t);
                 match paid {
                     Billing::Subscription => subscription |= t.shown() > 0,
                     Billing::Tokens => {
@@ -350,7 +275,7 @@ pub fn charts(index: &Index, billing: impl Fn(&Path) -> Billing, reported: &[(u3
     // A day's tokens by model, each by kind.
     for (d, tip) in tokens.tips.iter_mut().enumerate() {
         let mut lines = vec![format!("{}: {}", date(first + d as u32), split_label(&kinds.values().fold(Tokens::default(), |mut all, days| {
-            all.add(&days[d], true);
+            all.add(&days[d]);
             all
         })))];
         lines.extend(kinds.iter().filter(|(_, days)| days[d] != Tokens::default()).map(|(model, days)| format!("{model}: {}", split_label(&days[d]))));
@@ -369,9 +294,7 @@ mod tests {
 
     #[test]
     fn tokens_are_counted_by_day_and_model_each_answer_once() {
-        let dir = std::env::temp_dir().join(format!("ideae-tokens-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::fresh("tokens");
         let (index_file, file) = (dir.join("i.json"), dir.join("s.jsonl"));
         let lines = [
             answer("m1", "claude-sonnet-4-6", "2026-12-08T10:00:00.000Z", 100, 10),
@@ -383,7 +306,7 @@ mod tests {
         std::fs::write(&file, lines.join("\n") + "\n").unwrap();
         let index = update(&index_file, std::slice::from_ref(&file));
         let days = &index.files[&file].days;
-        let day = (crate::usage::epoch("2026-12-08T00:00:00Z").unwrap() / 86_400) as u32;
+        let day = (ideae_core::time::epoch("2026-12-08T00:00:00Z").unwrap() / 86_400) as u32;
         assert_eq!(days[&day]["claude-sonnet-4-6"], Tokens { input: 100, cache_read: 1000, output: 50, ..Tokens::default() });
         assert_eq!(days[&day].len(), 1, "no synthetic model");
         // Grown: read on.

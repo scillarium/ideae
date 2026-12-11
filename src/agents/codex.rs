@@ -215,7 +215,7 @@ impl Rollout {
         let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else { return };
         let payload = &v["payload"];
         if plan {
-            if let Some(steps) = plan_of_line(&v) {
+            if let Some(steps) = ideae_core::plan::of_codex_line(&v) {
                 self.usage.plan = Some(steps);
             }
             return;
@@ -230,7 +230,7 @@ impl Rollout {
         if v["type"] != "event_msg" || payload["type"] != "token_count" {
             return;
         }
-        let at = v["timestamp"].as_str().and_then(crate::usage::epoch).unwrap_or(0);
+        let at = v["timestamp"].as_str().and_then(ideae_core::time::epoch).unwrap_or(0);
         let limits = limits_of(&payload["rate_limits"], at);
         if !limits.is_empty() {
             usage.limits = limits;
@@ -289,18 +289,6 @@ fn limits_of(v: &serde_json::Value, at: u64) -> Vec<crate::meter::Limit> {
             Some(crate::meter::Limit { name, used, resets: resets.unwrap_or(0) })
         })
         .collect()
-}
-
-/// The plan of a rollout's line, when it gives one: the update_plan call
-/// the model made (its arguments a JSON text: `plan`, each a `step` and its
-/// `status`), or the event Codex records of it.
-fn plan_of_line(v: &serde_json::Value) -> Option<Vec<(String, String)>> {
-    let payload = &v["payload"];
-    match (v["type"].as_str()?, payload["type"].as_str()?) {
-        ("response_item", "function_call") if payload["name"] == "update_plan" => crate::task::steps::plan_of(payload["arguments"].as_str()?),
-        ("event_msg", "plan_update") => crate::task::steps::plan_in(payload),
-        _ => None,
-    }
 }
 
 /// A whole rollout read at once: for tests.
@@ -397,8 +385,8 @@ mod tests {
 
     #[test]
     fn usage_of_a_rollout() {
-        let now = crate::usage::stamp(crate::state::now());
-        let old = crate::usage::stamp(crate::state::now() - 3 * 86_400);
+        let now = format!("{}.000Z", ideae_core::time::iso(crate::state::now() as i64));
+        let old = format!("{}.000Z", ideae_core::time::iso((crate::state::now() - 3 * 86_400) as i64));
         let count = |at: &str, input: u64, cached: u64, output: u64, last: u64| {
             format!(r#"{{"timestamp":"{at}","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{input},"cached_input_tokens":{cached},"output_tokens":{output},"reasoning_output_tokens":0,"total_tokens":0}},"last_token_usage":{{"input_tokens":{last},"cached_input_tokens":0,"output_tokens":5,"reasoning_output_tokens":0,"total_tokens":0}},"model_context_window":272000}},"rate_limits":null}}}}"#)
         };

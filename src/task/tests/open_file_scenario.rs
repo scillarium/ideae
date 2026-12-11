@@ -14,9 +14,7 @@ fn an_open_file_is_saved_and_follows_the_disk(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     // The task's terminal is real: its threads wake the app when they like.
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-open-file-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("open-file");
     let script = "git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base";
     assert!(std::process::Command::new("sh").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success());
     let repo = dir.join("repo").canonicalize().unwrap();
@@ -78,7 +76,7 @@ fn an_open_file_is_saved_and_follows_the_disk(cx: &mut TestAppContext) {
     refreshed(cx);
     task.update(cx, |t, _| {
         assert_eq!(t.diffs.files.len(), 1, "one changed file");
-        assert_eq!((t.diffs.uncommitted_diff.len(), t.diffs.uncommitted_lines.get("f.txt")), (1, Some(&1)));
+        assert_eq!((t.diffs.uncommitted.files.len(), t.diffs.uncommitted.lines.get("f.txt")), (1, Some(&1)));
     });
     // The Changes panel draws it: a list of rows of which those in view are laid out.
     cx.update_window(handle.into(), |_, window, cx| {
@@ -359,9 +357,7 @@ fn an_open_file_is_drawn_beside_its_text(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-drawn-file-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("drawn-file");
     let base = dir.join("repo");
     std::fs::create_dir_all(&base).unwrap();
     std::fs::write(base.join("a.md"), "# Title\n\ntext\n\n```mermaid\nflowchart LR\n  A --> B\n```\n").unwrap();
@@ -405,12 +401,7 @@ fn an_open_file_is_drawn_beside_its_text(cx: &mut TestAppContext) {
                 _ => None,
             })
         });
-        let file = task.update(cx, |t, cx| {
-            t.tabs.iter().find_map(|tab| match &tab.kind {
-                TabKind::File(f) if f.read(cx).path == path => Some(f.clone()),
-                _ => None,
-            })
-        }).or(file).expect("the file's tab");
+        let file = task.update(cx, |t, cx| t.file_view(&path, cx)).or(file).expect("the file's tab");
         cx.update_window(handle.into(), |_, _, cx| file.update(cx, |f, cx| f.set_look(look, cx))).unwrap();
         cx.run_until_parked();
         file

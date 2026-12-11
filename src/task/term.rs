@@ -269,14 +269,7 @@ impl TermView {
     }
 }
 
-/// Quoted for a shell only when it needs to be.
-pub(super) fn shell_quote(s: &str) -> String {
-    if s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+=:@,%".contains(c)) {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', r"'\''"))
-    }
-}
+pub(super) use ideae_core::shell::posix_if_needed as shell_quote;
 
 impl TaskView {
     pub(super) fn make_terminal(
@@ -378,11 +371,7 @@ impl TaskView {
             // A shell that exits (Ctrl+D, `exit`) takes its tab with it, as in a
             // terminal app; the agent's tab stays and shows the exit.
             TerminalEvent::Exited(_) => {
-                let ix = this.tabs.iter().position(|t| match &t.kind {
-                    TabKind::Terminal(v) => v.read(cx).state == *state,
-                    _ => false,
-                });
-                match ix.map(|ix| (ix, this.tabs[ix].agent)) {
+                match this.tab_of_terminal(state, cx).map(|ix| (ix, this.tabs[ix].agent)) {
                     Some((ix, None)) => {
                         // Its thread and what it kept of the screen go with the tab.
                         state.update(cx, |state, cx| state.close(cx));
@@ -400,10 +389,7 @@ impl TaskView {
             }
             // Claude Code that crashed or was killed sends no SessionEnd.
             TerminalEvent::ForegroundChanged => {
-                let ended = this.tabs.iter().find_map(|t| match &t.kind {
-                    TabKind::Terminal(v) if v.read(cx).state == *state && v.read(cx).agent_ended(cx) => t.agent,
-                    _ => None,
-                });
+                let ended = this.tab_of_terminal(state, cx).filter(|&ix| matches!(&this.tabs[ix].kind, TabKind::Terminal(v) if v.read(cx).agent_ended(cx))).and_then(|ix| this.tabs[ix].agent);
                 if let Some(agent) = ended.and_then(|who| this.agent_of_mut(who)).filter(|a| a.status != crate::agent::AgentStatus::Exited) {
                     agent.status = crate::agent::AgentStatus::Exited;
                     cx.emit(TaskEvent::Changed);
@@ -414,7 +400,7 @@ impl TaskView {
                 let title = state.read(cx).title().clone();
                 let mut of_agent = None;
                 let mut changed = false;
-                if let Some(tab) = this.tabs.iter_mut().find(|t| matches!(&t.kind, TabKind::Terminal(v) if v.read(cx).state == *state)) {
+                if let Some(tab) = this.tab_of_terminal(state, cx).map(|ix| &mut this.tabs[ix]) {
                     // Claude Code turns a mark before its title about every second while it
                     // works: each a frame of the whole window, the sidebar and every task's row.
                     changed = title_text(&tab.shown) != title_text(&title);

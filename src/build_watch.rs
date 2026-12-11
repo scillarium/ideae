@@ -49,7 +49,7 @@ pub struct BuildWatch {
 
 impl BuildWatch {
     pub fn new() -> Self {
-        let exe = crate::desktop::exe().ok();
+        let exe = ideae_core::paths::exe().ok();
         let running = exe.as_ref().and_then(stamp);
         Self { exe, last: running.clone(), running, probed: None, new: None }
     }
@@ -116,16 +116,7 @@ fn local(secs: i64) -> (i32, i32, i32, i32) {
 /// UTC; good enough for telling builds apart.
 #[cfg(not(unix))]
 fn local(secs: i64) -> (i32, i32, i32, i32) {
-    let days = secs.div_euclid(86400);
     let rest = secs.rem_euclid(86400);
-    // Civil date from days since 1970 (Howard Hinnant's algorithm).
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let (_, month, day) = ideae_core::time::civil(secs.div_euclid(86400));
     (day as i32, month as i32, (rest / 3600) as i32, (rest % 3600 / 60) as i32)
 }

@@ -122,10 +122,7 @@ fn old_archives_are_cleaned_up() {
 
 // Scripted with sh, which Windows lacks.
 #[cfg(unix)]
-fn sh(dir: &Path, script: &str) {
-    let ok = std::process::Command::new("sh").arg("-ec").arg(script).current_dir(dir).status().unwrap().success();
-    assert!(ok, "{script}");
-}
+use crate::testing::sh;
 
 /// A task with a Claude Code session (and a subagent's file), a commit
 /// on no remote, a changed file and a new binary one: archived, its
@@ -135,9 +132,7 @@ fn sh(dir: &Path, script: &str) {
 #[test]
 fn a_task_goes_into_an_archive_and_comes_back() {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("ideae-archive-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("archive");
     // SAFETY: under the lock the tests share; the chat's journal goes next to this state.
     unsafe { std::env::set_var("IDEAE_STATE", dir.join("state.json")) };
     sh(&dir, "git init -q --bare remote.git; git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t
@@ -286,9 +281,7 @@ fn a_task_goes_into_an_archive_and_comes_back() {
 #[cfg(unix)]
 #[test]
 fn a_chat_is_archived_with_its_files_not_its_git() {
-    let dir = std::env::temp_dir().join(format!("ideae-archive-chat-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("archive-chat");
     sh(&dir, "git init -q -b main chats; cd chats; git config user.email t@t; git config user.name t; git commit -q --allow-empty -m Chats
             git worktree add -q -b chat-1 ../chat-1; cd ../chat-1; mkdir notes; echo plan > notes/plan.md; echo x > committed.txt; git add committed.txt; git commit -qm 'by its agent'
             echo loose > run.sh; mkdir -p .ideae/out; echo r > .ideae/out/said.md");
@@ -322,11 +315,8 @@ fn a_chat_is_archived_with_its_files_not_its_git() {
 #[cfg(unix)]
 #[test]
 fn a_detached_task_s_own_branch_is_not_another_branch() {
-    let dir = std::env::temp_dir().join(format!("ideae-archive-detached-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    sh(&dir, "git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t
-            echo one > f; git add f; git commit -qm base
+    let dir = crate::testing::fresh("archive-detached");
+    crate::testing::new_repo(&dir, "echo one > f; git add f; git commit -qm base
             git worktree add -q -b task ../wt; cd ../wt; echo two >> f; git commit -qam mine; git checkout -q --detach");
     let wt = dir.join("wt");
     assert!(unpushed(&wt).is_empty(), "as before: the branch task has it");

@@ -16,13 +16,14 @@ mod rules;
 pub use rules::{Action, Context, Finding, Skill, findings};
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::jsonl::Line;
+
 /// Bumped when what is read changes: an index of before is read again.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 /// A result this long is one an agent should not have asked for whole.
 const BIG: usize = 50_000;
 /// The same call this many times in a row: going round.
@@ -31,8 +32,6 @@ const ROUND: u32 = 3;
 const KEPT: usize = 200;
 /// What of a prompt is kept.
 const SAID: usize = 400;
-/// The tail of what was read, hashed: unchanged, a grown file is read on.
-const TAIL: u64 = 4096;
 /// An index is kept under this size: the sessions written longest ago go.
 const MOST_BYTES: usize = 16 << 20;
 const MOST_FILES: usize = 600;
@@ -780,9 +779,8 @@ pub struct Reading {
     pub session: String,
     /// Calls by their id, with when they were made.
     pub open: BTreeMap<String, Open>,
-    /// Claude Code: the message whose usage was counted last (each of its
-    /// parts is a line of its own, with the same usage).
-    pub message: String,
+    /// Claude Code: the answer whose usage was counted last.
+    pub answer: crate::transcript::ByMessage,
     /// Codex: the totals its last count said.
     pub totals: Tokens,
     /// A chat: how many entries its thread has, the tool calls among them
@@ -832,11 +830,9 @@ pub fn read_line(kind: Kind, text: &str, reading: &mut Reading, out: &mut dyn Fn
 pub struct Entry {
     pub kind: Kind,
     pub of: Of,
-    pub len: u64,
-    pub mtime: u64,
-    /// Read up to here, and the hash of what is before it.
-    pub offset: u64,
-    pub tail: u64,
+    /// Read up to where, of the file as it was.
+    #[serde(flatten)]
+    pub file: crate::jsonl::Followed,
     pub reading: Reading,
     pub digest: Digest,
 }
@@ -853,10 +849,7 @@ pub struct Index {
     pub dropped_to: u64,
 }
 
-/// FNV-1a: the same in every run and build.
-pub fn hash(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
-}
+pub use crate::paths::stable_hash as hash;
 
 /// `path` relative to `cwd` when it is in it.
 pub fn relative(path: &str, cwd: &str) -> String {
@@ -976,18 +969,6 @@ pub fn skill_of_path(path: &str) -> Option<String> {
     (parent.ends_with("skills") && !name.is_empty()).then(|| name.to_string())
 }
 
-/// Seconds since 1970 of a time as transcripts write it (`2026-11-17T10:00:00.123Z`).
-pub fn epoch(time: &str) -> Option<u64> {
-    let number = |range: std::ops::Range<usize>| time.get(range)?.parse::<u64>().ok();
-    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
-    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
-    let year = if month <= 2 { year - 1 } else { year };
-    let (era, of_era) = (year / 400, year % 400);
-    let of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
-    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year;
-    Some((days.checked_sub(719_468)?) * 86_400 + hour * 3600 + minute * 60 + second)
-}
-
 /// The words of a prompt with what changes from one task to the next left
 /// out (code, addresses, paths, numbers, `#12`): none for a command, a
 /// prompt too short or too long to be an instruction said again.
@@ -1080,58 +1061,24 @@ fn mtime(meta: &std::fs::Metadata) -> u64 {
     meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
 }
 
-/// The hash of up to [`TAIL`] bytes before `offset`.
-fn tail_hash(file: &mut std::fs::File, offset: u64) -> u64 {
-    let from = offset.saturating_sub(TAIL);
-    let mut bytes = vec![0; (offset - from) as usize];
-    if file.seek(std::io::SeekFrom::Start(from)).is_err() || file.read_exact(&mut bytes).is_err() {
-        return 0;
-    }
-    hash(&bytes)
-}
-
-/// Whole lines of `reader`, each to `line` with the bytes it took; a line
-/// still being written is left for when it is whole.
-fn whole_lines(reader: &mut impl std::io::BufRead, mut line: impl FnMut(&str, u64)) -> std::io::Result<()> {
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        let read = reader.read_until(b'\n', &mut buf)?;
-        if read == 0 || buf.last() != Some(&b'\n') {
-            return Ok(());
-        }
-        line(String::from_utf8_lossy(&buf).trim_end(), read as u64);
-    }
-}
-
 /// A transcript read on from where it stopped, or from its start when what
 /// was read is not there any more as it was.
 fn read_on(t: &Transcript, entry: &mut Entry) -> std::io::Result<()> {
-    let mut file = std::fs::File::open(&t.path)?;
-    let meta = file.metadata()?;
-    let (len, modified) = (meta.len(), mtime(&meta));
-    if entry.len == len && entry.mtime == modified && entry.kind == t.kind && entry.of == t.of {
-        return Ok(());
-    }
-    if entry.kind != t.kind || entry.of != t.of || len < entry.offset || tail_hash(&mut file, entry.offset) != entry.tail {
+    if entry.kind != t.kind || entry.of != t.of {
         *entry = Entry { kind: t.kind, of: t.of, ..Entry::default() };
     }
+    let cwd = || t.cwd.as_ref().map(|c| c.display().to_string()).unwrap_or_default();
     if entry.reading.cwd.is_empty() {
-        if let Some(cwd) = &t.cwd {
-            entry.reading.cwd = cwd.display().to_string();
-        }
+        entry.reading.cwd = cwd();
     }
-    file.seek(std::io::SeekFrom::Start(entry.offset))?;
-    let mut reader = std::io::BufReader::new(&mut file);
-    let (reading, digest, offset) = (&mut entry.reading, &mut entry.digest, &mut entry.offset);
-    whole_lines(&mut reader, |line, read| {
-        *offset += read;
-        read_line(t.kind, line, reading, &mut |e| digest.take(e));
+    let Entry { file, reading, digest, .. } = entry;
+    file.read_on(&t.path, |line| match line {
+        Line::Anew => {
+            *reading = Reading { cwd: cwd(), ..Reading::default() };
+            *digest = Digest::default();
+        }
+        Line::Whole(line) => read_line(t.kind, String::from_utf8_lossy(line).trim_end(), reading, &mut |e| digest.take(e)),
     })?;
-    drop(reader);
-    entry.tail = tail_hash(&mut file, entry.offset);
-    entry.len = len;
-    entry.mtime = modified;
     Ok(())
 }
 
@@ -1143,8 +1090,8 @@ pub fn prompts_of(t: &Transcript) -> (String, Vec<(String, u64)>) {
     let mut prompts = Vec::new();
     if let Ok(file) = std::fs::File::open(&t.path) {
         let mut reader = std::io::BufReader::new(file);
-        let _ = whole_lines(&mut reader, |line, _| {
-            read_line(t.kind, line, &mut reading, &mut |e| match e {
+        let _ = crate::jsonl::whole_lines(&mut reader, |line, _| {
+            read_line(t.kind, String::from_utf8_lossy(line).trim_end(), &mut reading, &mut |e| match e {
                 Event::Prompt { text, at } => prompts.push((text, at)),
                 Event::Restart => prompts.clear(),
                 _ => {}
@@ -1181,7 +1128,7 @@ pub fn update(file: &Path, transcripts: &[Transcript]) -> Index {
     loop {
         if index.files.len() > MOST_FILES || bytes.len() > MOST_BYTES {
             // The oldest tenth goes, and it is measured again.
-            let mut by_age: Vec<(u64, PathBuf)> = index.files.iter().map(|(p, e)| (e.mtime, p.clone())).collect();
+            let mut by_age: Vec<(u64, PathBuf)> = index.files.iter().map(|(p, e)| (e.file.mtime, p.clone())).collect();
             by_age.sort();
             let over = index.files.len().saturating_sub(MOST_FILES).max(index.files.len() / 10).max(1);
             for (age, path) in by_age.into_iter().take(over) {
@@ -1194,13 +1141,7 @@ pub fn update(file: &Path, transcripts: &[Transcript]) -> Index {
             break;
         }
     }
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = file.with_extension("tmp");
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, file);
-    }
+    let _ = crate::fsx::write_atomic(file, &bytes);
     index
 }
 

@@ -57,41 +57,13 @@ impl Workspace {
     /// A task as it is saved: what it has, its tabs from its view when it runs.
     pub(super) fn task_state(&self, t: &TaskEntry, cx: &App) -> TaskState {
         TaskState {
-            path: t.path.clone(),
-            branch: t.branch.clone(),
-            title: t.title.clone(),
-            main: t.main,
-            starred: t.starred,
-            last_active: t.last_active,
+            record: t.rec.clone(),
             open: t.live.view.is_some() || self.restoring.contains(&t.path),
-            port_slot: t.port_slot,
             session: match &t.live.view {
                 Some(view) => view.read(cx).session(cx),
                 None => t.session.clone(),
             },
-            group: t.group.clone(),
-            variant: t.variant,
-            note: t.note.clone(),
-            prompt: t.prompt.clone(),
-            created: t.created,
-            done_at: t.done_at,
-            seen_at: t.seen_at,
-            base: t.base.clone(),
             check: self.groups.checks.get(&t.path).filter(|run| run.is_over()).cloned(),
-            agent: t.agent.clone(),
-            choices: t.choices.clone(),
-            sessions: t.sessions.clone(),
-            fresh: t.fresh,
-            archive: t.archive.clone(),
-            archive_keep: t.archive_keep,
-            woke: t.woke.clone(),
-            questions: t.questions.clone(),
-            asked: t.asked,
-            spawned_by: t.spawned_by.clone(),
-            links: t.links.clone(),
-            links_read: t.links_read,
-            review: t.review,
-            chat_space: t.chat_space.clone(),
         }
     }
 

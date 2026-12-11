@@ -7,9 +7,7 @@ use super::*;
 #[cfg(unix)]
 #[std::prelude::v1::test]
 fn a_profile_is_held_by_the_chrome_of_its_lock() {
-    let dir = std::env::temp_dir().join(format!("ideae-holder-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("holder-test");
     let sleep = crate::procs::which("sleep").unwrap();
     // A copy, named so to ps on every system (a link is its target's name on macOS).
     let chrome = dir.join("chrome-stand-in");
@@ -102,25 +100,6 @@ fn end(mut chrome: Arc<Chrome>) {
     // Still held by a page's thread: ended all the same, or it is left
     // running when the test is over, a gigabyte each time.
     chrome.close();
-}
-
-#[core::prelude::v1::test]
-fn the_port_of_an_address_and_where_it_is_written() {
-    let place = |url: &str| super::port_place(url).map(|(port, at, written)| (port, url.get(at).unwrap_or_default().to_string(), written));
-    assert_eq!(place("http://localhost:3000/a?b"), Some((3000, "3000".into(), true)));
-    assert_eq!(place("http://[::1]:8443"), Some((8443, "8443".into(), true)));
-    assert_eq!(place("http://localhost/x"), Some((80, String::new(), false)), "the scheme's own, where it would be written");
-    assert_eq!(super::port_place("http://localhost/x").unwrap().1, 16..16);
-    assert_eq!(place("https://example.com:3000/"), None, "not of this machine");
-}
-
-#[core::prelude::v1::test]
-fn addresses_of_this_machine() {
-    assert_eq!(local_address("http://localhost:3000/a?b").as_deref(), Some("localhost:3000"));
-    assert_eq!(local_address("http://0.0.0.0:8080").as_deref(), Some("127.0.0.1:8080"));
-    assert_eq!(local_address("http://app.localhost/").as_deref(), Some("localhost:80"));
-    assert_eq!(local_address("https://[::1]:8443/").as_deref(), Some("[::1]:8443"));
-    assert_eq!(local_address("https://example.com/"), None);
 }
 
 #[core::prelude::v1::test]
@@ -597,43 +576,11 @@ fn a_task_s_browser_wakes_when_called() {
 /// The sockets of `pid` and its children's that listen for a TCP connection.
 #[cfg(target_os = "linux")]
 fn listening(pid: u32) -> Vec<String> {
-    let mut pids = vec![pid];
-    let mut i = 0;
-    while i < pids.len() {
-        let parent = pids[i];
-        for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-            let stat = std::fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
-            // `pid (name) state ppid`: the name may hold spaces and parentheses.
-            let ppid = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1)?.parse::<u32>().ok());
-            if let (Some(ppid), Ok(child)) = (ppid, entry.file_name().to_string_lossy().parse::<u32>()) {
-                if ppid == parent && !pids.contains(&child) {
-                    pids.push(child);
-                }
-            }
-        }
-        i += 1;
-    }
-    let mut inodes = HashSet::new();
-    for pid in &pids {
-        for fd in std::fs::read_dir(format!("/proc/{pid}/fd")).into_iter().flatten().flatten() {
-            let link = std::fs::read_link(fd.path()).unwrap_or_default().display().to_string();
-            if let Some(inode) = link.strip_prefix("socket:[").and_then(|l| l.strip_suffix(']')) {
-                inodes.insert(inode.to_string());
-            }
-        }
-    }
+    use ideae_core::procs::table;
+    let pids: Vec<i32> = std::iter::once(pid as i32).chain(table::descendants(pid as i32)).collect();
     assert!(pids.len() > 1, "Chrome's processes found: {pids:?}");
-    let mut found = Vec::new();
-    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        for line in std::fs::read_to_string(table).unwrap_or_default().lines().skip(1) {
-            let cols: Vec<&str> = line.split_whitespace().collect();
-            // State 0A is LISTEN; the inode is the tenth column.
-            if cols.get(3) == Some(&"0A") && cols.get(9).is_some_and(|inode| inodes.contains(*inode)) {
-                found.push(line.to_string());
-            }
-        }
-    }
-    found
+    let inodes: HashSet<String> = pids.iter().flat_map(|&p| table::socket_inodes(p)).collect();
+    table::tcp_sockets().into_iter().filter(|s| s.listens() && inodes.contains(&s.inode)).map(|s| format!("{} {}", s.local, s.inode)).collect()
 }
 
 #[cfg(target_os = "macos")]

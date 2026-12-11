@@ -9,9 +9,7 @@ use gpui_kit::{AppContext as _, Bounds, Point, TestAppContext, WindowBounds, Win
 #[gpui_kit::test]
 fn a_request_s_task_takes_the_row_git_found_meanwhile(cx: &mut TestAppContext) {
     let _one = super::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("ideae-found-meanwhile-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("found-meanwhile");
     let ok = std::process::Command::new("bash")
         .arg("-ec")
         .arg("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base")
@@ -42,7 +40,7 @@ fn a_request_s_task_takes_the_row_git_found_meanwhile(cx: &mut TestAppContext) {
     let placeholder = crate::git::task_worktree_dir(&repo, "request-7.making-1");
     let path = crate::git::task_worktree_dir(&repo, "DEV-7");
     workspace.update(cx, |w, _| {
-        w.projects[0].tasks.push(TaskEntry { path: placeholder.clone(), title: "#7".into(), review: true, live: super::TaskLive { busy: Some("fetching #7…".into()), ..Default::default() }, ..Default::default() })
+        w.projects[0].tasks.push(TaskEntry { rec: crate::state::TaskRecord { path: placeholder.clone(), title: "#7".into(), review: true, ..Default::default() }, live: super::TaskLive { busy: Some("fetching #7…".into()), ..Default::default() }, ..Default::default() })
     });
     // Its worktree made, and the list's look at git before the task hears of it.
     let made = std::process::Command::new("git").arg("-C").arg(&repo).args(["worktree", "add", "-q", "-b", "DEV-7"]).arg(&path).status().unwrap().success();
@@ -72,9 +70,7 @@ fn a_request_s_task_takes_the_row_git_found_meanwhile(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_new_task_leaves_the_row_of_one_there(cx: &mut TestAppContext) {
     let _one = super::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("ideae-in-the-way-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::fresh("in-the-way");
     let ok = std::process::Command::new("bash")
         .arg("-ec")
         .arg("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base")
@@ -111,7 +107,7 @@ fn a_new_task_leaves_the_row_of_one_there(cx: &mut TestAppContext) {
         let tasks = &mut w.projects[0].tasks;
         match tasks.iter_mut().find(|t| t.path == path) {
             Some(t) => t.title = "DEV-7 paused".into(),
-            None => tasks.push(TaskEntry { path: path.clone(), branch: "DEV-7".into(), title: "DEV-7 paused".into(), ..Default::default() }),
+            None => tasks.push(TaskEntry { rec: crate::state::TaskRecord { path: path.clone(), branch: "DEV-7".into(), title: "DEV-7 paused".into(), ..Default::default() }, ..Default::default() }),
         }
     });
     cx.update_window(handle.into(), |_, window, cx| {
@@ -130,7 +126,7 @@ fn a_new_task_leaves_the_row_of_one_there(cx: &mut TestAppContext) {
     assert_eq!(rows(cx), [("DEV-7 paused".to_string(), false)], "failed: its own row gone, the other kept");
     // One made at its path anyway (by an older build) and failed: its row goes, not the other.
     workspace.update(cx, |w, _| {
-        w.projects[0].tasks.push(TaskEntry { path: path.clone(), branch: "DEV-7".into(), title: "DEV-7".into(), live: super::TaskLive { busy: Some("creating…".into()), ..Default::default() }, ..Default::default() });
+        w.projects[0].tasks.push(TaskEntry { rec: crate::state::TaskRecord { path: path.clone(), branch: "DEV-7".into(), title: "DEV-7".into(), ..Default::default() }, live: super::TaskLive { busy: Some("creating…".into()), ..Default::default() }, ..Default::default() });
         w.drop_unmade(&path);
     });
     assert_eq!(rows(cx), [("DEV-7 paused".to_string(), false)]);

@@ -243,7 +243,7 @@ fn view_text(sent: &Sent, view: View) -> (String, &'static str) {
 
 /// A request as a curl command: to send it from a terminal, or to pass it on.
 fn as_curl(ready: &Ready) -> String {
-    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let quote = ideae_core::shell::posix;
     let mut command = format!("curl -X {} {}", ready.method, quote(&ready.url));
     for (name, value) in &ready.headers {
         command.push_str(&format!(" \\\n  -H {}", quote(&format!("{name}: {value}"))));
@@ -841,10 +841,7 @@ impl TaskView {
         });
         let path = self.root.join("imported.http");
         // Open with edits not saved, the file on disk is not the one to add to.
-        let open = self.tabs.iter().find_map(|tab| match &tab.kind {
-            TabKind::File(file) if file.read(cx).path == path => Some(file.clone()),
-            _ => None,
-        });
+        let open = self.file_view(&path, cx);
         if let Some(file) = open {
             file.update(cx, |file, cx| file.paste_curl(window, cx));
             return self.open_file(path, 0, window, cx);

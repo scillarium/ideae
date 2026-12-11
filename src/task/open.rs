@@ -89,6 +89,19 @@ impl TaskView {
         })
     }
 
+    /// The text tab of the file at `path`, open.
+    pub(super) fn text_tab(&self, path: &std::path::Path, cx: &App) -> Option<usize> {
+        self.tabs.iter().position(|t| matches!(&t.kind, TabKind::File(f) if f.read(cx).path == path))
+    }
+
+    /// The open file at `path`, as text.
+    pub(super) fn file_view(&self, path: &std::path::Path, cx: &App) -> Option<Entity<FileView>> {
+        self.tabs.iter().find_map(|t| match &t.kind {
+            TabKind::File(f) if f.read(cx).path == path => Some(f.clone()),
+            _ => None,
+        })
+    }
+
     fn then_tab(&mut self, path: &PathBuf, then: impl FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>), window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.file_tab(path, cx) {
             then(self, ix, window, cx);
@@ -470,7 +483,7 @@ impl TaskView {
             .file_states
             .keys()
             .map(String::as_str)
-            .chain(self.diffs.branch_diff.iter().map(|f| f.path().as_ref()))
+            .chain(self.diffs.branch.files.iter().map(|f| f.path().as_ref()))
             .map(std::path::Path::new)
             .filter(|path| kinds.insert(path.extension().or(path.file_name())))
             .map(|path| self.root.join(path))

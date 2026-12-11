@@ -6,7 +6,7 @@ use std::{path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 use gpui_kit::component::{
     ActiveTheme as _, IndexPath, Selectable as _, Sizable as _, StyledExt as _, WindowExt as _,
     button::ButtonVariants as _,
-    command::{Command, CommandGroup, CommandItem, CommandState},
+    command::{CommandGroup, CommandItem, CommandState},
     h_flex, v_flex,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
@@ -132,10 +132,15 @@ const PREVIEW_BELOW: u32 = 7;
 /// A file larger is not read for a preview.
 const PREVIEW_MOST: u64 = 8 << 20;
 
-thread_local! {
-    /// The title and the taker of the list being opened: on their way from
-    /// `open_pick` into the finder it makes.
-    static PICK: std::cell::RefCell<Option<(String, Picked)>> = const { std::cell::RefCell::new(None) };
+/// What a finder is opened on.
+enum Source {
+    /// The project's files, by name or (Grep) by their text, `query` searched at once.
+    Files { kind: FinderKind, files: Arc<Vec<String>>, query: String },
+    /// A fixed list of places.
+    Hits(Vec<Hit>),
+    Places { title: String, sections: Vec<Section> },
+    Symbols(SymbolSource),
+    Pick { title: String, items: Vec<Hit>, picked: Picked },
 }
 
 const FILE_LIMIT: usize = 100;
@@ -150,18 +155,18 @@ impl Finder {
         window: &mut Window,
         cx: &mut App,
     ) {
-        Self::open_with(kind, root, files, Vec::new(), task, window, cx)
+        Self::open_inner(Source::Files { kind, files, query: String::new() }, root, task, window, cx)
     }
 
     /// Find in files with `query` searched for at once: the text selected
     /// where it was asked from.
     pub fn open_grep(root: PathBuf, files: Arc<Vec<String>>, query: String, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut App) {
-        Self::open_inner(FinderKind::Grep, root, files, Vec::new(), Vec::new(), String::new(), None, query, task, window, cx)
+        Self::open_inner(Source::Files { kind: FinderKind::Grep, files, query }, root, task, window, cx)
     }
 
     /// A fixed list of places to choose from (several definitions of a name).
     pub fn open_hits(root: PathBuf, hits: Vec<Hit>, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut App) {
-        Self::open_with(FinderKind::Outline, root, Arc::default(), hits, task, window, cx)
+        Self::open_inner(Source::Hits(hits), root, task, window, cx)
     }
 
     /// Places under headings (Ctrl+Alt+B: implementations, then usages,
@@ -169,7 +174,7 @@ impl Finder {
     /// left out.
     pub fn open_places(root: PathBuf, title: String, sections: Vec<Section>, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut App) {
         let sections = sections.into_iter().filter(|s| !s.hits.is_empty()).collect();
-        Self::open_inner(FinderKind::Places, root, Arc::default(), Vec::new(), sections, title, None, String::new(), task, window, cx)
+        Self::open_inner(Source::Places { title, sections }, root, task, window, cx)
     }
 
     /// The outline of `path`, from items already extracted.
@@ -188,31 +193,18 @@ impl Finder {
                 Hit { path: path.clone(), line: i.line + 1, col: 0, text, ranges: Vec::new() }
             })
             .collect();
-        Self::open_with(FinderKind::Outline, root, Arc::default(), hits, task, window, cx)
+        Self::open_inner(Source::Hits(hits), root, task, window, cx)
     }
 
     /// Go to a class, a function, a type anywhere in the project.
     pub fn open_symbols(root: PathBuf, symbols: SymbolSource, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut App) {
-        Self::open_inner(FinderKind::Symbols, root, Arc::default(), Vec::new(), Vec::new(), String::new(), Some(symbols), String::new(), task, window, cx)
+        Self::open_inner(Source::Symbols(symbols), root, task, window, cx)
     }
 
     /// One of `items` to choose, each a name with `DETAIL` and what it is;
     /// `picked` gets the `path` of the one chosen.
     pub fn open_pick(title: String, root: PathBuf, items: Vec<Hit>, picked: Picked, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut App) {
-        PICK.with(|pick| *pick.borrow_mut() = Some((title, picked)));
-        Self::open_inner(FinderKind::Pick, root, Arc::default(), items, Vec::new(), String::new(), None, String::new(), task, window, cx)
-    }
-
-    fn open_with(
-        kind: FinderKind,
-        root: PathBuf,
-        files: Arc<Vec<String>>,
-        outline: Vec<Hit>,
-        task: WeakEntity<TaskView>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        Self::open_inner(kind, root, files, outline, Vec::new(), String::new(), None, String::new(), task, window, cx)
+        Self::open_inner(Source::Pick { title, items, picked }, root, task, window, cx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -250,20 +242,14 @@ impl Finder {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn open_inner(
-        kind: FinderKind,
-        root: PathBuf,
-        files: Arc<Vec<String>>,
-        outline: Vec<Hit>,
-        sections: Vec<Section>,
-        title: String,
-        symbols: Option<SymbolSource>,
-        query: String,
-        task: WeakEntity<TaskView>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    fn open_inner(source: Source, root: PathBuf, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut App) {
+        let (kind, (files, outline, sections, title, symbols, query, picked)) = match source {
+            Source::Files { kind, files, query } => (kind, (files, Vec::new(), Vec::new(), String::new(), None, query, None)),
+            Source::Hits(hits) => (FinderKind::Outline, (Arc::default(), hits, Vec::new(), String::new(), None, String::new(), None)),
+            Source::Places { title, sections } => (FinderKind::Places, (Arc::default(), Vec::new(), sections, title, None, String::new(), None)),
+            Source::Symbols(symbols) => (FinderKind::Symbols, (Arc::default(), Vec::new(), Vec::new(), String::new(), Some(symbols), String::new(), None)),
+            Source::Pick { title, items, picked } => (FinderKind::Pick, (Arc::default(), items, Vec::new(), String::new(), None, String::new(), Some((title, picked)))),
+        };
         let command = cx.new(|cx| CommandState::new(window, cx));
         if !query.is_empty() {
             command.update(cx, |c, cx| {
@@ -271,11 +257,7 @@ impl Finder {
                 c.select_query(window, cx);
             });
         }
-        let finder = cx.new(|_| Finder::new(kind, root, files, outline, sections, symbols, task));
-        if kind == FinderKind::Pick {
-            let picked = PICK.with(|pick| pick.borrow_mut().take());
-            finder.update(cx, |f, _| f.picked = picked);
-        }
+        let finder = cx.new(|_| Finder { picked, ..Finder::new(kind, root, files, outline, sections, symbols, task) });
         if kind == FinderKind::Grep {
             use gpui_kit::component::input::{InputEvent, InputState};
             let mask = cx.new(|cx| InputState::new(window, cx).placeholder("*.rs, src/**, !*_test.go"));
@@ -297,171 +279,159 @@ impl Finder {
         }
         finder.update(cx, |f, cx| f.query(&query, cx));
 
-        let focused = Rc::new(std::cell::Cell::new(false));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let finder = finder.clone();
-            let command = command.clone();
-            let focused = focused.clone();
-            let title = title.clone();
-            dialog.close_button(false).p_0().w(px(720.)).content(move |content, window, cx| {
-                if !focused.replace(true) {
-                    let command = command.clone();
-                    window.defer(cx, move |window, cx| command.read(cx).focus_handle(cx).focus(window, cx));
+        crate::command_dialog::open(command, 720., window, cx, move |content, command, _, cx| {
+            let (kind, hits, shown, pick_title) = {
+                let f = finder.read(cx);
+                (f.kind, f.hits.clone(), f.shown.clone(), f.picked.as_ref().map(|(title, _)| title.clone()).unwrap_or_default())
+            };
+            let mut palette = crate::command_dialog::list(
+                command,
+                match kind {
+                    FinderKind::Files => "Go to file…".to_string(),
+                    FinderKind::Grep => "Find in files…".to_string(),
+                    FinderKind::Outline => "Go to declaration…".to_string(),
+                    FinderKind::Places => title.clone(),
+                    FinderKind::Symbols => "Go to class, function, type…".to_string(),
+                    FinderKind::Pick => pick_title,
+                },
+                420.,
+            );
+            if kind == FinderKind::Grep {
+                // A group a file: its path once, its lines under it; the tests' files under a title.
+                let tests_from = finder.read(cx).tests_from.clone();
+                let mut rest = &hits[..];
+                for &count in shown.iter() {
+                    if let Some((from, title)) = &tests_from
+                        && hits.len() - rest.len() == *from
+                    {
+                        palette = palette.title(title.clone());
+                    }
+                    let (these, after) = rest.split_at(count.min(rest.len()));
+                    rest = after;
+                    let Some(first) = these.first() else { continue };
+                    // The file's name first: a long folder gives way, not it.
+                    let label = match first.path.rsplit_once('/') {
+                        Some((dir, name)) => format!("{name}   {dir}"),
+                        None => first.path.clone(),
+                    };
+                    palette = palette.group(CommandGroup::new().label(label).items(these.iter().map(|hit| item(hit, kind))));
                 }
-                let (kind, hits, shown, pick_title) = {
+            } else if kind == FinderKind::Places {
+                let (sections, colors) = {
                     let f = finder.read(cx);
-                    (f.kind, f.hits.clone(), f.shown.clone(), f.picked.as_ref().map(|(title, _)| title.clone()).unwrap_or_default())
+                    (f.sections.clone(), f.row_colors.clone())
                 };
-                let mut palette = Command::new(&command)
-                    .bordered(false)
-                    .filterable(false)
-                    .placeholder(match kind {
-                        FinderKind::Files => "Go to file…".to_string(),
-                        FinderKind::Grep => "Find in files…".to_string(),
-                        FinderKind::Outline => "Go to declaration…".to_string(),
-                        FinderKind::Places => title.clone(),
-                        FinderKind::Symbols => "Go to class, function, type…".to_string(),
-                        FinderKind::Pick => pick_title,
-                    })
-                    // The list's height follows what it holds, up to this.
-                    .max_h(px(420.));
-                if kind == FinderKind::Grep {
-                    // A group a file: its path once, its lines under it; the tests' files under a title.
-                    let tests_from = finder.read(cx).tests_from.clone();
-                    let mut rest = &hits[..];
-                    for &count in shown.iter() {
-                        if let Some((from, title)) = &tests_from
-                            && hits.len() - rest.len() == *from
-                        {
-                            palette = palette.title(title.clone());
-                        }
-                        let (these, after) = rest.split_at(count.min(rest.len()));
-                        rest = after;
-                        let Some(first) = these.first() else { continue };
-                        // The file's name first: a long folder gives way, not it.
-                        let label = match first.path.rsplit_once('/') {
-                            Some((dir, name)) => format!("{name}   {dir}"),
-                            None => first.path.clone(),
-                        };
-                        palette = palette.group(CommandGroup::new().label(label).items(these.iter().map(|hit| item(hit, kind))));
-                    }
-                } else if kind == FinderKind::Places {
-                    let (sections, colors) = {
-                        let f = finder.read(cx);
-                        (f.sections.clone(), f.row_colors.clone())
-                    };
-                    let colors_of = |hit: &Hit| {
-                        let key = (hit.path.as_str(), hit.line);
-                        colors.binary_search_by(|((path, line), _)| (path.as_str(), *line).cmp(&key)).ok().map(|ix| colors[ix].1.clone())
-                    };
-                    let mut rest = &hits[..];
-                    for (section, &count) in sections.iter().zip(shown.iter()) {
-                        let (these, after) = rest.split_at(count.min(rest.len()));
-                        rest = after;
-                        // Every section stays, even when the query empties it:
-                        // the confirmed index names the section by position.
-                        palette = palette.group(
-                            CommandGroup::new()
-                                .label(format!("{} ({})", section.heading, section.hits.len()))
-                                .items(these.iter().map(|hit| item_colored(hit, kind, colors_of(hit)))),
-                        );
-                    }
-                } else {
-                    palette = palette.items(hits.iter().map(|hit| item(hit, kind)));
+                let colors_of = |hit: &Hit| {
+                    let key = (hit.path.as_str(), hit.line);
+                    colors.binary_search_by(|((path, line), _)| (path.as_str(), *line).cmp(&key)).ok().map(|ix| colors[ix].1.clone())
+                };
+                let mut rest = &hits[..];
+                for (section, &count) in sections.iter().zip(shown.iter()) {
+                    let (these, after) = rest.split_at(count.min(rest.len()));
+                    rest = after;
+                    // Every section stays, even when the query empties it:
+                    // the confirmed index names the section by position.
+                    palette = palette.group(
+                        CommandGroup::new()
+                            .label(format!("{} ({})", section.heading, section.hits.len()))
+                            .items(these.iter().map(|hit| item_colored(hit, kind, colors_of(hit)))),
+                    );
                 }
-                let query_owner = finder.clone();
-                let confirm_owner = finder.clone();
-                if kind == FinderKind::Grep {
-                    let options = finder.clone();
-                    palette = palette.footer(move |_, _, cx| {
-                        let f = options.read(cx);
-                        let (regex, mask) = (f.regex, f.mask.clone());
-                        let told = if f.searching { SharedString::from("Searching…") } else { f.told.clone() };
-                        let toggle = options.clone();
-                        h_flex()
-                            .gap_2()
-                            .px_3()
-                            .py_1p5()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(
-                                div()
-                                    .id("grep-mask-hint")
-                                    .child("Files")
-                                    .tooltip(|window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(
-                                            "Globs, as rg -g: *.rs for Rust files, src/** for a folder, ! before one leaves those out. Commas between them.",
-                                        )
-                                        .build(window, cx)
-                                    }),
-                            )
-                            .children(mask.map(|m| div().w(px(240.)).child(gpui_kit::component::input::Input::new(&m).small())))
-                            .child(div().flex_1().min_w_0().truncate().text_right().child(told))
-                            .child(
-                                gpui_kit::component::button::Button::new("grep-regex")
-                                    .xsmall()
-                                    .ghost()
-                                    .label(".* Regex")
-                                    .selected(regex)
-                                    .tooltip("The query as a regular expression")
-                                    .on_click(move |_, _, cx| {
-                                        toggle.update(cx, |f, cx| {
-                                            f.regex = !f.regex;
-                                            let query = f.last_query.clone();
-                                            f.query(&query, cx);
-                                        })
-                                    }),
-                            )
-                    });
-                }
-                if kind == FinderKind::Places && finder.read(cx).sections.iter().any(|s| s.tests) {
-                    let toggle = finder.clone();
-                    palette = palette.footer(move |_, _, cx| {
-                        let toggle = toggle.clone();
-                        h_flex()
-                            .px_3()
-                            .py_1p5()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .justify_end()
-                            .child(
-                                gpui_kit::component::button::Button::new("places-tests")
-                                    .xsmall()
-                                    .ghost()
-                                    .label("Tests")
-                                    .selected(crate::state::with_settings(|s| s.places_tests))
-                                    .tooltip("Places in tests listed too, under their own headings")
-                                    .on_click(move |_, _, cx| {
-                                        let mut settings = crate::state::settings();
-                                        settings.places_tests = !settings.places_tests;
-                                        crate::state::set_settings(settings);
-                                        toggle.update(cx, |f, cx| {
-                                            let query = f.last_query.clone();
-                                            f.query(&query, cx);
-                                        })
-                                    }),
-                            )
-                    });
-                }
-                let select_owner = finder.clone();
-                let preview = finder.read(cx).preview.clone();
-                content
-                    .child(
-                        palette
-                            .on_query(move |query, _, cx| {
-                                let _ = query_owner.update(cx, |f, cx| f.query(query, cx));
-                            })
-                            .on_select(move |index, _, cx| {
-                                let _ = select_owner.update(cx, |f, cx| f.preview_row(index, cx));
-                            })
-                            .on_confirm(move |index, window, cx| {
-                                let _ = confirm_owner.update(cx, |f, cx| f.confirm(index, window, cx));
-                            }),
-                    )
-                    .when_some(preview.filter(|_| previewed(kind)), |content, preview| content.child(render_preview(&preview, cx)))
-            })
+            } else {
+                palette = palette.items(hits.iter().map(|hit| item(hit, kind)));
+            }
+            let query_owner = finder.clone();
+            let confirm_owner = finder.clone();
+            if kind == FinderKind::Grep {
+                let options = finder.clone();
+                palette = palette.footer(move |_, _, cx| {
+                    let f = options.read(cx);
+                    let (regex, mask) = (f.regex, f.mask.clone());
+                    let told = if f.searching { SharedString::from("Searching…") } else { f.told.clone() };
+                    let toggle = options.clone();
+                    h_flex()
+                        .gap_2()
+                        .px_3()
+                        .py_1p5()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            div()
+                                .id("grep-mask-hint")
+                                .child("Files")
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "Globs, as rg -g: *.rs for Rust files, src/** for a folder, ! before one leaves those out. Commas between them.",
+                                    )
+                                    .build(window, cx)
+                                }),
+                        )
+                        .children(mask.map(|m| div().w(px(240.)).child(gpui_kit::component::input::Input::new(&m).small())))
+                        .child(div().flex_1().min_w_0().truncate().text_right().child(told))
+                        .child(
+                            gpui_kit::component::button::Button::new("grep-regex")
+                                .xsmall()
+                                .ghost()
+                                .label(".* Regex")
+                                .selected(regex)
+                                .tooltip("The query as a regular expression")
+                                .on_click(move |_, _, cx| {
+                                    toggle.update(cx, |f, cx| {
+                                        f.regex = !f.regex;
+                                        let query = f.last_query.clone();
+                                        f.query(&query, cx);
+                                    })
+                                }),
+                        )
+                });
+            }
+            if kind == FinderKind::Places && finder.read(cx).sections.iter().any(|s| s.tests) {
+                let toggle = finder.clone();
+                palette = palette.footer(move |_, _, cx| {
+                    let toggle = toggle.clone();
+                    h_flex()
+                        .px_3()
+                        .py_1p5()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .justify_end()
+                        .child(
+                            gpui_kit::component::button::Button::new("places-tests")
+                                .xsmall()
+                                .ghost()
+                                .label("Tests")
+                                .selected(crate::state::with_settings(|s| s.places_tests))
+                                .tooltip("Places in tests listed too, under their own headings")
+                                .on_click(move |_, _, cx| {
+                                    let mut settings = crate::state::settings();
+                                    settings.places_tests = !settings.places_tests;
+                                    crate::state::set_settings(settings);
+                                    toggle.update(cx, |f, cx| {
+                                        let query = f.last_query.clone();
+                                        f.query(&query, cx);
+                                    })
+                                }),
+                        )
+                });
+            }
+            let select_owner = finder.clone();
+            let preview = finder.read(cx).preview.clone();
+            content
+                .child(
+                    palette
+                        .on_query(move |query, _, cx| {
+                            let _ = query_owner.update(cx, |f, cx| f.query(query, cx));
+                        })
+                        .on_select(move |index, _, cx| {
+                            let _ = select_owner.update(cx, |f, cx| f.preview_row(index, cx));
+                        })
+                        .on_confirm(move |index, window, cx| {
+                            let _ = confirm_owner.update(cx, |f, cx| f.confirm(index, window, cx));
+                        }),
+                )
+                .when_some(preview.filter(|_| previewed(kind)), |content, preview| content.child(render_preview(&preview, cx)))
         });
     }
 

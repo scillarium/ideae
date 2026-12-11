@@ -532,9 +532,13 @@ exec cat >> '{pwds}.told'
     cx.update_window(handle.into(), |_, window, cx| view.update(cx, |t, cx| t.commit_for_test("Saved there", window, cx))).unwrap();
     let subject = || String::from_utf8(std::process::Command::new("git").args(["log", "-1", "--format=%s"]).current_dir(&worktree).output().unwrap().stdout).unwrap();
     until(cx, "committed there", &|_| subject().trim() == "Saved there");
-    // Compared with a branch there: git there, as its changes are.
+    // Compared with a branch there, checked out in the main checkout: what it did since the task's base, with
+    // what it has not committed yet; a snapshot of it made there (its index copied in its git folder there).
+    std::fs::write(repo.join("h.txt"), "main's own\n").unwrap();
     cx.update_window(handle.into(), |_, window, cx| view.update(cx, |t, cx| t.compare_with("main".into(), None, window, cx))).unwrap();
     until(cx, "compared with main there", &|cx| view.read_with(cx, |t, _| t.tab_titles().iter().any(|title| title == "⇄ main")));
+    let left: Vec<String> = std::fs::read_dir(repo.join(".git")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("ideae-index-")).collect();
+    assert!(left.is_empty(), "the snapshot's index taken away: {left:?}");
     // gh, here with the user's sign-in, is told the repository its origin there names.
     let origin = std::process::Command::new("git").args(["remote", "add", "origin", "git@github.com:owner/repo.git"]).current_dir(&repo).status().unwrap();
     assert!(origin.success());

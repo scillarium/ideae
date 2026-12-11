@@ -111,7 +111,7 @@ pub fn select(merged: &[ListedPr], open: &[ListedPr], branches: &[RemoteBranch],
             let pr = *latest.get(b.name.as_str())?;
             let as_merged = !pr.head_oid.is_empty() && pr.head_oid == b.tip;
             // Seconds of the two, as text: "2026-11-17T10:00:00".
-            let tip_time = crate::usage::stamp(b.time);
+            let tip_time = format!("{}.000Z", ideae_core::time::iso(b.time as i64));
             let not_newer = tip_time.get(..19) <= pr.merged_at.get(..19);
             (as_merged || (b.in_default && not_newer)).then(|| MergedBranch {
                 branch: b.name.clone(),
@@ -130,7 +130,7 @@ pub fn select(merged: &[ListedPr], open: &[ListedPr], branches: &[RemoteBranch],
 /// branch is theirs to delete. Off the UI thread: asks its code host
 /// (GitHub, GitLab), from here; git runs where the checkout is.
 pub fn find(repo: &Path, in_use: &HashSet<String>) -> Vec<MergedBranch> {
-    let git = |args: &[&str]| crate::git::git_status(repo, args).ok();
+    let git = |args: &[&str]| crate::git::git_ok(repo, args).ok();
     let Some(default) = crate::git::remote_default(repo) else { return Vec::new() };
     let Some(refs) = git(&["for-each-ref", "refs/remotes/origin", "--format=%(refname:strip=3)%00%(objectname)%00%(committerdate:unix)"]) else { return Vec::new() };
     if refs.lines().all(|line| line.starts_with("HEAD\0") || line.starts_with(&format!("{default}\0"))) {

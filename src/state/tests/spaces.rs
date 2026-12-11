@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 /// of the space in it, and not left out of a presentation.
 #[test]
 fn what_is_out_of_the_window_is_not_told_of() {
-    let task = |path: &str| TaskState { path: path.into(), ..Default::default() };
+    let task = |path: &str| TaskState { record: crate::state::TaskRecord { path: path.into(), ..Default::default() }, ..Default::default() };
     let project = |space: Option<&str>, path: &str| ProjectState { space: space.map(str::to_string), tasks: vec![task(path)], ..Default::default() };
     let space = |name: &str| crate::workspace::spaces::Space { name: name.into(), ..Default::default() };
     let mut state = State { spaces: vec![space("Work"), space("Home")], projects: vec![project(Some("Work"), "/w/a"), project(Some("Home"), "/h/b"), project(None, "/n/c")], ..Default::default() };

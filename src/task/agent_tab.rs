@@ -457,20 +457,17 @@ impl TaskView {
             return act(self, window, cx);
         }
         let (this, act) = (cx.weak_entity(), Rc::new(std::cell::RefCell::new(Some(act))));
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, act) = (this.clone(), act.clone());
-            dialog
-                .confirm()
-                .title("Change the branch?")
-                .description("A question's agent is at work in this folder and would go on with the files of the other branch.")
-                .ok_text("Change it")
-                .on_ok(move |_, window, cx| {
-                    if let Some(act) = act.borrow_mut().take() {
-                        let _ = this.update(cx, |t, cx| act(t, window, cx));
-                    }
-                    true
-                })
-        });
+        crate::dialogs::confirm(
+            window,
+            cx,
+            this,
+            crate::dialogs::Ask::new("Change the branch?", "Change it", crate::dialogs::Danger::No).told("A question's agent is at work in this folder and would go on with the files of the other branch."),
+            move |t, window, cx| {
+                if let Some(act) = act.borrow_mut().take() {
+                    act(t, window, cx);
+                }
+            },
+        );
     }
 
     /// What stands in a tab whose agent is not running.
@@ -948,10 +945,12 @@ impl TaskView {
 
     /// The agent whose terminal `state` is.
     pub(super) fn agent_of_terminal(&self, state: &Entity<TerminalState>, cx: &App) -> Option<Who> {
-        self.tabs.iter().find_map(|t| match &t.kind {
-            TabKind::Terminal(v) if v.read(cx).state == *state => t.agent,
-            _ => None,
-        })
+        self.tab_of_terminal(state, cx).and_then(|ix| self.tabs[ix].agent)
+    }
+
+    /// The tab of a terminal, by its state.
+    pub(super) fn tab_of_terminal(&self, state: &Entity<TerminalState>, cx: &App) -> Option<usize> {
+        self.tabs.iter().position(|t| matches!(&t.kind, TabKind::Terminal(v) if v.read(cx).state == *state))
     }
 
     /// The tab of an agent, as it is started: a chat for one that speaks
@@ -1485,7 +1484,7 @@ impl TaskView {
                 .await;
             let Some(path) = newest else { return };
             let _ = this.update_in(cx, |this, window, cx| {
-                let line = this.diffs.uncommitted_lines.get(&path).copied().unwrap_or(1);
+                let line = this.diffs.uncommitted.lines.get(&path).copied().unwrap_or(1);
                 this.follow_file(chat, root.join(&path), line, window, cx);
             });
         })

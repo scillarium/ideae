@@ -32,7 +32,7 @@ fn agents_start_agents(cx: &mut gpui_kit::TestAppContext) {
         std::env::set_var("IDEAE_STATE", dir.join("state.json"));
         std::env::set_var("IDEAE_NO_DAEMON", "1");
     }
-    let main = TaskState { path: repo.clone(), main: true, ..Default::default() };
+    let main = TaskState { record: crate::state::TaskRecord { path: repo.clone(), main: true, ..Default::default() }, ..Default::default() };
     let saved = State { projects: vec![ProjectState { path: repo.clone(), tasks: vec![main], ..Default::default() }], ..Default::default() };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
     let mut settings = state::Settings { notifications: false, pr_status: false, agents_start_agents: true, ..Default::default() };

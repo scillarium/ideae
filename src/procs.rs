@@ -173,16 +173,8 @@ fn apply_shell_env(out: &[u8]) {
 /// ([`crate::secrets`]): a profile may export tokens.
 #[cfg(unix)]
 fn keep_shell_env(path: &Path, key: &str, out: &[u8]) {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
     let Some(sealed) = crate::secrets::seal_bytes(SHELL_SEALED, &[key.as_bytes(), b"\n", out].concat()) else { return };
-    let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
-    let fresh = path.with_extension(format!("new{}", std::process::id()));
-    let _ = std::fs::remove_file(&fresh);
-    let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&fresh).and_then(|mut file| file.write_all(&sealed));
-    if written.is_err() || std::fs::rename(&fresh, path).is_err() {
-        let _ = std::fs::remove_file(&fresh);
-    }
+    let _ = ideae_core::fsx::write_atomic_as(path, &sealed, ideae_core::fsx::Mode::Private);
 }
 
 /// The shell and the times of the files a login shell reads: when one
@@ -374,48 +366,12 @@ mod win {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn pids() -> Vec<i32> {
-    std::fs::read_dir("/proc")
-        .map(|dir| dir.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect())
-        .unwrap_or_default()
-}
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use ideae_core::procs::{all_pids as pids, running};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn ppid(pid: i32) -> Option<i32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let (_, rest) = stat.rsplit_once(')')?;
-    rest.split_whitespace().nth(1)?.parse().ok()
-}
-
-#[cfg(target_os = "macos")]
-fn pids() -> Vec<i32> {
-    // SAFETY: a null buffer asks for the count; the second call fills one
-    // of the size given.
-    unsafe {
-        let n = libc::proc_listallpids(std::ptr::null_mut(), 0).max(0) as usize;
-        let mut pids = vec![0i32; n + 64];
-        let size = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
-        let got = libc::proc_listallpids(pids.as_mut_ptr().cast(), size).max(0) as usize;
-        pids.truncate(got);
-        pids
-    }
-}
-
-/// The short form, which macOS gives for other users' processes too:
-/// a terminal there is started through root's `login`.
-#[cfg(target_os = "macos")]
-fn bsd_info(pid: i32) -> Option<libc::proc_bsdshortinfo> {
-    let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
-    // SAFETY: proc_pidinfo writes at most `size` bytes into `info`.
-    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 0, (&raw mut info).cast(), size) };
-    (got == size).then_some(info)
-}
-
-#[cfg(target_os = "macos")]
-fn ppid(pid: i32) -> Option<i32> {
-    bsd_info(pid).map(|i| i.pbsi_ppid as i32)
+    ideae_core::procs::stat(pid).map(|s| s.ppid)
 }
 
 /// Every process that runs (no zombies), with its parent and name.
@@ -424,9 +380,8 @@ pub fn running_with_parents() -> Vec<(i32, i32, String)> {
     pids()
         .into_iter()
         .filter_map(|pid| {
-            let info = bsd_info(pid).filter(|i| i.pbsi_status != 5)?;
-            let short = || info.pbsi_comm.iter().take_while(|&&c| c != 0).map(|&c| c as u8 as char).collect();
-            Some((pid, info.pbsi_ppid as i32, name(pid as u32).unwrap_or_else(short)))
+            let stat = ideae_core::procs::stat(pid).filter(|s| !s.zombie())?;
+            Some((pid, stat.ppid, name(pid as u32).unwrap_or(stat.name)))
         })
         .collect()
 }
@@ -453,20 +408,6 @@ pub use ideae_core::procs::name;
 pub fn sid(pid: i32) -> i32 {
     // SAFETY: getsid only reads the process table.
     unsafe { libc::getsid(pid) }
-}
-
-#[cfg(target_os = "linux")]
-fn running(pid: i32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|s| s.rsplit_once(')').map(|(_, rest)| !rest.trim_start().starts_with('Z')))
-        .unwrap_or(false)
-}
-
-/// Running and no zombie (status SZOMB is 5).
-#[cfg(target_os = "macos")]
-fn running(pid: i32) -> bool {
-    bsd_info(pid).is_some_and(|i| i.pbsi_status != 5)
 }
 
 /// Every session led by a child of this process (the terminals' shells):

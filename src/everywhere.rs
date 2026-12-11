@@ -7,10 +7,9 @@ use std::{path::PathBuf, rc::Rc, sync::Arc, time::Duration, time::Instant};
 
 use gpui_kit::component::{
     ActiveTheme as _, IndexPath, WindowExt as _,
-    command::{Command, CommandGroup, CommandState},
-    h_flex,
+    command::{CommandGroup, CommandState},
 };
-use gpui_kit::{prelude::FluentBuilder as _, *};
+use gpui_kit::*;
 
 use crate::finder::{self, DETAIL, FinderKind, Hit, SymbolSource};
 use crate::palette::Entry;
@@ -329,112 +328,86 @@ pub fn open(
     everywhere.update(cx, |e, cx| e.query("", cx));
     // The dialog's content reads the sections as the window draws: drawn again as they change.
     window.observe(&everywhere, cx, |_, window, _| window.refresh()).detach();
-    let focused = Rc::new(std::cell::Cell::new(false));
     let opened = everywhere.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
-        let (everywhere, command, focused) = (everywhere.clone(), command.clone(), focused.clone());
-        dialog.close_button(false).p_0().w(px(720.)).content(move |content, window, cx| {
-            if !focused.replace(true) {
-                let command = command.clone();
-                window.defer(cx, move |window, cx| command.read(cx).focus_handle(cx).focus(window, cx));
-            }
-            let (tab, shown, entries, searching, offered) = {
+    crate::command_dialog::open(command, 720., window, cx, move |content, command, _, cx| {
+        let (tab, shown, entries, searching, offered) = {
+            let e = everywhere.read(cx);
+            (e.tab, e.shown.clone(), e.entries.clone(), e.searching, Tab::ORDER.map(|t| e.offers(t)))
+        };
+        let tabs = everywhere.clone();
+        let mut list = crate::command_dialog::list(command, "Search everywhere: classes, files, symbols, actions…", 460.)
+            .empty({
                 let e = everywhere.read(cx);
-                (e.tab, e.shown.clone(), e.entries.clone(), e.searching, Tab::ORDER.map(|t| e.offers(t)))
-            };
-            let tabs = everywhere.clone();
-            let mut list = Command::new(&command)
-                .bordered(false)
-                .filterable(false)
-                .placeholder("Search everywhere: classes, files, symbols, actions…")
-                // The list's height follows what it holds, up to this.
-                .max_h(px(460.))
-                .empty({
-                    let e = everywhere.read(cx);
-                    // Asked, or to be asked once typing pauses: not "nothing" yet.
-                    let (typed, busy) = (!e.query.trim().is_empty(), e.searching || e.asking || (e.want.is_some() && e.want != e.answered));
-                    move |_, _, cx| {
-                        let said = match (typed, busy) {
-                            (true, true) => "Looking…",
-                            (true, false) => "Nothing found",
-                            (false, _) => "Type: classes, files, symbols and commands; Tab for one kind",
-                        };
-                        div().p_3().text_sm().text_color(cx.theme().muted_foreground).child(said)
-                    }
+                // Asked, or to be asked once typing pauses: not "nothing" yet.
+                let (typed, busy) = (!e.query.trim().is_empty(), e.searching || e.asking || (e.want.is_some() && e.want != e.answered));
+                move |_, _, cx| {
+                    let said = match (typed, busy) {
+                        (true, true) => "Looking…",
+                        (true, false) => "Nothing found",
+                        (false, _) => "Type: classes, files, symbols and commands; Tab for one kind",
+                    };
+                    div().p_3().text_sm().text_color(cx.theme().muted_foreground).child(said)
+                }
+            })
+            .header(move |_, _, cx| {
+                let muted = cx.theme().muted_foreground;
+                crate::command_dialog::kinds(cx)
+                    .children(Tab::ORDER.into_iter().zip(offered).filter(|(_, offered)| *offered).map(|(which, _)| {
+                        let current = which == tab;
+                        let owner = tabs.clone();
+                        crate::command_dialog::kind(SharedString::from(format!("everywhere-{}", which.label())), which.label(), current, cx)
+                            .on_click(move |_, _, cx| owner.update(cx, |e, cx| e.set_tab(which, cx)))
+                    }))
+                    .child(div().flex_1())
+                    .child(div().text_xs().text_color(muted).child(if searching { "Searching the text…" } else { "Tab: the next kind" }))
+            });
+        for (kind, rows) in shown.iter() {
+            let items = rows.iter().map(|row| match row {
+                Row::Hit(hit) => finder::item(
+                    hit,
+                    match kind {
+                        Tab::Files => FinderKind::Files,
+                        // Under one head, each says its file.
+                        Tab::Text => FinderKind::Places,
+                        _ => FinderKind::Symbols,
+                    },
+                ),
+                Row::Action(ix) => crate::palette::entry_item(&entries[*ix]),
+            });
+            list = list.group(CommandGroup::new().label(kind.label()).items(items));
+        }
+        let (query_owner, confirm_owner, next_owner, back_owner) = (everywhere.clone(), everywhere.clone(), everywhere.clone(), everywhere.clone());
+        content.child(
+            div()
+                // Tab goes to the next kind, Shift+Tab back: taken before the input
+                // (which would indent) and the window (which would move focus).
+                .capture_action(move |_: &gpui_kit::component::input::IndentInline, _, cx| {
+                    next_owner.update(cx, |e, cx| e.set_tab(e.next_tab(false), cx));
+                    cx.stop_propagation();
                 })
-                .header(move |_, _, cx| {
-                    let muted = cx.theme().muted_foreground;
-                    h_flex()
-                        .gap_1()
-                        .px_2()
-                        .py_1p5()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .children(Tab::ORDER.into_iter().zip(offered).filter(|(_, offered)| *offered).map(|(which, _)| {
-                            let current = which == tab;
-                            let owner = tabs.clone();
-                            div()
-                                .id(SharedString::from(format!("everywhere-{}", which.label())))
-                                .px_2()
-                                .py_0p5()
-                                .rounded_md()
-                                .text_sm()
-                                .when(current, |d| d.bg(cx.theme().accent).text_color(cx.theme().foreground))
-                                .when(!current, |d| d.text_color(muted).cursor_pointer().hover(|d| d.text_color(cx.theme().foreground)))
-                                .child(which.label())
-                                .on_click(move |_, _, cx| owner.update(cx, |e, cx| e.set_tab(which, cx)))
-                        }))
-                        .child(div().flex_1())
-                        .child(div().text_xs().text_color(muted).child(if searching { "Searching the text…" } else { "Tab: the next kind" }))
-                });
-            for (kind, rows) in shown.iter() {
-                let items = rows.iter().map(|row| match row {
-                    Row::Hit(hit) => finder::item(
-                        hit,
-                        match kind {
-                            Tab::Files => FinderKind::Files,
-                            // Under one head, each says its file.
-                            Tab::Text => FinderKind::Places,
-                            _ => FinderKind::Symbols,
-                        },
-                    ),
-                    Row::Action(ix) => crate::palette::entry_item(&entries[*ix]),
-                });
-                list = list.group(CommandGroup::new().label(kind.label()).items(items));
-            }
-            let (query_owner, confirm_owner, next_owner, back_owner) = (everywhere.clone(), everywhere.clone(), everywhere.clone(), everywhere.clone());
-            content.child(
-                div()
-                    // Tab goes to the next kind, Shift+Tab back: taken before the input
-                    // (which would indent) and the window (which would move focus).
-                    .capture_action(move |_: &gpui_kit::component::input::IndentInline, _, cx| {
-                        next_owner.update(cx, |e, cx| e.set_tab(e.next_tab(false), cx));
-                        cx.stop_propagation();
+                .capture_action(move |_: &gpui_kit::component::input::OutdentInline, _, cx| {
+                    back_owner.update(cx, |e, cx| e.set_tab(e.next_tab(true), cx));
+                    cx.stop_propagation();
+                })
+                .child(
+                    list.on_query(move |query, _, cx| {
+                        query_owner.update(cx, |e, cx| e.query(query, cx));
                     })
-                    .capture_action(move |_: &gpui_kit::component::input::OutdentInline, _, cx| {
-                        back_owner.update(cx, |e, cx| e.set_tab(e.next_tab(true), cx));
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        list.on_query(move |query, _, cx| {
-                            query_owner.update(cx, |e, cx| e.query(query, cx));
-                        })
-                        .on_confirm(move |index, window, cx| {
-                            // Read, then done outside: a command may open this list's like again.
-                            let chosen = confirm_owner.read(cx).chosen(index);
-                            let task = confirm_owner.read(cx).task.clone();
-                            window.close_dialog(cx);
-                            match chosen {
-                                Some(Chosen::Run(run)) => run(window, cx),
-                                Some(Chosen::Open(path, line, col, how)) => {
-                                    let _ = task.update(cx, |t, cx| t.open_file_as(path, line, col, how, window, cx));
-                                }
-                                None => {}
+                    .on_confirm(move |index, window, cx| {
+                        // Read, then done outside: a command may open this list's like again.
+                        let chosen = confirm_owner.read(cx).chosen(index);
+                        let task = confirm_owner.read(cx).task.clone();
+                        window.close_dialog(cx);
+                        match chosen {
+                            Some(Chosen::Run(run)) => run(window, cx),
+                            Some(Chosen::Open(path, line, col, how)) => {
+                                let _ = task.update(cx, |t, cx| t.open_file_as(path, line, col, how, window, cx));
                             }
-                        }),
-                    ),
-            )
-        })
+                            None => {}
+                        }
+                    }),
+                ),
+        )
     });
     opened
 }

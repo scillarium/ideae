@@ -83,6 +83,19 @@ impl TaskCommand {
         }
     }
 
+    /// As a task's row in the sidebar says it, the task needing no naming
+    /// there: "Pause", not "Pause task".
+    pub fn in_row(self, on: bool) -> String {
+        use TaskCommand::*;
+        match self {
+            Pause => "Pause".into(),
+            Archive => "Archive".into(),
+            Defer => "Defer…".into(),
+            RemoveSide => "Remove".into(),
+            _ => sentence(self.name(on)),
+        }
+    }
+
     /// Opens a dialog: not over one that is already up. Pausing, archiving
     /// or removing may ask first.
     pub fn opens(self) -> bool {
@@ -360,6 +373,16 @@ impl Workspace {
             CompareThisFile => in_view(crate::task::TaskView::compare_open_file, window, cx),
             ServerLog => in_view(|t, window, cx| t.show_server_log(None, window, cx), window, cx),
             RestartServer => in_view(|t, _, cx| t.restart_language_server(None, cx), window, cx),
+            _ => self.task_command_at(&path, what, window, cx),
+        }
+    }
+
+    /// On the task at `path`, which its row in the sidebar may be: what
+    /// needs no view of it. Whether it is allowed is the caller's to ask.
+    pub(crate) fn task_command_at(&mut self, path: &std::path::Path, what: TaskCommand, window: &mut Window, cx: &mut Context<Self>) {
+        use TaskCommand::*;
+        let path = path.to_path_buf();
+        match what {
             Star => self.toggle_star(&path, cx),
             Review => self.toggle_review(&path, cx),
             CopyTitle => {
@@ -379,21 +402,36 @@ impl Workspace {
             Archive => self.end_with_children(&path, true, window, cx),
             Defer => self.defer_task(&path, window, cx),
             RemoveSide => self.remove_side(&path, window, cx),
+            RestartAgent | NewTerminal | NewBrowserTab | NewUserBrowserTab | ForgetUserBrowser | StartServices | StopServices | CompareWithBranch | CompareThisFile | ServerLog | RestartServer => {}
         }
     }
 
     pub(crate) fn project_command(&mut self, what: ProjectCommand, window: &mut Window, cx: &mut Context<Self>) {
         match (what, self.project_in_hand()) {
             (ProjectCommand::EditSpaces, _) => self.spaces_dialog(window, cx),
-            (ProjectCommand::Remove, Some(project)) => self.remove_project(project, window, cx),
-            (ProjectCommand::ArchiveMerged, Some(project)) => self.archive_merged(project, window, cx),
-            (ProjectCommand::Review, Some(project)) => self.review_dialog(project, window, cx),
+            (what, Some(project)) => self.project_command_at(project, what, window, cx),
             _ => {}
+        }
+    }
+
+    /// On the project at `pi`, which its row in the sidebar may be.
+    pub(crate) fn project_command_at(&mut self, pi: usize, what: ProjectCommand, window: &mut Window, cx: &mut Context<Self>) {
+        match what {
+            ProjectCommand::EditSpaces => self.spaces_dialog(window, cx),
+            ProjectCommand::Remove => self.remove_project(pi, window, cx),
+            ProjectCommand::ArchiveMerged => self.archive_merged(pi, window, cx),
+            ProjectCommand::Review => self.review_dialog(pi, window, cx),
         }
     }
 
     pub(crate) fn group_command(&mut self, what: GroupCommand, window: &mut Window, cx: &mut Context<Self>) {
         let Some(group) = self.group_in_hand().map(str::to_string) else { return };
+        self.group_command_at(&group, what, window, cx)
+    }
+
+    /// On the variants of `group`, whose row in the sidebar it may be.
+    pub(crate) fn group_command_at(&mut self, group: &str, what: GroupCommand, window: &mut Window, cx: &mut Context<Self>) {
+        let group = group.to_string();
         match what {
             GroupCommand::Show => self.open_group(&group, window, cx),
             // The verdict is told on the group's screen.
@@ -431,3 +469,6 @@ impl Workspace {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

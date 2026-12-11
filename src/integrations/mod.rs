@@ -260,12 +260,12 @@ pub fn request_repo_of_url(url: &str) -> Option<String> {
 /// origin): else what to say. Blocking: reads its remotes.
 pub fn request_is_of(root: &Path, url: &str) -> Result<(), String> {
     let Some(of) = request_repo_of_url(url) else { return Ok(()) };
-    let remotes = crate::git::run(root, "git", &["remote"]).unwrap_or_default();
+    let remotes = crate::git::git_said(root, &["remote"]).unwrap_or_default();
     let ours: Vec<String> = remotes
         .lines()
         .map(str::trim)
         .filter(|n| matches!(*n, "upstream" | "origin"))
-        .filter_map(|n| crate::git::run(root, "git", &["remote", "get-url", n]).ok().and_then(|u| remote_path(&u)))
+        .filter_map(|n| crate::git::git_said(root, &["remote", "get-url", n]).ok().and_then(|u| remote_path(&u)))
         .collect();
     if ours.is_empty() || ours.iter().any(|p| p.eq_ignore_ascii_case(&of)) {
         return Ok(());
@@ -437,10 +437,10 @@ pub fn request_remote(root: &Path) -> Option<String> {
 }
 
 fn read_request_remote(root: &Path) -> Option<String> {
-    let remotes = crate::git::run(root, "git", &["remote"]).ok()?;
+    let remotes = crate::git::git_said(root, &["remote"]).ok()?;
     let names: Vec<&str> = remotes.lines().map(str::trim).collect();
     let name = ["upstream", "origin"].into_iter().find(|n| names.contains(n))?;
-    crate::git::run(root, "git", &["remote", "get-url", name]).ok().map(|u| u.trim().to_string())
+    crate::git::git_said(root, &["remote", "get-url", name]).ok().map(|u| u.trim().to_string())
 }
 
 /// Which code host a remote's URL is of: the integrations' hosts first,

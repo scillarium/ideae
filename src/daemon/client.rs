@@ -309,7 +309,7 @@ fn dial(upgrade: bool) -> Option<Dialed> {
                 }
                 if protocol == proto::PROTOCOL {
                     // Another build: it hands its sessions to one of ours.
-                    let exe = crate::desktop::exe().ok()?;
+                    let exe = ideae_core::paths::exe().ok()?;
                     proto::write_msg(&mut writer, &Msg::Upgrade { exe }).ok()?;
                 } else {
                     // It speaks other frames and cannot hand over: replace it.

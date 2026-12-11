@@ -131,6 +131,15 @@ fn names_and_what_is_shown_short() {
             said::cap(head, max);
             said::lead(head, max);
         }
+        for most in [0, 1, 2, 5, 40, 10_000] {
+            let shown = ideae_core::text::ellipsized(head, most);
+            let n = head.chars().count();
+            if n <= most {
+                assert_eq!(shown, head);
+            } else {
+                assert!(shown.ends_with('…') && head.starts_with(shown.trim_end_matches('…')) && shown.chars().count() == most + 1);
+            }
+        }
     }
     let long = "ё".repeat(100);
     assert!(naming::branch_name(&long).is_ascii());
