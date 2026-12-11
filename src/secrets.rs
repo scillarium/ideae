@@ -131,7 +131,6 @@ fn load() -> Store {
     Store { salt, values, unread }
 }
 
-/// Reads the file off the thread that will ask for a value first.
 /// `bytes` from the system's secure random source, as hex: a token only its
 /// holder can know (std's hasher keys are not that). Windows' loopback listeners'.
 #[cfg(windows)]
@@ -141,6 +140,7 @@ pub fn random_hex(bytes: usize) -> String {
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Reads the file off the thread that will ask for a value first.
 pub fn preload() {
     std::thread::spawn(|| {
         let _ = store();
