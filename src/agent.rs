@@ -299,6 +299,9 @@ mod tests {
         assert_eq!(added("cd sub && git worktree add -B 'my branch' \"../with space\" HEAD"), at("/w/repo/with space"));
         assert_eq!(added("git -C .. worktree add --detach --reason why x"), at("/w/x"));
         assert_eq!(added("git worktree add \"$DIR\""), None, "a variable is not known");
+        assert_eq!(added("echo \"making $NAME\" && git worktree add ../wt -b x"), at("/w/wt"), "a variable in another command is none of its business");
+        assert_eq!(added("cd \"$DIR\" && git worktree add x"), None, "where it runs is not known");
+        assert_eq!(added("git -C $DIR worktree add x"), None);
         assert_eq!(added("git worktree list"), None);
         // An existing folder's links are followed, as git lists the worktree.
         let tmp = std::env::temp_dir();

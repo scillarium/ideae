@@ -58,8 +58,13 @@ pub fn worktree_added(payload: &Value) -> Option<String> {
     let command = payload["tool_input"]["command"].as_str()?;
     let mut here = PathBuf::from(payload["cwd"].as_str()?);
     for part in command.split(|c| matches!(c, '\n' | ';' | '|' | '&')) {
-        // A word the shell makes (`cd $DIR`) leaves where it runs unknown.
-        let words = crate::shell::words(part)?;
+        // A word the shell makes (`cd $DIR`) leaves where it runs unknown; in another command, it does not matter.
+        let Some(words) = crate::shell::words(part) else {
+            if matches!(part.split_whitespace().next(), Some("cd" | "pushd" | "git")) {
+                return None;
+            }
+            continue;
+        };
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         match words.as_slice() {
             ["cd", dir] => here = here.join(dir),
