@@ -545,9 +545,7 @@ fn ssh_said(code: Option<i32>, said: String) -> String {
     if code == Some(255) { format!("{said}\n{}", crate::hosts::SSH_FAILED) } else { said }
 }
 
-fn quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', r"'\''"))
-}
+use ideae_core::shell::posix as quote;
 
 /// The line the first host runs to reach the one beyond it: its own ssh,
 /// asking nothing (no one is there to answer), with a master connection

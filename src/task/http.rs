@@ -243,7 +243,7 @@ fn view_text(sent: &Sent, view: View) -> (String, &'static str) {
 
 /// A request as a curl command: to send it from a terminal, or to pass it on.
 fn as_curl(ready: &Ready) -> String {
-    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let quote = ideae_core::shell::posix;
     let mut command = format!("curl -X {} {}", ready.method, quote(&ready.url));
     for (name, value) in &ready.headers {
         command.push_str(&format!(" \\\n  -H {}", quote(&format!("{name}: {value}"))));

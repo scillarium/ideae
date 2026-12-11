@@ -269,14 +269,7 @@ impl TermView {
     }
 }
 
-/// Quoted for a shell only when it needs to be.
-pub(super) fn shell_quote(s: &str) -> String {
-    if s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+=:@,%".contains(c)) {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', r"'\''"))
-    }
-}
+pub(super) use ideae_core::shell::posix_if_needed as shell_quote;
 
 impl TaskView {
     pub(super) fn make_terminal(

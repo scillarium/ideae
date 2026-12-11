@@ -58,7 +58,8 @@ pub fn worktree_added(payload: &Value) -> Option<String> {
     let command = payload["tool_input"]["command"].as_str()?;
     let mut here = PathBuf::from(payload["cwd"].as_str()?);
     for part in command.split(|c| matches!(c, '\n' | ';' | '|' | '&')) {
-        let words = shell_words(part);
+        // A word the shell makes (`cd $DIR`) leaves where it runs unknown.
+        let words = crate::shell::words(part)?;
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         match words.as_slice() {
             ["cd", dir] => here = here.join(dir),
@@ -95,32 +96,6 @@ pub fn as_git_lists(path: &Path) -> PathBuf {
         (Some(parent), Some(name)) => parent.join(name),
         _ => path.to_path_buf(),
     }
-}
-
-/// Words as a shell splits them, quotes taken off; enough for a command line.
-fn shell_words(line: &str) -> Vec<String> {
-    let (mut words, mut word, mut quote, mut any) = (Vec::new(), String::new(), None, false);
-    for c in line.chars() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), c) => word.push(c),
-            (None, '\'' | '"') => {
-                quote = Some(c);
-                any = true;
-            }
-            (None, c) if c.is_whitespace() => {
-                if any || !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
-                }
-                any = false;
-            }
-            (None, c) => word.push(c),
-        }
-    }
-    if any || !word.is_empty() {
-        words.push(word);
-    }
-    words
 }
 
 /// `a/./b/../c` as `a/c`, without asking the disk: the folder may not be there yet.

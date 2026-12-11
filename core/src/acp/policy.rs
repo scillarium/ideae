@@ -196,7 +196,7 @@ const SAFE_VARS: [&str; 10] = ["RUST_LOG", "RUST_BACKTRACE", "CARGO_TERM_COLOR",
 
 fn safe_part(root: &Path, part: &str) -> bool {
     // A word the shell would expand ($HOME, ~, a command) is not known.
-    let Some(words) = shell_words(part) else { return false };
+    let Some(words) = crate::shell::words(part) else { return false };
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     // Variables set for the command: `RUST_LOG=debug cargo test`.
     let vars = words.iter().take_while(|w| w.contains('=') && !w.starts_with('-')).count();
@@ -283,43 +283,6 @@ fn safe_part(root: &Path, part: &str) -> bool {
         "python" | "python3" => args.first().is_some_and(|a| *a == "-m") && args.get(1).is_some_and(|m| matches!(*m, "pytest" | "unittest" | "mypy" | "compileall")),
         _ => false,
     }
-}
-
-/// A shell line's words, with their quotes taken off; None when the
-/// shell would make a word itself (`$VAR`, `~`, a command in backquotes),
-/// which no rule can see.
-fn shell_words(line: &str) -> Option<Vec<String>> {
-    let (mut words, mut word, mut quote, mut any) = (Vec::new(), String::new(), None, false);
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        match (quote, c) {
-            (None | Some('"'), '$' | '`') => return None,
-            (None, '~') if !any => return None,
-            (None, c) if c.is_whitespace() => {
-                if any {
-                    words.push(std::mem::take(&mut word));
-                    any = false;
-                }
-            }
-            (None, '\'' | '"') => {
-                quote = Some(c);
-                any = true;
-            }
-            (Some(q), c) if c == q => quote = None,
-            (None | Some('"'), '\\') => {
-                word.extend(chars.next());
-                any = true;
-            }
-            (_, c) => {
-                word.push(c);
-                any = true;
-            }
-        }
-    }
-    if any {
-        words.push(word);
-    }
-    Some(words)
 }
 
 /// sed that only prints: its script one command that neither writes (`w`,

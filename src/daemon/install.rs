@@ -70,7 +70,7 @@ pub fn ensure(mut remote: Remote) -> Result<(Remote, crate::agents::Hooks), Stri
     let app = crate::state::APP_ID;
     let dir = PathBuf::from(&home).join(".local/share").join(app).join("server");
     let exe = dir.join(format!("ideae-server-{hash}"));
-    let q = |path: &std::path::Path| format!("'{}'", path.display().to_string().replace('\'', r"'\''"));
+    let q = |path: &std::path::Path| ideae_core::shell::posix(&path.display().to_string());
     // Sent only when it is not there yet; then into a file of its own,
     // renamed into place, so a second window never runs half of one.
     let put = |path: &std::path::Path, executable: bool| {

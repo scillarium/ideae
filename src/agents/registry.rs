@@ -105,11 +105,10 @@ pub fn platform() -> String {
 /// A word of the registry's as the shell takes it whole and as it is:
 /// nothing in it expanded (`$`, a backquote).
 fn quote(word: &str) -> String {
-    let plain = !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c));
-    match (plain, cfg!(windows)) {
+    match (ideae_core::shell::plain(word), cfg!(windows)) {
         (true, _) => word.to_string(),
         (false, true) => format!("\"{}\"", word.replace('"', "")),
-        (false, false) => format!("'{}'", word.replace('\'', "'\\''")),
+        (false, false) => ideae_core::shell::posix(word),
     }
 }
 

@@ -150,7 +150,7 @@ pub fn settings_entry(exe: &Path) -> Value {
     let command = if cfg!(windows) {
         format!("\"{}\" --statusline \"--dir={}\"", exe.display().to_string().replace('\\', "/"), dir.replace('\\', "/"))
     } else {
-        let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+        let quote = ideae_core::shell::posix;
         format!("{} --statusline --dir={}", quote(&exe.display().to_string()), quote(&dir))
     };
     let mut entry = json!({ "type": "command", "command": command });

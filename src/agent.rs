@@ -241,7 +241,7 @@ fn hook_command(exe: &Path, event: &str) -> String {
     if cfg!(windows) {
         format!("\"{}\" --hook {event}", exe.display().to_string().replace('\\', "/"))
     } else {
-        format!("{} --hook {event}", shell_quote(&exe.display().to_string()))
+        format!("{} --hook {event}", ideae_core::shell::for_platform(&exe.display().to_string()))
     }
 }
 
@@ -298,11 +298,6 @@ fn parse_line(line: &str) -> Option<HookEvent> {
         plan: v["plan"].as_str().map(str::to_string),
         sub: serde_json::from_value(v["sub"].clone()).unwrap_or_default(),
     })
-}
-
-/// Single quotes, for sh and PowerShell alike; each escapes a quote its own way.
-fn shell_quote(s: &str) -> String {
-    if cfg!(windows) { format!("'{}'", s.replace('\'', "''")) } else { format!("'{}'", s.replace('\'', r"'\''")) }
 }
 
 /// `ideae --hook <Event>` ([`ideae_core::hook::run`]); a report for this

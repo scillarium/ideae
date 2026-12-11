@@ -23,6 +23,7 @@ pub mod plan;
 pub mod procs;
 pub mod said;
 pub mod sessions;
+pub mod shell;
 pub mod status;
 pub mod store;
 #[doc(hidden)]

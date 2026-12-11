@@ -746,10 +746,7 @@ pub fn has_flag(command: &str, flags: &[&str]) -> bool {
     command.split_whitespace().skip(1).any(|word| flags.iter().any(|flag| word == *flag || word.strip_prefix(flag).is_some_and(|rest| rest.starts_with('='))))
 }
 
-/// Single quotes, for sh and PowerShell alike; each escapes a quote its own way.
-pub fn quote(s: &str) -> String {
-    if cfg!(windows) { format!("'{}'", s.replace('\'', "''")) } else { format!("'{}'", s.replace('\'', r"'\''")) }
-}
+pub use ideae_core::shell::for_platform as quote;
 
 /// `first`, and when it fails `second`. PowerShell 5.1 has no `||`.
 pub fn or_else(first: &str, second: &str) -> String {

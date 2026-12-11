@@ -133,7 +133,7 @@ impl Workspace {
     /// `then`: told how it went (the dialog it was asked from); none, and a failure is notified.
     pub(crate) fn check_remote_project(&mut self, host: String, path: String, then: Option<Added>, window: &mut Window, cx: &mut Context<Self>) {
         // `~/x` is the shell's to read there; the rest as it is.
-        let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+        let quote = ideae_core::shell::posix;
         let place = match path.strip_prefix("~/") {
             Some(rest) => format!("~/{}", quote(rest)),
             None => quote(&path),

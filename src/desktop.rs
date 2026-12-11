@@ -56,7 +56,7 @@ fn set_favorites(list: &[String]) {
 pub fn notify(title: &str, body: &str) {
     #[cfg(windows)]
     let child = {
-        let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+        let quote = ideae_core::shell::powershell;
         let script = format!(
             "Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; \
              $n.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon({exe}); $n.Visible = $true; \
