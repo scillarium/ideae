@@ -4,9 +4,8 @@
 //! (variables, environment, body), `response`, `crypto`. A script sees
 //! nothing else: no files, no network. Never on the UI thread.
 
-use std::collections::BTreeMap;
-
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
