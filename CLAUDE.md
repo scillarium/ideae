@@ -140,7 +140,8 @@ src/local_time.rs  the machine's calendar: weekdays and hours for Defer
 src/crash.rs       what a panic leaves: crashes.log next to the state, told at the next start
 core/src/plan.rs   an agent's plan as steps, from each agent's form of it (a todo list, update_plan, a plan's Markdown)
 core/src/test_tmp.rs  a test run's temporary files in a folder of its own, gone when it ends
-core/src/fsx.rs    files written whole (a part of their own beside them, renamed), private or a script; jsonl.rs files of a value a line: read, appended, rewritten, capped
+core/src/fsx.rs    files written whole (a part of their own beside them, renamed), private or a script; jsonl.rs files of a value a line: read, appended, rewritten, capped, one followed as it grows (Followed)
+core/src/transcript.rs  Claude Code's answers: their usage, counted once (ByMessage), the last answer (LastAnswer); time.rs days of the calendar and transcripts' times
 core/src/shell.rs  words quoted for sh or PowerShell, a line split into its words; ipc.rs a local endpoint (a unix socket, a loopback port and its token)
 core/src/download.rs  curl under one policy: HTTPS only, a connect timeout, an end to a stall, a whole time and size where set
 core/src/procs/table.rs  the process table: a process's stat, every pid, descendants, a tree ended, the TCP table, who listens on a port
