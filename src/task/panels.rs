@@ -116,15 +116,7 @@ impl TaskView {
                     let (id, front, label) = (tab.id, shown == Some(tab.id), self.tab_label(tab));
                     let menu_tab = self.menu_tab.clone();
                     let content: AnyElement = if tab.agent == Some(Who::Main) {
-                        let (root, who) = (self.root.clone(), self.agent.session_ref());
-                        let asleep = matches!(tab.kind, TabKind::Asleep);
-                        h_flex()
-                            .id("agent-usage")
-                            .gap_1p5()
-                            .when(asleep, |agent| agent.text_color(cx.theme().muted_foreground))
-                            .child(label.clone())
-                            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into())
-                            .into_any_element()
+                        self.main_agent_face(tab, label.clone(), cx)
                     } else {
                         div().child(label.clone()).into_any_element()
                     };
@@ -322,16 +314,7 @@ impl TaskView {
                 };
                 // The agent's own: in Air, moved to another pane than the left one, a tab of that pane's.
                 let item = if tab.agent == Some(Who::Main) {
-                    let root = self.root.clone();
-                    let who = self.agent.session_ref();
-                    Tab::new().child(wrap(
-                        h_flex()
-                            .id("agent-usage")
-                            .gap_1p5()
-                            .child(label)
-                            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into())
-                            .into_any_element(),
-                    ))
+                    Tab::new().child(wrap(self.main_agent_face(tab, label, cx)))
                 } else if let TabKind::File(file) = &tab.kind {
                     // As in the Files panel: the icon of its kind, and its name in the color of what git knows of it.
                     let mark = self.rel(&file.read(cx).path).and_then(|path| self.files_tree.tree_marks.get(&path).copied());
@@ -498,6 +481,18 @@ impl TaskView {
                     .child(Button::new("open-system").xsmall().ghost().label("Open in the system app").on_click(move |_, _, cx| cx.open_with_system(&open)))
                     .child(Button::new("reveal").xsmall().ghost().label("Reveal in file manager").on_click(move |_, _, cx| super::file_tree::reveal(reveal.clone(), false, cx))),
             )
+            .into_any_element()
+    }
+
+    /// The main agent's tab: its name, dimmed while it is asleep, and what it spent in a tooltip.
+    fn main_agent_face(&self, tab: &TabItem, label: SharedString, cx: &App) -> AnyElement {
+        let (root, who) = (self.root.clone(), self.agent.session_ref());
+        h_flex()
+            .id("agent-usage")
+            .gap_1p5()
+            .when(matches!(tab.kind, TabKind::Asleep), |agent| agent.text_color(cx.theme().muted_foreground))
+            .child(label)
+            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into())
             .into_any_element()
     }
 

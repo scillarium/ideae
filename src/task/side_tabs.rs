@@ -62,19 +62,11 @@ impl TaskView {
             TabKind::Binary(_) => (crate::file_icons::icon(crate::file_icons::file_kept(&tab.title), cx).into_any_element(), StyledText::new(label)),
             _ if let Some(icon) = self.tab_icon(tab, cx) => (icon, StyledText::new(label)),
             _ => {
-                let path = match (&tab.kind, tab.agent) {
-                    (_, Some(Who::Question(_))) => "side-icons/message-circle-question-mark.svg",
-                    (_, Some(_)) => "side-icons/bot.svg",
-                    (TabKind::Terminal(_), None) => "side-icons/square-terminal.svg",
-                    (TabKind::Browser(_), _) => "side-icons/globe.svg",
-                    (TabKind::Changes, _) => "side-icons/diff.svg",
-                    (TabKind::History, _) => "side-icons/history.svg",
-                    (TabKind::Diff(_), _) => "side-icons/git-compare.svg",
-                    (TabKind::ServerLog(_), _) => "side-icons/server.svg",
-                    (TabKind::Resources(_), _) => "side-icons/activity.svg",
-                    (TabKind::Insights(_), _) => "side-icons/lightbulb.svg",
-                    (TabKind::Child(_), _) => "side-icons/bot.svg",
-                    _ => "side-icons/square-terminal.svg",
+                // The rest of the kinds have theirs from tab_icon.
+                let path = match tab.agent {
+                    Some(Who::Question(_)) => "side-icons/message-circle-question-mark.svg",
+                    Some(_) => "side-icons/bot.svg",
+                    None => "side-icons/square-terminal.svg",
                 };
                 (drawn(path), StyledText::new(label))
             }
