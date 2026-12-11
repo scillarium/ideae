@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod commit_message;
 pub mod find;
 pub mod generic;
 pub mod glm;

@@ -865,7 +865,7 @@ impl TaskView {
         let root = self.root.clone();
         let staged_only = !self.staged_paths().is_empty();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_spawn(crate::procs::on_thread(move || { git::suggest_message(&root, staged_only) })).await;
+            let result = cx.background_spawn(crate::procs::on_thread(move || { crate::agents::commit_message::suggest(&root, staged_only) })).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.job.busy = None;
                 match result {
