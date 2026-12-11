@@ -2967,7 +2967,7 @@ fn cell_menu(file: &WeakEntity<FileView>, table: &WeakEntity<TableState<SqlRows>
             Some(cell) if cell.is_null() => vec![(format!("{} IS NULL", column.name), format!("{name} IS NULL")), (format!("{} IS NOT NULL", column.name), format!("{name} IS NOT NULL"))],
             Some(cell) => {
                 let literal = export::sql_value(cell, driver);
-                let shown: String = literal.chars().take(32).collect();
+                let shown = ideae_core::text::ellipsized(&literal, 32);
                 vec![(format!("{} = {shown}", column.name), format!("{name} = {literal}")), (format!("{} <> {shown}", column.name), format!("{name} <> {literal}"))]
             }
             None => Vec::new(),
@@ -2985,7 +2985,7 @@ fn cell_menu(file: &WeakEntity<FileView>, table: &WeakEntity<TableState<SqlRows>
         && source.database.as_ref().is_none_or(|d| d.eq_ignore_ascii_case(&schema.database))
     {
         let literal = export::sql_value(cell, driver);
-        let shown: String = literal.chars().take(24).collect();
+        let shown = ideae_core::text::ellipsized(&literal, 24);
         let out = schema.foreign_keys.iter().filter(|k| k.table == source.table && k.column == source.column).map(|k| (&k.to_table, &k.to_column));
         let back = schema.foreign_keys.iter().filter(|k| k.to_table == source.table && k.to_column == source.column).map(|k| (&k.table, &k.column));
         let links: Vec<(String, String)> = out.chain(back).map(|(table, col)| (format!("{table} where {col} = {shown}"), format!("SELECT * FROM {} WHERE {} = {literal} LIMIT 500", driver.quoted(table), driver.quoted(col)))).collect();
@@ -3038,7 +3038,7 @@ fn pretty_json(text: &str) -> Option<String> {
 /// A statement on one line of the Output tab.
 fn one_line(sql: &str) -> String {
     let joined = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-    if joined.chars().count() > 400 { format!("{}…", joined.chars().take(400).collect::<String>()) } else { joined }
+    ideae_core::text::ellipsized(&joined, 400).into_owned()
 }
 
 /// The handle between the text and the results.

@@ -30,6 +30,7 @@ pub mod status;
 pub mod store;
 #[doc(hidden)]
 pub mod test_tmp;
+pub mod text;
 pub mod time;
 pub mod transcript;
 pub mod watch;

@@ -442,10 +442,7 @@ const SUMMARY_CHARS: usize = 60;
 pub(super) fn thread_summary(thread: &crate::pr::Thread) -> String {
     let (who, text) = thread.comments.first().map(|(who, text)| (who.as_str(), text.as_str())).unwrap_or_default();
     let first = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
-    let mut shown: String = first.chars().take(SUMMARY_CHARS).collect();
-    if first.chars().nth(SUMMARY_CHARS).is_some() {
-        shown.push('…');
-    }
+    let shown = ideae_core::text::ellipsized(first, SUMMARY_CHARS);
     let more = if thread.comments.len() > 1 { format!(" · {}", thread.comments.len()) } else { String::new() };
     format!("💬 {who}: {shown}{more}")
 }

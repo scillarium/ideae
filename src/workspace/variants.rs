@@ -1813,11 +1813,7 @@ impl Workspace {
                     )
                 })
         });
-        let prompt: String = if head.prompt.chars().count() > 240 {
-            format!("{}…", head.prompt.chars().take(240).collect::<String>())
-        } else {
-            head.prompt.clone()
-        };
+        let prompt = ideae_core::text::ellipsized(&head.prompt, 240).into_owned();
         let mut about = vec![format!("{} variants", members.len()), self.projects[pi].name.clone()];
         // The judge's verdicts are part of what the task cost.
         let (judged, asked) = self.groups.judges.get(group).map_or((0, 0), |run| (run.tokens, run.asked));

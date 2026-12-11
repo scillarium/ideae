@@ -520,7 +520,7 @@ impl TaskView {
         }
         if matches!(tab.kind, TabKind::Browser(_)) && !tab.shown.is_empty() && tab.shown != "about:blank" {
             // Its start: a page's title is no path, and its end is mostly the site's name.
-            label = truncate(tab.shown.trim(), 28).into();
+            label = ideae_core::text::ellipsized(tab.shown.trim(), 28).into_owned().into();
         }
         if matches!(tab.kind, TabKind::File(_)) {
             if tab.dirty {

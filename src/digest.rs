@@ -77,7 +77,7 @@ pub fn within(text: String, most: usize) -> String {
 }
 
 fn cut(line: &str) -> String {
-    if line.chars().count() > LINE { format!("{}…", line.chars().take(LINE).collect::<String>()) } else { line.to_string() }
+    ideae_core::text::ellipsized(line, LINE).into_owned()
 }
 
 /// Where an error or a failure is told.

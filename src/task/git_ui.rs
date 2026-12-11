@@ -1268,10 +1268,7 @@ impl TaskView {
             ("Undo the last commit?", "It is not pushed, so it is taken out: its changes are staged again and its message is back in the box. No file changes.", "Undo commit")
         };
         // Which commit, in a line: a subject can be a paragraph, and read as the dialog's own words.
-        let mut named: String = subject.chars().take(90).collect();
-        if named.len() < subject.len() {
-            named.push('…');
-        }
+        let named = ideae_core::text::ellipsized(&subject, 90);
         let told = format!("{told}\n\nThe commit: {hash} · {named}");
         crate::dialogs::confirm(window, cx, this, crate::dialogs::Ask::new(title, ok, crate::dialogs::Danger::No).told(told), move |this, window, cx| {
             let hash = hash.clone();
@@ -1441,15 +1438,7 @@ pub(super) fn short_title(title: &str) -> String {
     } else {
         title
     };
-    truncate(tail, 24)
-}
-
-pub(super) fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        s.chars().take(max).collect::<String>() + "…"
-    }
+    ideae_core::text::ellipsized(tail, 24).into_owned()
 }
 
 /// Stage or Unstage of a row of the changed files: a sign to hit, not a letter of the row's size.

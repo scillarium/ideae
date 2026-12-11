@@ -1474,10 +1474,7 @@ fn registry_dialog(draft: Draft, window: &mut Window, cx: &mut App) {
 
 fn short(text: &str, most: usize) -> String {
     let text = text.split(['.', '\n']).next().unwrap_or(text).trim();
-    if text.chars().count() <= most {
-        return text.to_string();
-    }
-    format!("{}…", text.chars().take(most).collect::<String>())
+    ideae_core::text::ellipsized(text, most).into_owned()
 }
 
 /// What each kind of agent does as a chat, for the profile editor.
