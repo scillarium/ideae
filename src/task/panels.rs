@@ -49,7 +49,8 @@ impl TaskView {
         let to_right = shown.and_then(|id| self.ix_of(id)).and_then(|ix| {
             self.moves_of(ix).into_iter().find(|(_, to)| to.right && !to.below).map(|_| (ix, Pane { right: true, below: false }))
         });
-        let map = in_pane.clone();
+        // By id: a tab may be gone by the time a click comes (a shell that exited, a page closed).
+        let map: Vec<usize> = in_pane.iter().map(|&ix| self.tabs[ix].id).collect();
         let menu_tab = self.menu_tab.clone();
         // Air: the row is on the pane's card, under the branch's: the tabs its segments, the one in front lighter.
         let theme = cx.theme();
@@ -215,7 +216,7 @@ impl TaskView {
             // Air draws the one in front in its segment, not with the bar's sliding line.
             .when(!look.tab_heads, |bar| bar.selected_index(selected))
             .on_click(cx.listener(move |this, pos: &usize, window, cx| {
-                let Some(&ix) = map.get(*pos) else { return };
+                let Some(ix) = map.get(*pos).and_then(|&id| this.ix_of(id)) else { return };
                 // The tab bar takes the clicks for itself, so a double click is
                 // told apart here: the same tab again within 400 ms.
                 let id = this.tabs[ix].id;
@@ -291,7 +292,7 @@ impl TaskView {
                         )
                     }),
             )
-            .children(in_pane.into_iter().map(|ix| (ix, &self.tabs[ix])).map(|(ix, tab)| {
+            .children(in_pane.into_iter().map(|ix| &self.tabs[ix]).map(|tab| {
                 let label = self.tab_label(tab);
                 let closable = closable(tab);
                 let dragged = DraggedTab { tab_id: tab.id, title: label.clone() };
@@ -387,7 +388,9 @@ impl TaskView {
                             MouseButton::Middle,
                             cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.close_tab(ix, window, cx)
+                                if let Some(ix) = this.ix_of(id) {
+                                    this.close_tab(ix, window, cx)
+                                }
                             }),
                         )
                     })
@@ -422,9 +425,11 @@ impl TaskView {
                             .bg(ground)
                             .invisible()
                             .group_hover(group, |cross| cross.visible())
-                            .child(Button::new(("close", ix)).xsmall().ghost().label("×").on_click(crate::learn::clicked("close_tab", cx.listener(move |this, _, window, cx| {
+                            .child(Button::new(("close", id)).xsmall().ghost().label("×").on_click(crate::learn::clicked("close_tab", cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.close_tab(ix, window, cx)
+                                if let Some(ix) = this.ix_of(id) {
+                                    this.close_tab(ix, window, cx)
+                                }
                             })))),
                     )
                 } else {
