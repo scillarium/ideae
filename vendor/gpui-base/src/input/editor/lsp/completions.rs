@@ -400,6 +400,7 @@ impl Default for InlineCompletion {
 impl InputBaseState<EditorMode> {
     pub(crate) fn handle_completion_trigger(
         &mut self,
+        // ideae patch (edit-prediction: typing over the suggestion)
         range: &Range<usize>,
         new_text: &str,
         window: &mut Window,
@@ -552,6 +553,7 @@ impl InputBaseState<EditorMode> {
     ) {
         let new_offset = self.cursor();
         let revision = self.document_revision;
+        // ideae patch (completion-fixes)
         let invoked = completion_context.trigger_kind == lsp_types::CompletionTriggerKind::INVOKED;
         self.extras.context_menu_task = Task::ready(Ok(()));
         self.extras.completion_pending = true;
@@ -579,6 +581,7 @@ impl InputBaseState<EditorMode> {
 
             editor
                 .update_in(cx, |editor, window, cx| {
+                    // ideae patch (completion-fixes)
                     editor.extras.completion_pending = false;
                     if !editor.focus_handle.is_focused(window)
                         || editor.document_revision != revision
@@ -709,6 +712,7 @@ impl InputBaseState<EditorMode> {
                     selected_completion_info: None,
                 };
 
+                // ideae patch (edit-prediction)
                 Some(provider.edit_prediction(&text, offset, trigger, window, cx))
             })?;
 

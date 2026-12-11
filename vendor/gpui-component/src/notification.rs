@@ -417,6 +417,7 @@ impl Render for Notification {
             Some(type_) => Some(type_.icon(cx)),
         };
         let has_icon = icon.is_some();
+        // ideae patch (notification-copy)
         let copied = match (&self.title, &self.message) {
             (Some(title), Some(message)) => Some(format!("{title}\n{message}")),
             (Some(text), None) | (None, Some(text)) => Some(text.to_string()),
@@ -465,6 +466,7 @@ impl Render for Notification {
                     .right_1()
                     .invisible()
                     .group_hover("", |this| this.visible())
+                    // ideae patch (notification-copy)
                     .flex()
                     .gap_0p5()
                     .when_some(copied, |this, text| {

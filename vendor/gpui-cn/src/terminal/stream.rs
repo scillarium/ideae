@@ -42,6 +42,7 @@ use std::sync::{Arc, Mutex};
 
 use gpui_kit::base::async_util;
 
+// ideae patch (stream)
 use crate::terminal::engine::{ByteHandle, ByteSink, ByteSource, ExitStatus, ForegroundProcess};
 use crate::terminal::frame::Viewport;
 
@@ -225,6 +226,7 @@ impl ByteHandle for Handle {
         self.shared.lock().sink = None;
     }
 
+    // ideae patch (stream)
     fn foreground(&self) -> Option<ForegroundProcess> {
         self.shared.lock().foreground.clone()
     }

@@ -221,6 +221,7 @@ where
             .key_context(CONTEXT)
             .track_focus(&focus_handle)
             .on_action(window.listener_for(&self.state, TableState::action_cancel))
+            // ideae patch (table-cells)
             .on_action(window.listener_for(&self.state, TableState::action_extend_up))
             .on_action(window.listener_for(&self.state, TableState::action_extend_down))
             .on_action(window.listener_for(&self.state, TableState::action_extend_left))

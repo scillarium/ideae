@@ -13,6 +13,7 @@ mod state;
 pub use conflict::{DiffConflict, DiffConflictResolution};
 pub use document::{DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffSide};
 pub use parser::{DiffParseError, DiffParseOptions};
+// ideae patch (diff-review)
 pub use presentation::{DiffDeclaration, DiffInlineUnit, DiffStructureSource};
 pub use state::{DiffEvent, DiffExpansionLines, DiffState, FileMark, MoreContext};
 
@@ -40,6 +41,7 @@ use actions::*;
 use conflict::ConflictPart;
 use presentation::FilePresentation;
 use selection::{CodeText, SelectionLayer};
+// ideae patch (diff-review)
 use state::{DisplayRow, FileFrame, FoldExpansion, LayoutKey, SelectedLines};
 
 // Private: bindings serve the focused code body only.
@@ -238,6 +240,7 @@ pub struct Diff {
     hunk_separator: DiffHunkSeparator,
     change_indicator: DiffChangeIndicator,
     change_background: bool,
+    // ideae patch (diff-review)
     change_tint: f32,
     change_colors: Option<(Hsla, Hsla)>,
     change_fills: Option<(Hsla, Hsla)>,
@@ -272,6 +275,7 @@ impl Diff {
             hunk_separator: DiffHunkSeparator::default(),
             change_indicator: DiffChangeIndicator::default(),
             change_background: true,
+            // ideae patch (diff-review)
             change_tint: 0.12,
             change_colors: None,
             change_fills: None,
@@ -548,6 +552,7 @@ fn render_diff(
     state.set_window(window.window_handle().window_id());
     state.ensure_presentation(cx);
     let rem = window.rem_size();
+    // ideae patch (diff-review): code_font_size
     let code_size = props.code_font_size.unwrap_or(cx.theme().mono_font_size);
     let font_size = rem * (f32::from(code_size) / 16.);
     let font_family = cx.theme().mono_font_family.clone();
@@ -603,6 +608,7 @@ fn render_diff(
         mode,
         content_width,
         column_width,
+        // ideae patch (diff-review)
         viewport_width: state.viewport().width,
         font_size,
         row_height,
@@ -733,6 +739,7 @@ fn render_diff(
                             .into_any_element()
                     })
                     .w(content_width)
+                    // ideae patch (diff-review): room past the end
                     .h_full()
                     .pb(tail),
                 ))
@@ -914,6 +921,7 @@ fn render_diff(
             gpui::canvas(
                 {
                     let state = cx.entity();
+                    // ideae patch (diff-review)
                     move |bounds, window, cx| {
                         let relayout = state.update(cx, |state, _| {
                             // Runs after the list's prepaint, which drops
@@ -999,6 +1007,7 @@ struct CodePresentation {
     hunk_separator: DiffHunkSeparator,
     change_indicator: DiffChangeIndicator,
     change_background: bool,
+    // ideae patch (diff-review)
     change_tint: f32,
     change_colors: Option<(Hsla, Hsla)>,
     change_fills: Option<(Hsla, Hsla)>,
@@ -1028,6 +1037,7 @@ impl CodePresentation {
         )
     }
 
+    // ideae patch (diff-review): current change
     fn is_current(&self, file: usize, side: DiffSide, ix: usize) -> bool {
         self.current
             .as_ref()
@@ -1138,6 +1148,7 @@ fn render_row(
             modified,
             changed,
         } => {
+            // ideae patch (diff-review)
             if code.mode == DiffMode::Split && !code.files[*file].is_one_column() {
                 h_flex()
                     .items_stretch()
@@ -1188,6 +1199,7 @@ fn render_hunk_separator(
     file: usize,
     hunk: usize,
     code: &CodePresentation,
+    // ideae patch (diff-review)
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -1714,6 +1726,7 @@ fn render_file_header(
                     .min_w_0()
                     .flex_1()
                     .gap_2()
+                    // ideae patch (diff-review)
                     .child(title)
                     .when_some(title_suffix, |this, suffix| {
                         this.child(div().flex_shrink_0().child(suffix))
@@ -2008,6 +2021,7 @@ fn render_unified_cell(
     let gutters = if single_column {
         [Some((DiffSide::Modified, modified)), None]
     } else if one_column {
+        // ideae patch (diff-review)
         [Some((side, if side == DiffSide::Original { original } else { modified })), None]
     } else {
         [
@@ -2016,6 +2030,7 @@ fn render_unified_cell(
         ]
     };
     v_flex()
+        // ideae patch (diff-review)
         .w(if one_column {
             code.content_width
         } else {
@@ -2050,6 +2065,7 @@ fn line_highlights(
     ix: usize,
     changed: bool,
     selected: bool,
+    // ideae patch (diff-review): tints
     tint: Hsla,
     code: &CodePresentation,
     cx: &App,
@@ -2067,6 +2083,7 @@ fn line_highlights(
             (
                 range,
                 HighlightStyle {
+                    // ideae patch (diff-review): tints
                     background_color: Some(tint.opacity(0.3)),
                     ..Default::default()
                 },
@@ -2179,6 +2196,7 @@ fn code_line(
                 .iter()
                 .flatten()
                 .any(|(side, ix)| ix.is_some_and(|ix| code.is_selected(file, *side, ix))));
+    // ideae patch (diff-review): tints
     let highlights = line_highlights(file, side, ix, changed, selected, fill, &code, cx);
     // An unchanged Unified row shows one source line for both sides; follow
     // the side a text selection started on so its offsets stay consistent.

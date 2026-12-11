@@ -5,6 +5,7 @@ use gpui::{
 use std::{any::TypeId, ops::Deref, rc::Rc};
 
 use crate::{
+    // ideae patch (settings): ↺ beside a field
     ActiveTheme as _, Sizable as _, button::ButtonVariants as _, AxisExt, StyledExt as _,
     label::Label,
     setting::{
@@ -277,6 +278,7 @@ impl SettingItem {
                     layout,
                     disabled,
                     field,
+                    // ideae patch (settings): ↺ beside a field
                     reset_here,
                     ..
                 } => {

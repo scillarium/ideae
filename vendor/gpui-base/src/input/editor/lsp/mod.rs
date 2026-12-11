@@ -21,6 +21,7 @@ pub use code_actions::*;
 pub use completions::*;
 pub use definitions::*;
 pub use document_colors::*;
+// ideae patch (edit-prediction, lsp-inlay-hints)
 pub use edit_prediction::{EDIT_PREDICTION_KEY, EditPrediction};
 pub use hover::*;
 pub use inlay_hints::{INLAY_HINTS_KEY, InlayHintsProvider};
@@ -81,6 +82,7 @@ pub struct Lsp {
     pub(crate) _definition_task: Task<Result<()>>,
     pub(crate) _document_color_task: Task<()>,
     pub(crate) _semantic_tokens_task: Task<()>,
+    // ideae patch (lsp-inlay-hints)
     pub(crate) inlay_hints_asked: Option<inlay_hints::HintsAsked>,
     pub(crate) _inlay_hints_task: Task<()>,
 }
@@ -96,6 +98,7 @@ impl Default for Lsp {
             completion_menu: CompletionMenuOptions::default(),
             completion_highlighter: Rc::new(highlight_prefix),
             semantic_tokens_provider: None,
+            // ideae patch (lsp-inlay-hints)
             inlay_hints_provider: None,
             inlay_hints_asked: None,
             _inlay_hints_task: Task::ready(()),
@@ -148,6 +151,7 @@ impl Lsp {
         self._definition_task = Task::ready(Ok(()));
         self._document_color_task = Task::ready(());
         self._semantic_tokens_task = Task::ready(());
+        // ideae patch (lsp-inlay-hints)
         self.inlay_hints_asked = None;
         self._inlay_hints_task = Task::ready(());
     }

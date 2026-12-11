@@ -1,6 +1,7 @@
 // Modified by Longbridge for gpui-fast.
 mod dispatcher;
 mod display_connection;
+// ideae patch (global-menu)
 mod gtk_dbus;
 mod headless;
 mod keyboard;
@@ -17,6 +18,7 @@ mod x11;
 mod xdg_desktop_portal;
 
 pub use dispatcher::*;
+// ideae patch (global-menu)
 pub use gtk_dbus::{GtkDbus, set_gtk_dbus};
 pub(crate) use display_connection::{Backend, DisplayConnection, select_backend};
 pub(crate) use headless::*;

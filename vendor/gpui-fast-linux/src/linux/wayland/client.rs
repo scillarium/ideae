@@ -313,6 +313,7 @@ impl Globals {
             gesture_manager: globals.bind(&qh, 1..=3, ()).ok(),
             dialog: globals.bind(&qh, dialog_v..=dialog_v, ()).ok(),
             system_bell: globals.bind(&qh, 1..=1, ()).ok(),
+            // ideae patch (global-menu)
             gtk_shell: globals.bind(&qh, 1..=1, ()).ok(),
             executor,
             qh,
@@ -1665,6 +1666,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
 
 delegate_noop!(WaylandClientStatePtr: ignore xdg_activation_v1::XdgActivationV1);
 delegate_noop!(WaylandClientStatePtr: ignore xdg_system_bell_v1::XdgSystemBellV1);
+// ideae patch (global-menu)
 delegate_noop!(WaylandClientStatePtr: ignore super::gtk_shell::gtk_shell1::GtkShell1);
 delegate_noop!(WaylandClientStatePtr: ignore super::gtk_shell::gtk_surface1::GtkSurface1);
 delegate_noop!(WaylandClientStatePtr: ignore wl_compositor::WlCompositor);

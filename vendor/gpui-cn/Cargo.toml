@@ -73,6 +73,7 @@ version = "0.8.1"
 features = ["assets"]
 default-features = false
 
+# ideae patch (trim) dependencies of the parts left out
 [dependencies.image]
 version = "0.25"
 optional = true

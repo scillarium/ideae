@@ -1425,6 +1425,7 @@ impl Element for Inline {
                 move |event: &MouseUpEvent, phase, window, cx| {
                     if !phase.bubble()
                         || !hitbox.is_hovered(window)
+                        // ideae patch (link-buttons)
                         || !crate::text::text_view::follows_links(event.button)
                     {
                         return;

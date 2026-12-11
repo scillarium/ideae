@@ -9,6 +9,7 @@ use std::sync::Arc;
 use gpui_kit::{
     App, ClipboardItem, Context, ElementId, EventEmitter, FocusHandle, Focusable, IntoElement,
     KeyDownEvent, KeyUpEvent, Keystroke, KeystrokeEvent, Modifiers, MouseButton, MouseDownEvent,
+    // ideae patch (trackpad)
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
     Subscription, Task, TouchPhase, Window,
 };
@@ -132,6 +133,7 @@ pub struct TerminalState {
     pub(crate) row_cache: crate::terminal::element::RowCache,
     pub(crate) image_cache: crate::terminal::images::ImageCache,
     pressed_keys: HashSet<String>,
+    // ideae patch (activity)
     typed_at: Option<std::time::Instant>,
     right_click_passthrough: bool,
     hovered_link: Option<(u16, Link)>,
@@ -160,6 +162,7 @@ impl TerminalState {
             cwd: None,
             foreground: None,
             bell_count: 0,
+            // ideae patch (links)
             urls_to_app: false,
             clipboard_sequence: 0,
             notification_sequence: 0,
@@ -178,6 +181,7 @@ impl TerminalState {
             row_cache: crate::terminal::element::RowCache::default(),
             image_cache: crate::terminal::images::ImageCache::default(),
             pressed_keys: HashSet::new(),
+            // ideae patch (activity)
             typed_at: None,
             right_click_passthrough: true,
             hovered_link: None,
@@ -221,6 +225,7 @@ impl TerminalState {
             crate::terminal::pty::LocalPty::new(options.clone()),
             options.engine.clone(),
         )
+        // ideae patch (cn-pty)
         .with_abnormal_exit_runtime(options.abnormal_exit_runtime())
         .with_input(options.input().to_vec());
         Self::new(engine, config, window, cx)
@@ -714,6 +719,7 @@ impl TerminalState {
         let Some(handle) = &self.handle else {
             return;
         };
+        // ideae patch (activity)
         if matches!(input, TerminalInput::Key(_) | TerminalInput::Text(_) | TerminalInput::Paste(_)) {
             self.typed_at = Some(std::time::Instant::now());
         }
@@ -1110,6 +1116,7 @@ impl TerminalState {
     pub(crate) fn status_message(&self) -> Option<SharedString> {
         match &self.status {
             TerminalStatus::Failed(error) => Some(error.clone().into()),
+            // ideae patch (cn-pty)
             TerminalStatus::Exited(status) => Some(match (status.code(), status.signal()) {
                 (Some(0), None) => "Process exited".into(),
                 (Some(code), None) => format!("Process exited with code {code}").into(),

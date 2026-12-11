@@ -47,6 +47,7 @@ impl ResizablePanelGroup {
             state: None,
             size: None,
             on_resize: Rc::new(|_, _, _| {}),
+            // ideae patch (resizable-on-drag)
             on_drag: Rc::new(|_, _, _| {}),
             handle_appearance: None,
         }
@@ -218,6 +219,7 @@ impl RenderOnce for ResizablePanelGroup {
                 state: state.clone(),
                 axis: self.axis,
                 on_resize: self.on_resize.clone(),
+                // ideae patch (resizable-on-drag)
                 on_drag: self.on_drag.clone(),
             })
     }
@@ -430,6 +432,7 @@ impl RenderOnce for ResizablePanel {
 struct ResizePanelGroupElement {
     state: Entity<ResizableState>,
     on_resize: Rc<dyn Fn(&Entity<ResizableState>, &mut Window, &mut App)>,
+    // ideae patch (resizable-on-drag)
     on_drag: Rc<dyn Fn(&Entity<ResizableState>, &mut Window, &mut App)>,
     axis: Axis,
 }
@@ -489,6 +492,7 @@ impl Element for ResizePanelGroupElement {
         window.on_mouse_event({
             let state = self.state.clone();
             let axis = self.axis;
+            // ideae patch (resizable-on-drag)
             let on_drag = self.on_drag.clone();
             move |e: &MouseMoveEvent, phase, window, cx| {
                 if !phase.bubble() {
@@ -517,6 +521,7 @@ impl Element for ResizePanelGroupElement {
                     }
                     cx.notify();
                 });
+                // ideae patch (resizable-on-drag)
                 on_drag(&state, window, cx);
             }
         });

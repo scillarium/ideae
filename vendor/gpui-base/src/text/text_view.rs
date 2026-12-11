@@ -127,6 +127,7 @@ pub(crate) fn handle_link_click(
     window: &mut Window,
     cx: &mut App,
 ) {
+    // ideae patch (link-buttons)
     let follows = match &event {
         ClickEvent::Mouse(click) => follows_links(click.up.button),
         ClickEvent::Keyboard(_) => true,

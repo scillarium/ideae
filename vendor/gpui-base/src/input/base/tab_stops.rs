@@ -44,6 +44,7 @@ pub(crate) fn expanded_width(layout: &LineLayout, text: &str, stop: Pixels) -> P
     }
 
     layout.width
+        // ideae patch (inlays: a row's piece starts at its origin)
         + tab_shifts(layout, text, stop, px(0.))
             .last()
             .map_or(px(0.), |(_, shift)| shift)
@@ -54,6 +55,7 @@ fn tab_shifts<'a>(
     layout: &'a LineLayout,
     text: &'a str,
     stop: Pixels,
+    // ideae patch (inlays)
     origin: Pixels,
 ) -> impl Iterator<Item = (usize, Pixels)> + 'a {
     let mut glyphs = layout.runs.iter().flat_map(|run| &run.glyphs).peekable();
@@ -70,6 +72,7 @@ fn tab_shifts<'a>(
     // after every tab can put a stop just below its boundary, making the next
     // tab land on that same stop instead of advancing.
     let stop = f64::from(f32::from(stop));
+    // ideae patch (inlays)
     let origin = f64::from(f32::from(origin));
     text.match_indices('\t').scan(0_f64, move |shift, (ix, _)| {
         let start = origin + f64::from(f32::from(x_for_index(ix))) + *shift;
@@ -81,6 +84,7 @@ fn tab_shifts<'a>(
 }
 
 /// `layout` with its tabs widened, or `None` when it has none to widen.
+// ideae patch (inlays: tabs measured from where the piece starts)
 fn expanded_layout(
     layout: &LineLayout,
     text: &str,
@@ -175,6 +179,7 @@ mod tests {
 
     #[test]
     fn leaves_lines_without_tabs_alone() {
+        // ideae patch (inlays: origin)
         assert!(expanded_layout(&layout("abc", 10., 0.), "abc", px(40.), px(0.)).is_none());
     }
 
@@ -189,6 +194,7 @@ mod tests {
     #[test]
     fn a_tab_after_text_only_fills_up_to_the_stop() {
         let text = "ab\tc";
+        // ideae patch (inlays: origin)
         let expanded = expanded_layout(&layout(text, 10., 0.), text, px(40.), px(0.)).unwrap();
         assert_eq!(xs(&expanded), vec![0., 10., 20., 40.]);
     }
@@ -206,6 +212,7 @@ mod tests {
         for stop in [14.4, 16.8, 28.8, 33.6] {
             for tab_advance in [0., 28.] {
                 let shaped = layout(&text, 10., tab_advance);
+                // ideae patch (inlays: origin)
                 let expanded = expanded_layout(&shaped, &text, px(stop), px(0.)).unwrap();
                 for (index, glyph) in expanded.runs[0].glyphs.iter().enumerate() {
                     let expected = stop * index as f32;
@@ -223,6 +230,7 @@ mod tests {
     #[test]
     fn shaper_widths_for_tabs_are_replaced() {
         let text = "\tx";
+        // ideae patch (inlays: origin)
         let expanded = expanded_layout(&layout(text, 10., 28.), text, px(40.), px(0.)).unwrap();
         assert_eq!(xs(&expanded), vec![0., 40.]);
         assert_eq!(expanded.width, px(50.));
@@ -247,6 +255,7 @@ mod tests {
             glyphs: remaining,
         });
 
+        // ideae patch (inlays: origin)
         let expanded = expanded_layout(&shaped, text, px(40.), px(0.)).unwrap();
         let positions: Vec<_> = expanded
             .runs
@@ -266,6 +275,7 @@ mod tests {
         let text = "\tx".repeat(count);
         let shaped = layout(&text, 10., 0.);
         let expected_width = px(count as f32 * 40. + 10.);
+        // ideae patch (inlays: origin)
         let expanded = expanded_layout(&shaped, &text, px(40.), px(0.)).unwrap();
 
         assert_eq!(expanded.width, expected_width);

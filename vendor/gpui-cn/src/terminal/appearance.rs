@@ -23,6 +23,7 @@ pub struct TerminalAppearance {
     pub(crate) font_fallbacks: Vec<String>,
     pub(crate) font_size: Option<Pixels>,
     pub(crate) font_weight: FontWeight,
+    // ideae patch (cell-width)
     pub(crate) cell_width_adjust: f32,
     pub(crate) cell_height_adjust: f32,
     pub(crate) cell_height_offset: Pixels,
@@ -41,6 +42,7 @@ impl Default for TerminalAppearance {
             font_fallbacks: Vec::new(),
             font_size: None,
             font_weight: FontWeight::NORMAL,
+            // ideae patch (cell-width)
             cell_width_adjust: 0.0,
             cell_height_adjust: 0.0,
             cell_height_offset: px(0.),
@@ -174,6 +176,7 @@ impl TerminalAppearance {
         self.font_weight
     }
 
+    // ideae patch (cell-width)
     /// The extra cell width as a fraction of the natural width.
     pub fn cell_width_adjust(&self) -> f32 {
         self.cell_width_adjust
@@ -265,6 +268,7 @@ impl TerminalAppearance {
         font
     }
 
+    // ideae patch (cell-width)
     /// Cell width after the adjustment, whole pixels as before it.
     pub(crate) fn cell_width(&self, natural: Pixels) -> Pixels {
         px((f32::from(natural) * (1.0 + self.cell_width_adjust)).ceil().max(1.0))
@@ -296,6 +300,7 @@ impl TerminalAppearance {
             None,
         );
         size(
+            // ideae patch (cell-width)
             self.cell_width(sample.width),
             self.cell_height(sample.ascent + sample.descent, window.scale_factor()),
         )

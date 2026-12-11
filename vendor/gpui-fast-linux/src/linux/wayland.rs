@@ -3,6 +3,7 @@ mod client;
 mod clipboard;
 mod cursor;
 mod display;
+// ideae patch (global-menu)
 mod gtk_shell;
 mod popup;
 mod serial;

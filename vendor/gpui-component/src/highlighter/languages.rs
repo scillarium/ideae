@@ -519,6 +519,7 @@ impl Language {
                 "",
             ),
             #[cfg(feature = "tree-sitter-csharp")]
+            // ideae patch (more-languages)
             Self::CSharp => (
                 tree_sitter_c_sharp::LANGUAGE,
                 tree_sitter_c_sharp::HIGHLIGHTS_QUERY,
@@ -547,6 +548,7 @@ impl Language {
                 "",
             ),
             #[cfg(feature = "tree-sitter-cmake")]
+            // ideae patch (more-languages)
             Self::CMake => (
                 tree_sitter_cmake::LANGUAGE,
                 tree_sitter_cmake::HIGHLIGHTS_QUERY,

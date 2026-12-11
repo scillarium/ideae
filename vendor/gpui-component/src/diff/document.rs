@@ -479,6 +479,7 @@ impl DiffFile {
                 conflicts: Vec::new(),
             }),
             language: None,
+            // ideae patch (diff-review)
             whole: false,
             test: false,
         }

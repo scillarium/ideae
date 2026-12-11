@@ -50,6 +50,7 @@ impl From<ShapedLine> for InputLine {
         Self {
             len: line.len,
             width: line.width,
+            // ideae patch (inlays)
             content_width: line.width,
             text: line.text.clone(),
             content: Content::Text(line),
@@ -59,6 +60,7 @@ impl From<ShapedLine> for InputLine {
 impl InputLine {
     pub(crate) fn inline(text: SharedString, fragments: Vec<InlineFragment>) -> Self {
         let width = fragments.last().map_or(px(0.), |f| f.x + f.width);
+        // ideae patch (inlays: a trailing inlay is not the content's width)
         let content_width = fragments
             .iter()
             .find(|f| f.inlay.as_ref().is_some_and(|i| i.trailing))
@@ -76,6 +78,7 @@ impl InputLine {
             Content::Text(line) => line.x_for_index(ix),
             Content::Inline(fragments) => {
                 for f in fragments {
+                    // ideae patch (inlays)
                     if let Some(inlay) = &f.inlay {
                         // The cursor at a left inlay's offset is drawn before it.
                         if ix == f.range.start && inlay.bias == InlayBias::Left {
@@ -101,6 +104,7 @@ impl InputLine {
             Content::Inline(fragments) => {
                 for f in fragments {
                     if x <= f.x + f.width {
+                        // ideae patch (inlays)
                         if f.inlay.is_some() {
                             return f.range.start;
                         }
@@ -187,6 +191,7 @@ impl InputLine {
                     _ => px(0.),
                 };
                 for f in fragments {
+                    // ideae patch (inlays)
                     let mut x = offset + f.x;
                     if let Some(inlay) = &f.inlay {
                         if background {

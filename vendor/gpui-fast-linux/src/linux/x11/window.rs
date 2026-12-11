@@ -82,6 +82,7 @@ x11rb::atom_manager! {
         _NET_SUPPORTED,
         _MOTIF_WM_HINTS,
         _GTK_SHOW_WINDOW_MENU,
+        // ideae patch (global-menu)
         _GTK_APPLICATION_ID,
         _GTK_UNIQUE_BUS_NAME,
         _GTK_APPLICATION_OBJECT_PATH,

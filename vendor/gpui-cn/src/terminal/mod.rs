@@ -193,6 +193,7 @@ mod keys;
 mod links;
 mod options;
 pub mod park;
+// ideae patch (cn-pty) process, pty_io in cn-pty
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod pty;
 mod selection;

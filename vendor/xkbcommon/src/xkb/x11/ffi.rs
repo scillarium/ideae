@@ -18,6 +18,7 @@ pub enum xkb_x11_setup_xkb_extension_flags {
     NO_FLAGS = 0,
 }
 
+// ideae patch (x11-dlopen)
 type SetupXkbExtension = unsafe extern "C" fn(
     *mut xcb_connection_t,
     u16,

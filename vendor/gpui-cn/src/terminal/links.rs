@@ -300,6 +300,7 @@ mod tests {
     }
 
     #[test]
+    // ideae patch (links)
     fn a_folder_is_a_path_when_written_as_one() {
         assert_eq!(path_target("~/Downloads/player-list-categories/").as_deref(), Some("~/Downloads/player-list-categories/"));
         assert_eq!(path_target("~/Downloads").as_deref(), Some("~/Downloads"));

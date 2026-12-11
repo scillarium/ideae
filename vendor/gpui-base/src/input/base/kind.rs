@@ -399,6 +399,7 @@ impl Default for EditorExtras {
             hover_popover: None,
             hover_definition: HoverDefinition::default(),
             context_menu_task: Task::ready(Ok(())),
+            // ideae patch (completion-fixes)
             completion_pending: false,
         }
     }

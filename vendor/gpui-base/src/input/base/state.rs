@@ -1063,6 +1063,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                         });
                     }
                 } else {
+                    // ideae patch (blink-unfocused)
                     input.blink_cursor.update(cx, |blink_cursor, cx| blink_cursor.hold(cx));
                 }
             }),
@@ -1109,6 +1110,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             readonly: false,
             text_align: TextAlign::Left,
             masked: false,
+            // ideae patch (line-marks, inlays, gutter-notes, sticky-scopes, fold-api, highlighter-sleep, numbers-hidden)
             line_marks: Default::default(),
             line_mark_runs: Default::default(),
             hovered_inlay: None,
@@ -1146,6 +1148,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             longest_line_width: Cell::new(None),
             editor_paddings: Edges::default(),
             deferred_scroll_offset: None,
+            // ideae patch (jump-to-position)
             reveal_at: None,
             placeholder: SharedString::default(),
             mask_pattern: MaskPattern::default(),
@@ -1317,6 +1320,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) {
         if self.mode.is_folding() {
             self.display_map.set_fold_candidates(candidates);
+            // ideae patch (fold-api)
             for start in std::mem::take(&mut self.folds_to_restore) {
                 self.display_map.set_folded(start, true);
             }

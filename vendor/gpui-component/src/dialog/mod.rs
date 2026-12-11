@@ -10,6 +10,7 @@ mod title;
 
 pub use alert_dialog::*;
 pub use content::DialogContent;
+// ideae patch (selectable-dialogs)
 pub use description::{DialogDescription, DialogText};
 pub use dialog::*;
 pub(crate) use dispatch_anchor::DialogDispatchAnchor;

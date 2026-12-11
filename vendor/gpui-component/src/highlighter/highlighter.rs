@@ -6,6 +6,7 @@ use anyhow::{Context, Result, anyhow};
 use gpui::{HighlightStyle, SharedString};
 use gpui_base::input::RopeExt as _;
 use ropey::{ChunkCursor, Rope};
+// ideae patch (highlight-cache)
 use std::cell::RefCell;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -249,6 +250,7 @@ pub(crate) struct InjectionParseData {
 
 pub(crate) struct ReusableInjectionLayer {
     pub(crate) language_name: SharedString,
+    // ideae patch (highlight-cache)
     highlight_query: Arc<HighlightQuery>,
     pub(crate) ranges: Vec<tree_sitter::Range>,
     pub(crate) tree: Tree,
@@ -564,6 +566,7 @@ impl SyntaxHighlighter {
     fn build_inert(language: SharedString) -> Self {
         Self {
             language,
+            // ideae patch (highlight-cache)
             compiled: None,
             injections_query: None,
             text: Rope::new(),
@@ -597,6 +600,7 @@ impl SyntaxHighlighter {
             .set_language(&grammar)
             .context("parse set_language")?;
 
+        // ideae patch (highlight-cache)
         let compiled = COMPILED_LANGUAGES
             .get(&config.name, generation, || {
                 CompiledLanguage::compile(&config, &grammar)
@@ -631,6 +635,7 @@ impl SyntaxHighlighter {
     /// Apply only the structural `edit` to the existing tree and update the stored text,
     /// without re-parsing.
     pub fn edit_tree(&mut self, edit: Option<InputEdit>, text: &Rope) {
+        // ideae patch (highlight-cache): the per-range style cache dropped
         self.matched.get_mut().clear();
         if let (Some(edit), Some(tree)) = (edit, self.tree.as_mut()) {
             tree.edit(&edit);
@@ -699,6 +704,7 @@ impl SyntaxHighlighter {
         if self.text.eq(text) {
             return true;
         }
+        // ideae patch (highlight-cache): the per-range style cache dropped
         self.matched.get_mut().clear();
 
         // If there's no grammar for the language, just update the text.
@@ -776,6 +782,7 @@ impl SyntaxHighlighter {
         let query = self.injections_query.clone()?;
         Some(InjectionParseData {
             query,
+            // ideae patch (highlight-cache)
             content_capture_index: self
                 .compiled
                 .as_ref()
@@ -845,6 +852,7 @@ impl SyntaxHighlighter {
 
         fn resolve_language(
             language_name: &str,
+            // ideae patch (highlight-cache)
             query_cache: &mut HashMap<SharedString, Arc<HighlightQuery>>,
         ) -> Option<(SharedString, Arc<HighlightQuery>)> {
             let registry = LanguageRegistry::singleton();
@@ -902,6 +910,7 @@ impl SyntaxHighlighter {
         // Query objects are relatively expensive. Reuse one Arc per language
         // from the previous parse and compile only languages present in this
         // document, rather than eagerly retaining every registered grammar.
+        // ideae patch (highlight-cache)
         let mut highlight_queries: HashMap<SharedString, Arc<HighlightQuery>> = data
             .old_layers
             .iter()
@@ -1040,6 +1049,7 @@ impl SyntaxHighlighter {
     /// `old_tree`, when given, has been edited to match `text`.
     fn parse_injection_layer(
         language_name: &SharedString,
+        // ideae patch (highlight-cache)
         highlight_query: Arc<HighlightQuery>,
         ranges: Vec<tree_sitter::Range>,
         old_tree: Option<&Tree>,
@@ -1095,6 +1105,7 @@ impl SyntaxHighlighter {
         if !self.text.eq(text) {
             return;
         }
+        // ideae patch (highlight-cache): the per-range style cache dropped
         self.matched.get_mut().clear();
 
         self.tree = Some(tree);
@@ -1111,6 +1122,7 @@ impl SyntaxHighlighter {
         // The old layers are replaced below, so move them instead of cloning.
         let data = InjectionParseData {
             query,
+            // ideae patch (highlight-cache)
             content_capture_index: self
                 .compiled
                 .as_ref()
@@ -1135,6 +1147,7 @@ impl SyntaxHighlighter {
             return highlights;
         };
 
+        // ideae patch (highlight-cache)
         let Some(compiled) = &self.compiled else {
             return highlights;
         };
@@ -1158,6 +1171,7 @@ impl SyntaxHighlighter {
                 break;
             }
 
+            // ideae patch (highlight-cache)
             let HighlightQuery { query, names } = &*layer.highlight_query;
 
             let mut query_cursor = QueryCursor::new();
@@ -1180,6 +1194,7 @@ impl SyntaxHighlighter {
                         continue;
                     }
 
+                    // ideae patch (highlight-cache)
                     if let Some(highlight_name) = names.get(cap.index as usize) {
                         if !allow_overlapping_captures {
                             last_end = node_range.end;
@@ -1200,6 +1215,7 @@ impl SyntaxHighlighter {
             for cap in query_match.captures {
                 let node = cap.node;
 
+                // ideae patch (highlight-cache)
                 let Some(highlight_name) = names.get(cap.index as usize) else {
                     continue;
                 };
@@ -1231,6 +1247,7 @@ impl SyntaxHighlighter {
         highlights
     }
 
+    // ideae patch (highlight-cache)
     /// [`Self::match_styles`], kept until the text or the trees change.
     fn matched_styles(&self, range: &Range<usize>) -> Arc<[HighlightItem]> {
         if let Some((_, items)) = self.matched.borrow().iter().find(|(r, _)| r == range) {
@@ -1254,6 +1271,7 @@ impl SyntaxHighlighter {
         self.tree = None;
         self.text = Rope::new();
         self.injection_layers.clear();
+        // ideae patch (highlight-cache): the per-range style cache dropped
         self.matched.get_mut().clear();
         let injections_query = self.injections_query.take();
         self.update(None, text, None);
@@ -1296,6 +1314,7 @@ impl SyntaxHighlighter {
         let mut styles = vec![];
         let start_offset = range.start;
 
+        // ideae patch (highlight-cache)
         let highlights = self.matched_styles(range);
 
         // let mut iter_count = 0;

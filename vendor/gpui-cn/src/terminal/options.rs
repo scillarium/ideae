@@ -1,5 +1,6 @@
 //! Options for the engine and for a local terminal.
 
+// ideae patch (cn-pty)
 use std::time::Duration;
 
 /// Engine limits, with Ghostty's defaults: 10,000,000 bytes of scrollback
@@ -203,6 +204,7 @@ impl LocalTerminalOptions {
         &self.engine
     }
 
+    // ideae patch (cn-pty)
     /// The pty's options.
     pub fn pty(&self) -> &cn_pty::LocalTerminalOptions {
         &self.pty

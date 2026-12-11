@@ -61,6 +61,7 @@ wayland = [
     "wayland-protocols-wlr",
     "filedescriptor",
     "xkbcommon/wayland",
+    # ideae patch (global-menu) gtk_shell1 protocol
     "wayland-scanner",
     "open",
     "gpui/wayland",

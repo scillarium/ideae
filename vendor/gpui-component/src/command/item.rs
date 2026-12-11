@@ -257,6 +257,7 @@ impl CommandEntry {
             (Self::Item(item), Self::Item(other)) => item.same_layout(other),
             (Self::Group(group), Self::Group(other)) => group.same_layout(other),
             (Self::Separator, Self::Separator) => true,
+            // ideae patch (palette)
             (Self::Title(title), Self::Title(other)) => title == other,
             _ => false,
         }
@@ -269,6 +270,7 @@ impl Clone for CommandEntry {
             Self::Item(item) => Self::Item(item.clone()),
             Self::Group(group) => Self::Group(group.clone()),
             Self::Separator => Self::Separator,
+            // ideae patch (palette)
             Self::Title(title) => Self::Title(title.clone()),
         }
     }

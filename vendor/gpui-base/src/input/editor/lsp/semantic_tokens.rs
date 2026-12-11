@@ -116,6 +116,7 @@ impl Lsp {
         };
 
         let provider = provider.clone();
+        // ideae patch (semantic-legend: the legend read with the answer)
         let text = text.clone();
         // Fetch the whole document; results are cached and filtered to the
         // viewport at paint time (mirrors `update_document_colors`), so a

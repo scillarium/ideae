@@ -58,6 +58,7 @@ pub struct Label {
     highlights_text: Option<HighlightsMatch>,
 }
 
+// ideae patch (label-case-fold)
 /// Where `query` is in `text`, whatever the case, in `text`'s own offsets and
 /// from whole characters to whole characters. `prefix`: only at its start.
 pub fn folded_matches(text: &str, query: &str, prefix: bool) -> Vec<Range<usize>> {
