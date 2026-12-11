@@ -121,12 +121,12 @@ fn agents_start_subagents(cx: &mut gpui_kit::TestAppContext) {
     };
     assert!(shown(cx, format!("children-{}-Main", repo.display())) && !shown(cx, format!("child-{}-c1", repo.display())), "one, folded");
     step(cx, &mut |w, _, cx| {
-        w.children_folds.insert((repo.clone(), Who::Main), true);
+        w.sidebar.children_folds.insert((repo.clone(), Who::Main), true);
         cx.notify();
     });
     assert!(shown(cx, format!("child-{}-c1", repo.display())), "the subagent's row");
     step(cx, &mut |w, _, cx| {
-        w.children_folds.remove(&(repo.clone(), Who::Main));
+        w.sidebar.children_folds.remove(&(repo.clone(), Who::Main));
         cx.notify();
     });
     step(cx, &mut |w, window, cx| w.open_child(&repo, "c1", window, cx));
@@ -247,7 +247,7 @@ fn agents_start_subagents(cx: &mut gpui_kit::TestAppContext) {
     assert!(found(cx, fold.clone()), "the row of them all");
     assert!(!found(cx, format!("child-{}-c4", repo.display())), "folded");
     step(cx, &mut |w, _, cx| {
-        w.children_folds.insert((repo.clone(), Who::Main), true);
+        w.sidebar.children_folds.insert((repo.clone(), Who::Main), true);
         cx.notify();
     });
     assert!(found(cx, format!("child-{}-c4", repo.display())) && found(cx, format!("child-{}-c5", repo.display())), "opened");

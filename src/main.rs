@@ -299,11 +299,11 @@ impl Render for Workspace {
             )
             .child(
                 div().relative().flex_1().min_h_0().child(
-                    if rail && !self.sidebar_rail {
+                    if rail && !self.sidebar.sidebar_rail {
                         // Presenting: the rail, as wide as it was, for the time the presentation lasts.
                         h_flex()
                             .size_full()
-                            .child(div().w(self.rail_width).h_full().flex_none().child(self.render_rail(cx)))
+                            .child(div().w(self.sidebar.rail_width).h_full().flex_none().child(self.render_rail(cx)))
                             .child(div().flex_1().min_w_0().h_full().child(content))
                             .into_any_element()
                     } else {
@@ -318,7 +318,7 @@ impl Render for Workspace {
                             }
                         };
                         h_resizable("workspace")
-                            .with_state(&self.sidebar_split)
+                            .with_state(&self.sidebar.sidebar_split)
                             // Air: no line between the sidebar and the task: the room between them parts them, a grip
                             // in its middle.
                             .when(crate::style::look().plates, |group| {
@@ -328,7 +328,7 @@ impl Render for Workspace {
                             .on_resize(dragged(true))
                             .child(
                                 resizable_panel()
-                                    .size(if rail { self.rail_width } else { self.sidebar_width })
+                                    .size(if rail { self.sidebar.rail_width } else { self.sidebar.sidebar_width })
                                     .size_range(sidebar::RAIL_MIN..px(crate::style::look().sidebar_most))
                                     // Keeps its width when the window resizes.
                                     .fixed()
@@ -353,7 +353,7 @@ impl Render for Workspace {
                     },
                 )
                 // The whole sidebar over the task, while the pointer is on the rail or on it.
-                .when(rail && self.sidebar_peek, |body| {
+                .when(rail && self.sidebar.sidebar_peek, |body| {
                     body.child(
                         div()
                             .id("sidebar-peek")
@@ -361,7 +361,7 @@ impl Render for Workspace {
                             .top_0()
                             .left_0()
                             .bottom_0()
-                            .w(self.sidebar_width.max(px(220.)))
+                            .w(self.sidebar.sidebar_width.max(px(220.)))
                             .bg(cx.theme().background)
                             .border_r_1()
                             .border_color(cx.theme().border)

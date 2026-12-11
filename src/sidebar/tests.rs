@@ -47,7 +47,7 @@ fn many_tasks_scroll_and_are_not_squeezed(cx: &mut gpui_kit::TestAppContext) {
         for t in &mut w.projects[0].tasks[35..] {
             t.live.side = Some(crate::workspace::side::Side { parent: None, ahead: 0, dirty: false, about: None, child: None });
         }
-        w.open_paused.insert(repo.clone());
+        w.sidebar.open_paused.insert(repo.clone());
     });
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -116,7 +116,7 @@ fn questions_are_under_their_task_and_closed_ones_are_found(cx: &mut gpui_kit::T
             crate::state::set_settings(settings);
             let input = workspace.update(cx, |w, _| {
                 w.projects[0].collapsed = false;
-                w.search.clone()
+                w.sidebar.search.clone()
             });
             input.update(cx, |s, cx| s.set_value(text, window, cx));
             window.render_frame(cx);
@@ -262,7 +262,7 @@ fn paused_tasks_wait_folded_latest_first(cx: &mut gpui_kit::TestAppContext) {
     })
     .unwrap();
     // Fold: nothing is at work here, the project folds and its Paused line closes; again, unfolded, the line closed.
-    let folded = |cx: &mut gpui_kit::TestAppContext| workspace.update(cx, |w, _| (w.projects[0].collapsed, w.open_paused.is_empty()));
+    let folded = |cx: &mut gpui_kit::TestAppContext| workspace.update(cx, |w, _| (w.projects[0].collapsed, w.sidebar.open_paused.is_empty()));
     workspace.update(cx, |w, cx| w.fold_idle_projects(cx));
     assert_eq!(folded(cx), (true, true));
     workspace.update(cx, |w, cx| w.fold_idle_projects(cx));

@@ -374,8 +374,7 @@ pub struct Workspace {
     pub projects: Vec<Project>,
     /// The task in view, by worktree path.
     pub active: Option<PathBuf>,
-    pub active_collapsed: bool,
-    pub starred_collapsed: bool,
+    pub(crate) sidebar: crate::sidebar::Sidebar,
     /// Set while the window is shown to others: what is left in it.
     pub presenting: Option<present::Presenting>,
     /// The spaces, the one in the window (none: all of them), and the
@@ -389,30 +388,6 @@ pub struct Workspace {
     /// Kept alive for the app's lifetime: dropping it removes the socket.
     _bridge: Option<agent::Bridge>,
     pub appearance: Appearance,
-    pub sidebar_width: Pixels,
-    /// The sidebar drawn as a narrow rail, dragged that narrow; and whether
-    /// the whole of it is open over the task for the pointer on it.
-    pub sidebar_rail: bool,
-    pub sidebar_peek: bool,
-    pub(crate) peek_wait: Task<()>,
-    /// Whether the pointer is on the rail or the sidebar open from it, as last told.
-    pub(crate) peek_hovered: bool,
-    /// The rail's width, as dragged between its narrowest and the sidebar's.
-    pub rail_width: Pixels,
-    /// The divider between the sidebar (or the rail) and the task: one for both, so a drag goes on as one becomes the other.
-    pub(crate) sidebar_split: Entity<gpui_kit::component::resizable::ResizableState>,
-    /// The row of the rail shown whole under the pointer, as a dock's icon grows, and its wait.
-    pub(crate) rail_flyout: Option<crate::sidebar::RailKey>,
-    pub(crate) rail_flyout_wait: Task<()>,
-    pub(crate) rail_flyout_coming: Option<crate::sidebar::RailKey>,
-    /// Where the shown row of the rail and its whole were drawn, and whether the pointer was last on either.
-    pub(crate) rail_geom: std::rc::Rc<crate::sidebar::RailGeom>,
-    /// What the shown row is of: its task's or project's path.
-    pub(crate) rail_flyout_of: Option<std::path::PathBuf>,
-    /// The row of the rail under the pointer, and whether the rail is being scrolled.
-    pub(crate) rail_hovered: Option<crate::sidebar::RailKey>,
-    pub(crate) rail_scrolling: bool,
-    pub rail_scroll: ScrollHandle,
     /// Told that the battery runs low, this time it runs down.
     battery_told: bool,
     awake: crate::awake::Awake,
@@ -426,10 +401,6 @@ pub struct Workspace {
     /// the window's keystrokes, not bound: see `everywhere::Taps`).
     pub(crate) taps: Rc<std::cell::RefCell<crate::everywhere::Taps>>,
     pub sysmon: Entity<crate::sysmon::SysMon>,
-    /// Filters the sidebar's tasks.
-    pub search: Entity<InputState>,
-    /// The sidebar's list, for its scrollbar.
-    pub sidebar_scroll: ScrollHandle,
     /// How far down the window's buttons were last placed (macOS): Air's title bar is higher.
     pub(crate) window_buttons_y: Option<f32>,
     /// The state as last written, to write only changes.
@@ -449,9 +420,6 @@ pub struct Workspace {
     send_next_prompt: bool,
     /// Tasks named by a ticket's key alone, named once from their agent.
     naming_tasks: std::collections::HashSet<PathBuf>,
-    /// A chat is being dragged: the spaces it can be dropped into show
-    /// (sidebar). Set when its drag begins, read while one is on.
-    pub chat_dragged: Rc<std::cell::Cell<bool>>,
     /// Conversations copied for a question to start from, until it has.
     fork_copies: std::collections::HashMap<(PathBuf, u32), Vec<PathBuf>>,
     /// What questions' sessions were last read at, for how full they are.
@@ -495,20 +463,6 @@ pub struct Workspace {
     pub active_group: Option<String>,
     /// On the group's screen, the variant the menu bar's task items act on: the one clicked last.
     pub group_card: Option<PathBuf>,
-    /// Groups folded in the sidebar.
-    pub collapsed_groups: std::collections::HashSet<String>,
-    /// The agents' worktrees shown under a task (or a project's path, for
-    /// those in temporary places): folded until opened.
-    pub open_sides: std::collections::HashSet<PathBuf>,
-    /// An agent's subagents opened or folded here, against Settings' way (sidebar.rs).
-    pub children_folds: std::collections::HashMap<(PathBuf, crate::task::Who), bool>,
-    /// Tasks whose results found in their folder are listed open (sidebar.rs).
-    pub results_open: std::collections::HashSet<PathBuf>,
-    /// The projects whose Paused line is open, by their path.
-    pub open_paused: std::collections::HashSet<PathBuf>,
-    /// The task whose menu a right click opened: its tooltip would cover
-    /// the menu, so it is not shown till the pointer leaves the row.
-    pub menu_on: Option<PathBuf>,
     pub(crate) groups: variants::Groups,
     /// What each task's agent has used, by worktree, with when the
     /// transcript it is read from was last written to.
@@ -980,8 +934,7 @@ impl Workspace {
         let mut this = Self {
             projects: Vec::new(),
             active: None,
-            active_collapsed: saved.active_collapsed,
-            starred_collapsed: saved.starred_collapsed,
+            sidebar: crate::sidebar::Sidebar::new(&saved, window, cx),
             presenting: saved.presenting.as_ref().map(|p| present::Presenting::new(p.kept.iter().cloned().collect(), p.since)),
             spaces: saved.spaces.clone(),
             space: saved.space_id.clone(),
@@ -990,43 +943,16 @@ impl Workspace {
             hook_socket,
             _bridge: bridge,
             appearance,
-            sidebar_width: px(saved.sidebar_width.unwrap_or(crate::style::Look::of(&saved.settings.style).sidebar_first)),
-            sidebar_rail: saved.sidebar_rail,
-            sidebar_peek: false,
-            peek_wait: Task::ready(()),
-            peek_hovered: false,
-            rail_width: px(saved.rail_width.unwrap_or(f32::from(crate::sidebar::RAIL))).clamp(crate::sidebar::RAIL_MIN, crate::sidebar::RAIL_MAX),
-            sidebar_split: cx.new(|_| gpui_kit::component::resizable::ResizableState::default()),
-            rail_flyout: None,
-            rail_flyout_wait: Task::ready(()),
-            rail_flyout_coming: None,
-            rail_geom: Default::default(),
-            rail_flyout_of: None,
-            rail_hovered: None,
-            rail_scrolling: false,
-            rail_scroll: ScrollHandle::new(),
             battery_told: false,
             awake: Default::default(),
             window_left: None,
             desk: Default::default(),
             told_unlisted: saved.told_unlisted,
-            sidebar_scroll: ScrollHandle::new(),
             window_buttons_y: None,
             taps,
-            search: {
-                let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tasks…"));
-                cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()).detach();
-                search
-            },
             groups: variants::Groups::new(window, cx),
             active_group: None,
             group_card: None,
-            collapsed_groups: Default::default(),
-            open_sides: Default::default(),
-            children_folds: Default::default(),
-            results_open: Default::default(),
-            open_paused: Default::default(),
-            menu_on: None,
             usage: Default::default(),
             usage_shown: Default::default(),
             usage_seen: Vec::new(),
@@ -1045,7 +971,6 @@ impl Workspace {
             hosts: Default::default(),
             send_next_prompt: false,
             naming_tasks: Default::default(),
-            chat_dragged: Default::default(),
             fork_copies: Default::default(),
             question_usage: Default::default(),
             answer_hover: Task::ready(()),
@@ -1401,16 +1326,16 @@ impl Workspace {
     fn snapshot(&self, cx: &App) -> State {
         State {
             appearance: Some(self.appearance.label().to_lowercase()),
-            sidebar_width: Some(f32::from(self.sidebar_width)),
-            sidebar_rail: self.sidebar_rail,
-            rail_width: Some(f32::from(self.rail_width)),
+            sidebar_width: Some(f32::from(self.sidebar.sidebar_width)),
+            sidebar_rail: self.sidebar.sidebar_rail,
+            rail_width: Some(f32::from(self.sidebar.rail_width)),
             side_panel_width: cx.try_global::<SidePanelWidth>().map(|w| f32::from(w.0)),
             side_lower: cx.try_global::<crate::task::SideLayout>().map(|layout| layout.below),
             side_tabs_above: cx.try_global::<crate::task::SideLayout>().is_some_and(|layout| !layout.tabs_below()),
             side_split: cx.try_global::<crate::task::SideLayout>().and_then(|layout| layout.split).map(f32::from),
             told_unlisted: self.told_unlisted,
-            active_collapsed: self.active_collapsed,
-            starred_collapsed: self.starred_collapsed,
+            active_collapsed: self.sidebar.active_collapsed,
+            starred_collapsed: self.sidebar.starred_collapsed,
             presenting: self.presenting.as_ref().map(|p| state::PresentingState { kept: p.kept.iter().cloned().collect(), since: p.since }),
             spaces: self.spaces.clone(),
             space: self.space_name(self.space.as_deref()),

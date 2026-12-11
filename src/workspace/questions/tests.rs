@@ -226,7 +226,7 @@ fn a_question_beside_the_main_thread(cx: &mut gpui_kit::TestAppContext) {
     // The sidebar narrowed to its rail lists them too: in its Needs you, and under the project once
     // unfolded (folded, the rail has the project's name alone, as the list has).
     step(cx, &mut |w, _, cx| {
-        w.sidebar_rail = true;
+        w.sidebar.sidebar_rail = true;
         w.projects[0].collapsed = false;
         cx.notify();
     });
@@ -238,7 +238,7 @@ fn a_question_beside_the_main_thread(cx: &mut gpui_kit::TestAppContext) {
     })
     .unwrap();
     step(cx, &mut |w, _, cx| {
-        w.sidebar_rail = false;
+        w.sidebar.sidebar_rail = false;
         cx.notify();
     });
     step(cx, &mut |w, window, cx| {

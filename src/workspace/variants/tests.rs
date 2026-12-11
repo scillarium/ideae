@@ -420,7 +420,7 @@ fn two_variants_from_the_prompt_to_the_one_kept(cx: &mut TestAppContext) {
     assert!(!crate::workspace::present::on());
     // Dragged narrow, the sidebar is a rail; the whole of it opens over the task, with the way back.
     workspace.update(cx, |w, cx| {
-        (w.sidebar_rail, w.sidebar_peek) = (true, true);
+        (w.sidebar.sidebar_rail, w.sidebar.sidebar_peek) = (true, true);
         cx.notify();
     });
     cx.update_window(handle.into(), |_, window, cx| {
@@ -442,7 +442,7 @@ fn two_variants_from_the_prompt_to_the_one_kept(cx: &mut TestAppContext) {
         w.projects[pi].tasks[ti].live.view = view;
     });
     workspace.update(cx, |w, cx| {
-        (w.sidebar_rail, w.sidebar_peek) = (false, false);
+        (w.sidebar.sidebar_rail, w.sidebar.sidebar_peek) = (false, false);
         cx.notify();
     });
     // Spaces: the project is sorted into one; in another nothing of it is in the window or told, in all of them it is back.

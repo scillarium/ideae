@@ -131,14 +131,14 @@ fn agents_start_agents(cx: &mut gpui_kit::TestAppContext) {
     })
     .unwrap();
     // The sidebar narrowed to a rail has it too.
-    workspace.update(cx, |w, _| w.sidebar_rail = true);
+    workspace.update(cx, |w, _| w.sidebar.sidebar_rail = true);
     cx.update_window(handle.into(), |_, window, cx| {
         use gpui_kit::test::TestWindowExt as _;
         window.render_frame(cx);
         assert!(window.try_find(gpui_kit::SharedString::from(format!("rail-proposal-{declined}"))).is_some(), "on the rail");
     })
     .unwrap();
-    workspace.update(cx, |w, _| w.sidebar_rail = false);
+    workspace.update(cx, |w, _| w.sidebar.sidebar_rail = false);
     step(cx, &mut |w, window, cx| w.answer_proposal(declined, false, window, cx));
     assert_eq!(call(cx, &parent, None, "wait_for", serde_json::json!({ "id": declined })).text, "The user declined it.");
     // Allowed: made out of view, its agent sent the prompt, marked whose.

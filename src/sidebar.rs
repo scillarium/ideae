@@ -1,12 +1,12 @@
 //! The left sidebar: a search, the tasks that need you, then each project
 //! with its tasks. Rows drag to reorder; right-click for the rest.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, rc::Rc};
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
-    input::Input,
+    input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     h_flex, v_flex,
 };
@@ -388,7 +388,7 @@ enum QuestionRows {
 
 impl Workspace {
     pub fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let query = self.search.read(cx).value().trim().to_lowercase();
+        let query = self.sidebar.search.read(cx).value().trim().to_lowercase();
         let cards = crate::style::look().cards;
         // As high as its rows, inside what scrolls: a column held to the
         // panel's height would squeeze a row that clips (a truncated line) to nothing.
@@ -417,7 +417,7 @@ impl Workspace {
                 })
                 .collect();
             if !rows.is_empty() || !proposals.is_empty() {
-                let collapsed = self.active_collapsed;
+                let collapsed = self.sidebar.active_collapsed;
                 above = true;
                 let head = match cards {
                     true => air_head(format!("{} NEEDS YOU", if collapsed { "▸" } else { "▾" }), Some(rows.len() + proposals.len()), cx).when(collapsed, |s| s.mb(px(0.))),
@@ -428,7 +428,7 @@ impl Workspace {
                         .id("active-header")
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.active_collapsed = !this.active_collapsed;
+                            this.sidebar.active_collapsed = !this.sidebar.active_collapsed;
                             cx.notify();
                         })),
                 );
@@ -464,7 +464,7 @@ impl Workspace {
                 .filter(|&(pi, ti)| self.shows(pi, ti) && !waiting.contains(&(pi, ti)))
                 .collect();
             if !starred.is_empty() {
-                let collapsed = self.starred_collapsed;
+                let collapsed = self.sidebar.starred_collapsed;
                 let first = !above;
                 above = true;
                 let label = h_flex().gap_1().child(if collapsed { "▸" } else { "▾" }).child(div().text_color(STAR).child("★")).child("STARRED");
@@ -474,7 +474,7 @@ impl Workspace {
                         .id("starred-header")
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.starred_collapsed = !this.starred_collapsed;
+                            this.sidebar.starred_collapsed = !this.sidebar.starred_collapsed;
                             this.save_later(cx);
                             cx.notify();
                         })),
@@ -514,9 +514,9 @@ impl Workspace {
                 );
                 // A chat dragged: the spaces to drop it into, as a project is put into one; All for none of them.
                 if !cx.has_active_drag() {
-                    self.chat_dragged.set(false);
+                    self.sidebar.chat_dragged.set(false);
                 }
-                if self.chat_dragged.get() && !self.spaces.is_empty() {
+                if self.sidebar.chat_dragged.get() && !self.spaces.is_empty() {
                     list = list.child(self.render_chat_spaces(cx));
                 }
                 for ti in chats {
@@ -656,7 +656,7 @@ impl Workspace {
                             list = self.render_sides(list, pi, p.tasks[ti].path.clone(), "", under, cx);
                         } else if groups.insert(group.clone()) {
                             list = list.child(self.render_group_row(pi, group, false, cx));
-                            if !self.collapsed_groups.contains(group) {
+                            if !self.sidebar.collapsed_groups.contains(group) {
                                 for (_, ti) in self.members(group).into_iter().filter(|m| m.0 == pi && self.shows(m.0, m.1)) {
                                     list = list.child(self.render_task(pi, ti, Place::List, cx));
                                 }
@@ -785,14 +785,14 @@ impl Workspace {
                                 .border_color(crate::theme::air_frame(cx))
                                 .bg(cx.theme().foreground.opacity(0.03))
                                 .child(svg().path("side-icons/search.svg").size(spx(15.)).flex_none().text_color(cx.theme().muted_foreground))
-                                .child(div().flex_1().min_w_0().child(Input::new(&self.search).small().appearance(false).cleanable(true))),
+                                .child(div().flex_1().min_w_0().child(Input::new(&self.sidebar.search).small().appearance(false).cleanable(true))),
                         ),
                         false => top
                             .px_2()
                             .py_1p5()
                             .border_b_1()
                             .border_color(cx.theme().border)
-                            .child(div().flex_1().child(Input::new(&self.search).xsmall().appearance(false).cleanable(true))),
+                            .child(div().flex_1().child(Input::new(&self.sidebar.search).xsmall().appearance(false).cleanable(true))),
                     })
                     // Under the pointer: the projects where nothing runs fold, those where something does open.
                     .child(
@@ -846,8 +846,8 @@ impl Workspace {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(div().id("sidebar-list").size_full().overflow_y_scroll().track_scroll(&self.sidebar_scroll).child(list))
-                    .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.sidebar_scroll)),
+                    .child(div().id("sidebar-list").size_full().overflow_y_scroll().track_scroll(&self.sidebar.sidebar_scroll).child(list))
+                    .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.sidebar.sidebar_scroll)),
             );
         crate::zoom::rem_scaled(factor, sidebar)
     }
@@ -857,11 +857,11 @@ impl Workspace {
     /// them all (the Paused lines stay closed).
     pub(crate) fn fold_idle_projects(&mut self, cx: &mut Context<Self>) {
         let at_work: Vec<bool> = (0..self.projects.len()).map(|pi| self.at_work(pi, cx)).collect();
-        let folded = self.open_paused.is_empty() && self.projects.iter().zip(&at_work).all(|(p, at_work)| p.collapsed == !at_work);
+        let folded = self.sidebar.open_paused.is_empty() && self.projects.iter().zip(&at_work).all(|(p, at_work)| p.collapsed == !at_work);
         for (p, at_work) in self.projects.iter_mut().zip(at_work) {
             p.collapsed = !folded && !at_work;
         }
-        self.open_paused.clear();
+        self.sidebar.open_paused.clear();
         self.save_later(cx);
         cx.notify();
     }
@@ -976,24 +976,24 @@ impl Workspace {
     /// The divider dragged, and let go when `done`: narrower than a sidebar
     /// goes it is a rail, wider than a rail goes the sidebar, at once.
     pub(crate) fn sidebar_dragged(&mut self, width: Pixels, done: bool, cx: &mut Context<Self>) {
-        let was = self.sidebar_rail;
-        if self.sidebar_rail && width > RAIL_MAX {
-            self.sidebar_rail = false;
-        } else if !self.sidebar_rail && width < RAIL_BELOW {
-            self.sidebar_rail = true;
+        let was = self.sidebar.sidebar_rail;
+        if self.sidebar.sidebar_rail && width > RAIL_MAX {
+            self.sidebar.sidebar_rail = false;
+        } else if !self.sidebar.sidebar_rail && width < RAIL_BELOW {
+            self.sidebar.sidebar_rail = true;
         }
-        if was != self.sidebar_rail {
+        if was != self.sidebar.sidebar_rail {
             self.rail_dismiss(cx);
         }
-        if self.sidebar_rail {
-            self.rail_width = width.clamp(RAIL_MIN, RAIL_MAX);
+        if self.sidebar.sidebar_rail {
+            self.sidebar.rail_width = width.clamp(RAIL_MIN, RAIL_MAX);
         } else {
-            self.sidebar_width = width;
+            self.sidebar.sidebar_width = width;
         }
         if done {
             self.save_later(cx);
         }
-        if done || was != self.sidebar_rail {
+        if done || was != self.sidebar.sidebar_rail {
             cx.notify();
         }
     }
@@ -1001,31 +1001,31 @@ impl Workspace {
     /// The sidebar as a rail when it was dragged that narrow, and while
     /// presenting: the tasks are there, their names are not.
     pub fn sidebar_is_rail(&self) -> bool {
-        self.sidebar_rail || (self.is_presenting() && crate::state::with_settings(|s| s.present_rail))
+        self.sidebar.sidebar_rail || (self.is_presenting() && crate::state::with_settings(|s| s.present_rail))
     }
 
     /// Opens or closes the whole sidebar over the task, after a while: the
     /// pointer that crosses the rail, or clicks a task on it, opens
     /// nothing, and one that slips off the edge for an instant closes nothing.
     pub fn peek_sidebar(&mut self, open: bool, window: &Window, cx: &mut Context<Self>) {
-        self.peek_hovered = open;
+        self.sidebar.peek_hovered = open;
         // Not closed under a search being typed.
-        let searching = !open && self.search.read(cx).focus_handle(cx).is_focused(window);
+        let searching = !open && self.sidebar.search.read(cx).focus_handle(cx).is_focused(window);
         let rest = crate::state::with_settings(|s| s.rail_open_ms);
         // Set never to open: the rail alone, for going from task to task.
-        if open == self.sidebar_peek || searching || (open && rest == 0) {
-            self.peek_wait = Task::ready(());
+        if open == self.sidebar.sidebar_peek || searching || (open && rest == 0) {
+            self.sidebar.peek_wait = Task::ready(());
             return;
         }
         // A while on the rail before it opens: until then the rail is for
         // going from task to task, and nothing moves under the pointer.
         let wait = std::time::Duration::from_millis(if open { u64::from(rest) } else { 300 });
-        self.peek_wait = cx.spawn(async move |this, cx| {
+        self.sidebar.peek_wait = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             // A row's menu is drawn over the task, not over the sidebar: the pointer on it has
             // not left, and the sidebar going would take the menu with it. Waited out, for a
             // while at most; then it goes unless the pointer is back.
-            if !open && menu_waited_out(cx).await && this.read_with(cx, |this, _| this.peek_hovered).unwrap_or(false) {
+            if !open && menu_waited_out(cx).await && this.read_with(cx, |this, _| this.sidebar.peek_hovered).unwrap_or(false) {
                 return;
             }
             // A menu of the rail is up: it is what was asked for, not the sidebar.
@@ -1033,7 +1033,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |this, cx| {
-                this.sidebar_peek = open;
+                this.sidebar.sidebar_peek = open;
                 cx.notify();
             });
         });
@@ -1042,7 +1042,7 @@ impl Workspace {
     /// The rail: a mark for each task that is shown, the one in hand lit,
     /// and how its agent is and how full its context.
     pub fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.rail_geom.drawn.set(false);
+        self.sidebar.rail_geom.drawn.set(false);
         let muted = cx.theme().muted_foreground;
         let dialed = crate::state::with_settings(|s| s.context_dial);
         // The top's buttons stay; under them the rows scroll, as many projects as a laptop's height does not hold.
@@ -1116,8 +1116,8 @@ impl Workspace {
                         .child(div().w_full().pl(self.rail_px(14., 15., cx)).text_size(self.rail_px(10., 11., cx)).line_height(self.rail_px(12., 14., cx)).text_color(muted).truncate().child("proposed"))
                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.peek_wait = Task::ready(());
-                            this.sidebar_peek = true;
+                            this.sidebar.peek_wait = Task::ready(());
+                            this.sidebar.sidebar_peek = true;
                             cx.notify();
                         })),
                 );
@@ -1148,7 +1148,7 @@ impl Workspace {
             // As in the list: a folded project is its name, its paused tasks wait out of the way
             // unless its Paused line is open there.
             let folded = project.collapsed;
-            let paused_open = self.open_paused.contains(&project.path);
+            let paused_open = self.sidebar.open_paused.contains(&project.path);
             let tasks: Vec<usize> = if folded {
                 Vec::new()
             } else {
@@ -1181,7 +1181,7 @@ impl Workspace {
                     // Folded: how many run in it, and the mark that it opens.
                     .when(folded, |head| head.child(div().flex_none().pl_0p5().child(if running > 0 { format!("{running}▸") } else { "▸".into() })))
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.rail_hover(RailKey::Project(pi), *hovered, cx)))
-                    .when(self.rail_shows(RailKey::Project(pi)), |head| head.child(drawn_at(self.rail_geom.row_setter())))
+                    .when(self.rail_shows(RailKey::Project(pi)), |head| head.child(drawn_at(self.sidebar.rail_geom.row_setter())))
                     .children(self.rail_flyout(RailKey::Project(pi), cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.projects[pi].collapsed = !this.projects[pi].collapsed;
@@ -1231,11 +1231,11 @@ impl Workspace {
             }
         }
         // Its row not drawn (paused, archived, folded away, gone with a search): no whole of it either.
-        if self.rail_flyout.is_some() && !self.rail_geom.drawn.get() {
+        if self.sidebar.rail_flyout.is_some() && !self.sidebar.rail_geom.drawn.get() {
             let this = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = this.update(cx, |this, cx| {
-                    if this.rail_flyout.is_some() && !this.rail_geom.drawn.get() {
+                    if this.sidebar.rail_flyout.is_some() && !this.sidebar.rail_geom.drawn.get() {
                         this.rail_dismiss(cx);
                     }
                 });
@@ -1264,11 +1264,11 @@ impl Workspace {
                             .id("sidebar-rail-scroll")
                             .size_full()
                             .overflow_y_scroll()
-                            .track_scroll(&self.rail_scroll)
+                            .track_scroll(&self.sidebar.rail_scroll)
                             .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| this.rail_scrolled(cx)))
                             .child(rail),
                     )
-                    .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.rail_scroll)),
+                    .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.sidebar.rail_scroll)),
             ))
     }
 
@@ -1292,29 +1292,29 @@ impl Workspace {
     }
 
     fn rail_shows(&self, key: RailKey) -> bool {
-        self.rail_flyout == Some(key) && self.rail_key_path(key) == self.rail_flyout_of.as_deref()
+        self.sidebar.rail_flyout == Some(key) && self.rail_key_path(key) == self.sidebar.rail_flyout_of.as_deref()
     }
 
     /// A row's whole shown, or none; where the last one was is forgotten.
     fn rail_show(&mut self, key: Option<RailKey>, cx: &mut Context<Self>) {
-        self.rail_flyout_of = key.and_then(|k| self.rail_key_path(k).map(std::path::Path::to_path_buf));
-        if self.rail_flyout != key {
-            self.rail_geom.row.set(None);
-            self.rail_geom.whole.set(None);
+        self.sidebar.rail_flyout_of = key.and_then(|k| self.rail_key_path(k).map(std::path::Path::to_path_buf));
+        if self.sidebar.rail_flyout != key {
+            self.sidebar.rail_geom.row.set(None);
+            self.sidebar.rail_geom.whole.set(None);
         }
-        self.rail_flyout = key;
-        self.rail_geom.shown.set(key.is_some());
+        self.sidebar.rail_flyout = key;
+        self.sidebar.rail_geom.shown.set(key.is_some());
         // Shown for a row under the pointer: on it until a move says otherwise.
-        self.rail_geom.inside.set(key.is_some());
+        self.sidebar.rail_geom.inside.set(key.is_some());
         cx.notify();
     }
 
     /// No whole, and none coming: the pointer went out of the window, a
     /// click landed elsewhere, the rail scrolled or stopped being one.
     pub(crate) fn rail_dismiss(&mut self, cx: &mut Context<Self>) {
-        self.rail_flyout_wait = Task::ready(());
-        self.rail_flyout_coming = None;
-        if self.rail_flyout.is_some() {
+        self.sidebar.rail_flyout_wait = Task::ready(());
+        self.sidebar.rail_flyout_coming = None;
+        if self.sidebar.rail_flyout.is_some() {
             self.rail_show(None, cx);
         }
     }
@@ -1327,36 +1327,36 @@ impl Workspace {
     /// dialog opens, never says it was left.
     pub(crate) fn rail_hover(&mut self, key: RailKey, on: bool, cx: &mut Context<Self>) {
         if on {
-            self.rail_hovered = Some(key);
-        } else if self.rail_hovered == Some(key) {
-            self.rail_hovered = None;
+            self.sidebar.rail_hovered = Some(key);
+        } else if self.sidebar.rail_hovered == Some(key) {
+            self.sidebar.rail_hovered = None;
         }
         // Scrolling: rows pass under the pointer; the one it rests on is shown when the rail stops.
-        if self.rail_scrolling {
+        if self.sidebar.rail_scrolling {
             return;
         }
         if !on {
-            if self.rail_flyout_coming == Some(key) {
-                self.rail_flyout_coming = None;
-                self.rail_flyout_wait = Task::ready(());
+            if self.sidebar.rail_flyout_coming == Some(key) {
+                self.sidebar.rail_flyout_coming = None;
+                self.sidebar.rail_flyout_wait = Task::ready(());
             }
             return;
         }
         if self.rail_shows(key) {
-            self.rail_flyout_wait = Task::ready(());
+            self.sidebar.rail_flyout_wait = Task::ready(());
             return;
         }
-        if self.rail_flyout.is_some() {
-            self.rail_flyout_wait = Task::ready(());
-            self.rail_flyout_coming = None;
+        if self.sidebar.rail_flyout.is_some() {
+            self.sidebar.rail_flyout_wait = Task::ready(());
+            self.sidebar.rail_flyout_coming = None;
             self.rail_show(Some(key), cx);
             return;
         }
-        self.rail_flyout_coming = Some(key);
-        self.rail_flyout_wait = cx.spawn(async move |this, cx| {
+        self.sidebar.rail_flyout_coming = Some(key);
+        self.sidebar.rail_flyout_wait = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
             let _ = this.update(cx, |this, cx| {
-                this.rail_flyout_coming = None;
+                this.sidebar.rail_flyout_coming = None;
                 this.rail_show(Some(key), cx);
             });
         });
@@ -1367,12 +1367,12 @@ impl Workspace {
     /// row the pointer is on when the scrolling stops is shown then.
     fn rail_scrolled(&mut self, cx: &mut Context<Self>) {
         self.rail_dismiss(cx);
-        self.rail_scrolling = true;
-        self.rail_flyout_wait = cx.spawn(async move |this, cx| {
+        self.sidebar.rail_scrolling = true;
+        self.sidebar.rail_flyout_wait = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(350)).await;
             let _ = this.update(cx, |this, cx| {
-                this.rail_scrolling = false;
-                if let Some(key) = this.rail_hovered {
+                this.sidebar.rail_scrolling = false;
+                if let Some(key) = this.sidebar.rail_hovered {
                     this.rail_show(Some(key), cx);
                 }
             });
@@ -1384,18 +1384,18 @@ impl Workspace {
     /// up, the whole is gone. Where the pointer is then decides, not where
     /// it was when it left: a menu chosen from, it may be back.
     fn rail_pointer(&mut self, inside: bool, cx: &mut Context<Self>) {
-        if self.rail_flyout.is_none() || self.rail_flyout_coming.is_some() {
+        if self.sidebar.rail_flyout.is_none() || self.sidebar.rail_flyout_coming.is_some() {
             return;
         }
         if inside {
-            self.rail_flyout_wait = Task::ready(());
+            self.sidebar.rail_flyout_wait = Task::ready(());
             return;
         }
-        self.rail_flyout_wait = cx.spawn(async move |this, cx| {
+        self.sidebar.rail_flyout_wait = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
             menu_waited_out(cx).await;
             let _ = this.update(cx, |this, cx| {
-                if !this.rail_geom.holds() {
+                if !this.sidebar.rail_geom.holds() {
                     this.rail_show(None, cx);
                 }
             });
@@ -1406,7 +1406,7 @@ impl Workspace {
     /// row is shown whole: listened to as events go down, before a menu or
     /// a dialog over the rail can keep one to itself.
     fn rail_listener(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (geom, this) = (self.rail_geom.clone(), cx.weak_entity());
+        let (geom, this) = (self.sidebar.rail_geom.clone(), cx.weak_entity());
         canvas(|_, _, _| {}, move |_, _, window, _| {
             let moved = {
                 let (geom, this) = (geom.clone(), this.clone());
@@ -1455,7 +1455,7 @@ impl Workspace {
         if !self.rail_shows(key) {
             return None;
         }
-        self.rail_geom.drawn.set(true);
+        self.sidebar.rail_geom.drawn.set(true);
         WHOLE_ROWS.with(|w| w.set(true));
         let whole = match key {
             RailKey::Task(pi, ti, section) => self.render_task(pi, ti, if section == "waiting" { Place::Front } else { Place::List }, cx),
@@ -1464,7 +1464,7 @@ impl Workspace {
         WHOLE_ROWS.with(|w| w.set(false));
         let width = px(320.);
         let cards = crate::style::look().cards;
-        let geom = self.rail_geom.clone();
+        let geom = self.sidebar.rail_geom.clone();
         // Beside the rail at the row's height, not over it: the rest of the rail stays under the pointer.
         Some(
             div().absolute().top_0().left_full().child(deferred(
@@ -1655,11 +1655,11 @@ impl Workspace {
                         })
                         .relative()
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.rail_hover(key, *hovered, cx)))
-                        .when(self.rail_shows(key), |row| row.child(drawn_at(self.rail_geom.row_setter())))
+                        .when(self.rail_shows(key), |row| row.child(drawn_at(self.sidebar.rail_geom.row_setter())))
                         .children(flyout)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             // Gone to a task: the rail did its work, and does not open over it.
-                            this.peek_wait = Task::ready(());
+                            this.sidebar.peek_wait = Task::ready(());
                             this.show_task(&path, window, cx);
                         }))
                         // The task's own menu, as on its row in the list.
@@ -2247,7 +2247,7 @@ impl Workspace {
         let project = &self.projects[pi];
         let head = &project.tasks[first];
         let muted = cx.theme().muted_foreground;
-        let folded = self.collapsed_groups.contains(group);
+        let folded = self.sidebar.collapsed_groups.contains(group);
         let is_active = self.active_group.as_deref() == Some(group);
         // A variant in view keeps its group in sight.
         let holds_active = members.iter().any(|&(pi, ti)| self.active.as_deref() == Some(self.projects[pi].tasks[ti].path.as_path()));
@@ -2300,8 +2300,8 @@ impl Workspace {
                             .child(if in_active { "" } else if folded { "▸" } else { "▾" })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                if !this.collapsed_groups.remove(&fold) {
-                                    this.collapsed_groups.insert(fold.clone());
+                                if !this.sidebar.collapsed_groups.remove(&fold) {
+                                    this.sidebar.collapsed_groups.insert(fold.clone());
                                 }
                                 cx.notify();
                             })),
@@ -2543,7 +2543,7 @@ impl Workspace {
         // One row for them all, however many: opened to list them, folded to keep the list short.
         {
             let key = (t.path.clone(), who);
-            let open = self.children_folds.get(&key).copied().unwrap_or_else(|| crate::state::with_settings(|s| s.subagents_open));
+            let open = self.sidebar.children_folds.get(&key).copied().unwrap_or_else(|| crate::state::with_settings(|s| s.subagents_open));
             let working = rows.iter().filter(|r| r.state == ChildState::Running).count();
             let n = rows.len();
             let mut text = format!("{n} subagent{}", if n == 1 { "" } else { "s" });
@@ -2586,7 +2586,7 @@ impl Workspace {
                     })
                     .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Subagents its agent started: a click lists or folds them. Folded or not at first: the ⋯ menu above").build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.children_folds.insert(key.clone(), !open);
+                        this.sidebar.children_folds.insert(key.clone(), !open);
                         cx.notify();
                     })),
             );
@@ -2687,7 +2687,7 @@ impl Workspace {
             return rows;
         }
         let path = t.path.clone();
-        let open = self.results_open.contains(&path);
+        let open = self.sidebar.results_open.contains(&path);
         let muted = cx.theme().muted_foreground;
         let n = found.len();
         let held = !open && found.iter().any(|(at, _)| in_hand(*at));
@@ -2740,8 +2740,8 @@ impl Workspace {
                 .on_click(cx.listener({
                     let path = path.clone();
                     move |this, _, _, cx| {
-                        if !this.results_open.remove(&path) {
-                            this.results_open.insert(path.clone());
+                        if !this.sidebar.results_open.remove(&path) {
+                            this.sidebar.results_open.insert(path.clone());
                         }
                         cx.notify();
                     }
@@ -2895,7 +2895,7 @@ impl Workspace {
             return list;
         }
         let tasks = &self.projects[pi].tasks;
-        let open = self.open_sides.contains(&key);
+        let open = self.sidebar.open_sides.contains(&key);
         let changed = sides.iter().filter(|&&ti| tasks[ti].live.side.as_ref().is_some_and(|s| s.dirty || s.ahead > 0)).count();
         let mut text = format!("{} {} {what}agent worktree{}", if open { "▾" } else { "▸" }, sides.len(), if sides.len() == 1 { "" } else { "s" });
         if changed > 0 {
@@ -2917,8 +2917,8 @@ impl Workspace {
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Worktrees agents made for themselves: opened without an agent, a subagent's with its transcript").build(window, cx))
                 .child(text)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.open_sides.remove(&fold) {
-                        this.open_sides.insert(fold.clone());
+                    if !this.sidebar.open_sides.remove(&fold) {
+                        this.sidebar.open_sides.insert(fold.clone());
                     }
                     cx.notify();
                 })),
@@ -2956,7 +2956,7 @@ impl Workspace {
             return list;
         }
         let p = &self.projects[pi];
-        let open = self.open_paused.contains(&p.path);
+        let open = self.sidebar.open_paused.contains(&p.path);
         paused.sort_by_key(|&ti| std::cmp::Reverse(p.tasks[ti].last_active));
         let fold = p.path.clone();
         list = list.child(
@@ -2976,8 +2976,8 @@ impl Workspace {
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Paused tasks, the latest first: a click goes on with one where it stopped").build(window, cx))
                 .child(format!("{} Paused · {}", if open { "▾" } else { "▸" }, paused.len()))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.open_paused.remove(&fold) {
-                        this.open_paused.insert(fold.clone());
+                    if !this.sidebar.open_paused.remove(&fold) {
+                        this.sidebar.open_paused.insert(fold.clone());
                     }
                     cx.notify();
                 })),
@@ -3105,7 +3105,7 @@ impl Workspace {
                     .child(name)
                     .drag_over::<DraggedRow>(|s, _, _, cx| s.border_color(cx.theme().primary).bg(cx.theme().accent))
                     .on_drop(cx.listener(move |this, row: &DraggedRow, window, cx| {
-                        this.chat_dragged.set(false);
+                        this.sidebar.chat_dragged.set(false);
                         if let DraggedRow::Task { project, path, .. } = row
                             && this.projects.get(*project).is_some_and(|p| p.chats)
                         {
@@ -3125,7 +3125,7 @@ impl Workspace {
         let t = &project.tasks[ti];
         let path = t.path.clone();
         // Under its group a variant is its letter and what sets it apart.
-        let listed = !t.group.is_empty() && !in_active && self.search.read(cx).value().trim().is_empty();
+        let listed = !t.group.is_empty() && !in_active && self.sidebar.search.read(cx).value().trim().is_empty();
         let label: SharedString = if listed {
             let letter = crate::workspace::variants::letter(t.variant);
             if t.note.is_empty() { letter } else { format!("{letter} · {}", t.note) }.into()
@@ -3650,7 +3650,7 @@ impl Workspace {
         // A variant keeps its place in its group.
         // Under Paused, in the order last worked in: not where a drop would put it.
         if place == Place::List && !grouped {
-            let (dragged, chat) = (self.chat_dragged.clone(), project.chats);
+            let (dragged, chat) = (self.sidebar.chat_dragged.clone(), project.chats);
             row = row
                 .on_drag(DraggedRow::Task { project: pi, at: ti, path: path.clone(), name: label }, move |row, _, window, cx| {
                     // A chat's drag shows the spaces it can go to.
@@ -3735,22 +3735,110 @@ impl Workspace {
         let (pressed, left) = (path.clone(), path.clone());
         row = row
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
-                this.menu_on = Some(pressed.clone());
+                this.sidebar.menu_on = Some(pressed.clone());
                 cx.notify();
             }))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if !hovered && this.menu_on.as_ref() == Some(&left) {
-                    this.menu_on = None;
+                if !hovered && this.sidebar.menu_on.as_ref() == Some(&left) {
+                    this.sidebar.menu_on = None;
                     cx.notify();
                 }
             }));
-        if self.menu_on.as_ref() != Some(&path) {
+        if self.sidebar.menu_on.as_ref() != Some(&path) {
             row = row.tooltip(move |window, cx| {
                 let told = told.clone();
                 gpui_kit::component::tooltip::Tooltip::element(move |_, _| div().max_w(px(420.)).child(told.clone())).build(window, cx)
             });
         }
         row.test_support().context_menu(menu).into_any_element()
+    }
+}
+
+/// What the sidebar shows and how: its width or rail, what is folded or open in it, the pointer on it.
+pub(crate) struct Sidebar {
+    pub active_collapsed: bool,
+    pub starred_collapsed: bool,
+    pub sidebar_width: Pixels,
+    /// The sidebar drawn as a narrow rail, dragged that narrow; and whether
+    /// the whole of it is open over the task for the pointer on it.
+    pub sidebar_rail: bool,
+    pub sidebar_peek: bool,
+    pub(crate) peek_wait: Task<()>,
+    /// Whether the pointer is on the rail or the sidebar open from it, as last told.
+    pub(crate) peek_hovered: bool,
+    /// The rail's width, as dragged between its narrowest and the sidebar's.
+    pub rail_width: Pixels,
+    /// The divider between the sidebar (or the rail) and the task: one for both, so a drag goes on as one becomes the other.
+    pub(crate) sidebar_split: Entity<gpui_kit::component::resizable::ResizableState>,
+    /// The row of the rail shown whole under the pointer, as a dock's icon grows, and its wait.
+    pub(crate) rail_flyout: Option<RailKey>,
+    pub(crate) rail_flyout_wait: Task<()>,
+    pub(crate) rail_flyout_coming: Option<RailKey>,
+    /// Where the shown row of the rail and its whole were drawn, and whether the pointer was last on either.
+    pub(crate) rail_geom: Rc<RailGeom>,
+    /// What the shown row is of: its task's or project's path.
+    pub(crate) rail_flyout_of: Option<std::path::PathBuf>,
+    /// The row of the rail under the pointer, and whether the rail is being scrolled.
+    pub(crate) rail_hovered: Option<RailKey>,
+    pub(crate) rail_scrolling: bool,
+    pub rail_scroll: ScrollHandle,
+    /// Filters the sidebar's tasks.
+    pub search: Entity<InputState>,
+    /// The sidebar's list, for its scrollbar.
+    pub sidebar_scroll: ScrollHandle,
+    /// A chat is being dragged: the spaces it can be dropped into show
+    /// (sidebar). Set when its drag begins, read while one is on.
+    pub chat_dragged: Rc<std::cell::Cell<bool>>,
+    /// Groups folded in the sidebar.
+    pub collapsed_groups: std::collections::HashSet<String>,
+    /// The agents' worktrees shown under a task (or a project's path, for
+    /// those in temporary places): folded until opened.
+    pub open_sides: std::collections::HashSet<PathBuf>,
+    /// An agent's subagents opened or folded here, against Settings' way (sidebar.rs).
+    pub children_folds: std::collections::HashMap<(PathBuf, crate::task::Who), bool>,
+    /// Tasks whose results found in their folder are listed open (sidebar.rs).
+    pub results_open: std::collections::HashSet<PathBuf>,
+    /// The projects whose Paused line is open, by their path.
+    pub open_paused: std::collections::HashSet<PathBuf>,
+    /// The task whose menu a right click opened: its tooltip would cover
+    /// the menu, so it is not shown till the pointer leaves the row.
+    pub menu_on: Option<PathBuf>,
+}
+
+impl Sidebar {
+    pub(crate) fn new(saved: &crate::state::State, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        Self {
+            active_collapsed: saved.active_collapsed,
+            starred_collapsed: saved.starred_collapsed,
+            sidebar_width: px(saved.sidebar_width.unwrap_or(crate::style::Look::of(&saved.settings.style).sidebar_first)),
+            sidebar_rail: saved.sidebar_rail,
+            rail_width: px(saved.rail_width.unwrap_or(f32::from(RAIL))).clamp(RAIL_MIN, RAIL_MAX),
+            sidebar_split: cx.new(|_| gpui_kit::component::resizable::ResizableState::default()),
+            search: {
+                let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tasks…"));
+                cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+                search
+            },
+            sidebar_peek: Default::default(),
+            peek_wait: Task::ready(()),
+            peek_hovered: Default::default(),
+            rail_flyout: Default::default(),
+            rail_flyout_wait: Task::ready(()),
+            rail_flyout_coming: Default::default(),
+            rail_geom: Default::default(),
+            rail_flyout_of: Default::default(),
+            rail_hovered: Default::default(),
+            rail_scrolling: Default::default(),
+            rail_scroll: ScrollHandle::new(),
+            sidebar_scroll: ScrollHandle::new(),
+            chat_dragged: Default::default(),
+            collapsed_groups: Default::default(),
+            open_sides: Default::default(),
+            children_folds: Default::default(),
+            results_open: Default::default(),
+            open_paused: Default::default(),
+            menu_on: Default::default(),
+        }
     }
 }
 
