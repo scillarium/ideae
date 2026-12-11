@@ -108,7 +108,7 @@ fn snapshot_there(_: &Path, _: &str) -> Option<String> {
 /// made, and what lay untracked in the worktree. Not for the UI thread.
 pub fn new_files(root: &Path, steps: &Steps) -> Vec<String> {
     let Some(last) = steps.done.last() else { return Vec::new() };
-    git::git_status(root, &["diff", "--name-only", "--diff-filter=A", "HEAD", &last.tree]).map(|o| o.lines().map(str::to_string).collect()).unwrap_or_default()
+    git::git_ok(root, &["diff", "--name-only", "--diff-filter=A", "HEAD", &last.tree]).map(|o| o.lines().map(str::to_string).collect()).unwrap_or_default()
 }
 
 /// Whether two plans are one going on: a step of the one is in the other.
@@ -121,15 +121,15 @@ fn same_plan(before: &[(String, String)], now: &[(String, String)]) -> bool {
 /// that changed nothing left out); what came after the last step stays
 /// uncommitted. Not for the UI thread.
 pub fn commit_steps(root: &Path, steps: &Steps) -> Result<usize, String> {
-    let head = git::git_status(root, &["rev-parse", "HEAD"])?.trim().to_string();
+    let head = git::git_ok(root, &["rev-parse", "HEAD"])?.trim().to_string();
     if head != steps.head {
         return Err("The branch has moved since the plan began (a commit, a pull): its steps no longer stand on it. Commit as usual.".into());
     }
-    let head_tree = git::git_status(root, &["rev-parse", "HEAD^{tree}"])?.trim().to_string();
+    let head_tree = git::git_ok(root, &["rev-parse", "HEAD^{tree}"])?.trim().to_string();
     let mut parent = head;
     let mut tree = head_tree;
     let mut made = 0;
-    let commit = |tree: &str, parent: &str, message: &str| -> Result<String, String> { git::git_status(root, &["commit-tree", tree, "-p", parent, "-m", message]).map(|c| c.trim().to_string()) };
+    let commit = |tree: &str, parent: &str, message: &str| -> Result<String, String> { git::git_ok(root, &["commit-tree", tree, "-p", parent, "-m", message]).map(|c| c.trim().to_string()) };
     if !steps.base.is_empty() && steps.base != tree {
         parent = commit(&steps.base, &parent, "Before the plan")?;
         tree = steps.base.clone();
@@ -147,7 +147,7 @@ pub fn commit_steps(root: &Path, steps: &Steps) -> Result<usize, String> {
         return Ok(0);
     }
     // The branch on the last of them, the index with it; the files stay as they are.
-    git::git_status(root, &["reset", "-q", &parent])?;
+    git::git_ok(root, &["reset", "-q", &parent])?;
     Ok(made)
 }
 
@@ -210,7 +210,7 @@ impl TaskView {
             }
             let taken = cx
                 .background_spawn(async move {
-                    let rev = |what: &str| git::git_status(&root, &["rev-parse", what]).ok().map(|h| h.trim().to_string()).unwrap_or_default();
+                    let rev = |what: &str| git::git_ok(&root, &["rev-parse", what]).ok().map(|h| h.trim().to_string()).unwrap_or_default();
                     let head = (rev("HEAD"), rev("HEAD^{tree}"));
                     (snapshot(&root, &branch), head, take_user_saved(&root))
                 })
@@ -415,7 +415,7 @@ impl TaskView {
         let (root, to) = (self.root.clone(), step.tree.clone());
         cx.spawn(async move |this, cx| {
             let tree = to.clone();
-            let parsed = cx.background_spawn(async move { parse_patch(git::git_status(&root, &["diff", &from, &to]).unwrap_or_default(), &mut 0, &root) }).await;
+            let parsed = cx.background_spawn(async move { parse_patch(git::git_ok(&root, &["diff", &from, &to]).unwrap_or_default(), &mut 0, &root) }).await;
             let _ = this.update(cx, |t, cx| {
                 // Another step asked for meanwhile.
                 if t.changes.read(cx).step != ix {
@@ -933,7 +933,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ideae-steps-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| crate::git::git_status(&dir, args).unwrap().trim().to_string();
+        let git = |args: &[&str]| crate::git::git_ok(&dir, args).unwrap().trim().to_string();
         git(&["init", "-q", "-b", "main"]);
         git(&["config", "user.name", "t"]);
         git(&["config", "user.email", "t@t"]);

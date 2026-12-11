@@ -1,11 +1,11 @@
-use super::{discard, restore, run, snapshot};
+use super::{discard, git_said, restore, snapshot};
 
 #[test]
 fn discard_then_restore_brings_back_worktree_and_index() {
     let root = std::env::temp_dir().join(format!("ideae-snap-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    let git = |args: &[&str]| run(&root, "git", args).unwrap();
+    let git = |args: &[&str]| git_said(&root, args).unwrap();
     git(&["init", "-q"]);
     // Windows runners have core.autocrlf on, which would check out "one\r\n".
     git(&["config", "core.autocrlf", "false"]);

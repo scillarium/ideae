@@ -136,7 +136,7 @@ fn a_plan_comes_from_every_agent_and_its_steps_are_kept(cx: &mut gpui_kit::TestA
 
     // Each step's own diff, as By step reads it.
     let trees = task.read_with(cx, |t, _| (t.steps.base.clone(), t.steps.done[0].tree.clone(), t.steps.done[1].tree.clone()));
-    let diff = |from: &str, to: &str| crate::git::git_status(&repo, &["diff", "--name-status", from, to]).unwrap();
+    let diff = |from: &str, to: &str| crate::git::git_ok(&repo, &["diff", "--name-status", from, to]).unwrap();
     assert_eq!(diff(&trees.0, &trees.1), "R100\tmain.rs\tapp.rs\n");
     assert_eq!(diff(&trees.1, &trees.2), "M\tapp.rs\nA\tnotes.txt\n");
 

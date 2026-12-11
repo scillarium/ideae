@@ -475,10 +475,8 @@ impl Crew {
 /// an agent reads. Not on the UI thread.
 fn changes_of(root: &Path, base: &str) -> Result<String, String> {
     const MOST: usize = 60_000;
-    let git = |args: &[&str]| -> Result<String, String> {
-        let out = crate::procs::command("git").current_dir(root).args(args).output().map_err(|e| e.to_string())?;
-        if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
-    };
+    // Where the task is: on another machine, there.
+    let git = |args: &[&str]| crate::git::git_ok(root, args);
     let fork = git(&["merge-base", "HEAD", base]).map(|s| s.trim().to_string()).unwrap_or_else(|_| "HEAD".into());
     let log = git(&["log", "--format=%h %s", &format!("{fork}..HEAD")])?;
     let stat = git(&["diff", "--stat", &fork])?;

@@ -366,19 +366,19 @@ pub fn place_notes(notes: &[ToPost], diff: &str, body: &str, old_line: impl Fn(&
 pub fn post_review(root: &Path, pr: &Pr, event: crate::integrations::ReviewEvent, body: &str, notes: &[ToPost]) -> Result<(String, usize), NotPosted> {
     let host = code_host(root).map_err(|e| e.to_string())?;
     let refs = host.review_refs(root, pr).map_err(|e| e.to_string())?;
-    let have = |sha: &str| crate::git::run(root, "git", &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_ok();
+    let have = |sha: &str| crate::git::git_said(root, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_ok();
     for sha in [&refs.head, &refs.start, &refs.base] {
         if !sha.is_empty() && !have(sha) {
-            let _ = crate::git::run(root, "git", &["fetch", "-q", "origin", sha]);
+            let _ = crate::git::git_said(root, &["fetch", "-q", "origin", sha]);
         }
     }
     if !have(&refs.head) {
         return Err("the request's last commit is not here, and fetching it did not bring it".into());
     }
     // The notes' lines are the worktree's: posted on another commit, they would be off.
-    let here = crate::git::run(root, "git", &["rev-parse", "HEAD"])?;
+    let here = crate::git::git_said(root, &["rev-parse", "HEAD"])?;
     if here.trim() != refs.head {
-        let newer = crate::git::run(root, "git", &["merge-base", "--is-ancestor", here.trim(), &refs.head]).is_ok();
+        let newer = crate::git::git_said(root, &["merge-base", "--is-ancestor", here.trim(), &refs.head]).is_ok();
         return Err(if newer {
             "the request has new commits since this review: Review again brings them in, then post".into()
         } else {
@@ -387,16 +387,16 @@ pub fn post_review(root: &Path, pr: &Pr, event: crate::integrations::ReviewEvent
     }
     // Changes numbers its lines by the files as they are, uncommitted edits included.
     if !notes.is_empty() {
-        let edited = crate::git::run(root, "git", &["-c", "core.quotePath=false", "diff", "--name-only", "HEAD"])?;
+        let edited = crate::git::git_said(root, &["-c", "core.quotePath=false", "diff", "--name-only", "HEAD"])?;
         if let Some(path) = edited.lines().find(|f| notes.iter().any(|n| n.path == *f)) {
             return Err(format!("{path} has uncommitted changes: the lines of its comments would be off on the request").into());
         }
     }
     // GitHub's diff of a request is from where it left its base.
-    let base = if refs.base.is_empty() { crate::git::run(root, "git", &["merge-base", &refs.start, &refs.head])? } else { refs.base.clone() };
+    let base = if refs.base.is_empty() { crate::git::git_said(root, &["merge-base", &refs.start, &refs.head])? } else { refs.base.clone() };
     let diff = request_diff(root, base.trim(), &refs.head)?;
     let old_line = |path: &str, line: usize| -> Option<String> {
-        let text = crate::git::run(root, "git", &["show", &format!("{}:{path}", base.trim())]).ok()?;
+        let text = crate::git::git_said(root, &["show", &format!("{}:{path}", base.trim())]).ok()?;
         text.lines().nth(line.checked_sub(1)?).map(str::to_string)
     };
     let (comments, text) = place_notes(notes, &diff, body, old_line);
@@ -436,7 +436,7 @@ fn request_diff(root: &Path, base: &str, head: &str) -> Result<String, String> {
     let mut args = vec!["-c", "core.quotePath=false", "diff"];
     args.extend_from_slice(crate::git::DIFF_ARGS);
     args.extend([base, head]);
-    crate::git::run(root, "git", &args)
+    crate::git::git_said(root, &args)
 }
 
 #[cfg(test)]
@@ -472,7 +472,7 @@ mod review_tests {
         let dir = std::env::temp_dir().join(format!("ideae-review-noprefix-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| crate::git::run(&dir, "git", args).unwrap();
+        let git = |args: &[&str]| crate::git::git_said(&dir, args).unwrap();
         git(&["init", "-q"]);
         for (k, v) in [("user.name", "t"), ("user.email", "t@example.com"), ("diff.noprefix", "true"), ("diff.upper.textconv", "tr a-z A-Z")] {
             git(&["config", k, v]);

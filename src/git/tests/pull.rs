@@ -64,7 +64,7 @@ fn a_folder_becomes_a_repository_tasks_can_start_from() {
     sh(&plain, "git add -A; git -c user.name=t -c user.email=t@t commit -qm first");
     assert!(super::adopt(&plain));
     let task = dir.join("task");
-    super::git_status(&plain, &["worktree", "add", "-q", "-b", "t", &task.to_string_lossy(), "HEAD"]).unwrap();
+    super::git_ok(&plain, &["worktree", "add", "-q", "-b", "t", &task.to_string_lossy(), "HEAD"]).unwrap();
     assert!(task.join("dump.sql").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -307,7 +307,7 @@ fn a_new_task_starts_on_origin_s_branch_of_its_name() {
     assert!(super::new_task_worktree(&b, "DEV-11", "", false).is_err_and(|why| why.contains("already exists")), "its worktree is there");
     // An origin that does not answer: given up, as last fetched.
     let started = std::time::Instant::now();
-    let silent = super::git_status_within(&b, &["-c", "protocol.ext.allow=always", "ls-remote", "ext::sleep 3"], std::time::Duration::from_millis(300));
+    let silent = super::Git::new(&b, &["-c", "protocol.ext.allow=always", "ls-remote", "ext::sleep 3"]).within(std::time::Duration::from_millis(300)).text();
     assert!(started.elapsed() < std::time::Duration::from_secs(2), "given up in time");
     assert!(silent.as_ref().is_err_and(|e| e.contains("no answer")), "{silent:?}");
     // A clone of one branch fetches no other: origin's is taken all the same.
@@ -341,7 +341,7 @@ fn origin_asked_ahead_answers_create() {
     let big = "x".repeat(300_000);
     std::fs::write(b.join("big.txt"), &big).unwrap();
     let blob = super::git(&b, &["hash-object", "-w", "big.txt"]).unwrap();
-    assert_eq!(super::git_status_within(&b, &["cat-file", "-p", blob.trim()], std::time::Duration::from_secs(5)).map(|o| o.len()), Ok(big.len()));
+    assert_eq!(super::Git::new(&b, &["cat-file", "-p", blob.trim()]).within(std::time::Duration::from_secs(5)).text().map(|o| o.len()), Ok(big.len()));
     // A fetch of all of origin is an answer as good.
     super::fetch_all(&b).unwrap();
     let (fetched, _) = super::new_task_worktree(&b, "DEV-23", "", false).unwrap();

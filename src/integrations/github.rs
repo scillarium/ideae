@@ -221,7 +221,7 @@ pub fn gh_for(root: &Path) -> Option<std::process::Command> {
 /// the request goes where `request_remote` is (upstream before origin).
 /// Origin a fork of that one: `owner:branch`, as GitHub reads a fork's head.
 fn fork_head(root: &Path, branch: &str) -> String {
-    let origin = crate::git::run(root, "git", &["remote", "get-url", "origin"]).ok().and_then(|u| super::remote_path(&u));
+    let origin = crate::git::git_said(root, &["remote", "get-url", "origin"]).ok().and_then(|u| super::remote_path(&u));
     let into = super::request_remote(root).and_then(|u| super::remote_path(&u));
     match (origin, into) {
         (Some(origin), Some(into)) if !origin.eq_ignore_ascii_case(&into) => head_of_fork(&origin, branch),

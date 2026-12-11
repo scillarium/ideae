@@ -1,4 +1,4 @@
-use super::{RebaseError, head_pushed, keep_reason, pull_and_push, push, push_or_tell, push_overwrite, push_refused, run};
+use super::{RebaseError, head_pushed, keep_reason, pull_and_push, push, push_or_tell, push_overwrite, push_refused, git_said};
 use std::path::{Path, PathBuf};
 
 #[test]
@@ -33,7 +33,7 @@ fn what_is_not_overwritten() {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    run(dir, "git", args).unwrap_or_else(|e| panic!("git {args:?}: {e}"))
+    git_said(dir, args).unwrap_or_else(|e| panic!("git {args:?}: {e}"))
 }
 
 fn commit(dir: &Path, file: &str, text: &str, who: &str) {

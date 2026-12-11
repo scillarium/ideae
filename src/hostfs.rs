@@ -55,6 +55,23 @@ fn called(daemon: &crate::daemon::client::Daemon, call: crate::daemon::proto::Ca
 
 /// Runs `program` in `cwd` to its end, `input` its stdin.
 pub fn run(cwd: &Path, program: &str, args: &[&str], env: &[(&str, &str)], input: Option<&[u8]>) -> io::Result<Out> {
+    run_with(cwd, program, args, env, input, Running::default())
+}
+
+/// How a program [`run_with`] runs, besides its arguments.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Running {
+    /// Given up after this long: an error then (`TimedOut`), and the
+    /// program ended with all it started. On another machine its daemon
+    /// runs it on; this side stops waiting.
+    pub within: Option<std::time::Duration>,
+    /// In a session of its own here, with no terminal: started from one,
+    /// git or ssh would ask for a password there and wait for good; ssh
+    /// with none asks through SSH_ASKPASS, or fails and says so.
+    pub detached: bool,
+}
+
+pub fn run_with(cwd: &Path, program: &str, args: &[&str], env: &[(&str, &str)], input: Option<&[u8]>, how: Running) -> io::Result<Out> {
     if let Some(remote) = remote(cwd) {
         #[cfg(unix)]
         {
@@ -65,13 +82,21 @@ pub fn run(cwd: &Path, program: &str, args: &[&str], env: &[(&str, &str)], input
                 args: args.iter().map(|a| a.to_string()).collect(),
                 env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             };
-            let (reply, stdout) = called(&daemon, call, input.unwrap_or_default())?;
-            return Ok(Out { code: reply.code, stdout, stderr: reply.stderr });
+            let input = input.unwrap_or_default().to_vec();
+            let Some(within) = how.within else {
+                let (reply, stdout) = called(&daemon, call, &input)?;
+                return Ok(Out { code: reply.code, stdout, stderr: reply.stderr });
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(called(&daemon, call, &input).map(|(reply, stdout)| Out { code: reply.code, stdout, stderr: reply.stderr }));
+            });
+            return rx.recv_timeout(within).unwrap_or_else(|_| Err(gave_up(program, within)));
         }
         #[cfg(not(unix))]
         return remote.map(|_| Out::default());
     }
-    use std::io::Write as _;
+    use std::io::{Read as _, Write as _};
     use std::process::Stdio;
     let mut command = crate::procs::command(program);
     command.current_dir(cwd).args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -79,6 +104,17 @@ pub fn run(cwd: &Path, program: &str, args: &[&str], env: &[(&str, &str)], input
         command.env(k, v);
     }
     command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+    #[cfg(unix)]
+    if how.detached {
+        use std::os::unix::process::CommandExt as _;
+        // SAFETY: setsid is async-signal-safe and touches nothing of the parent.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            })
+        };
+    }
     let mut child = command.spawn()?;
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
         let input = input.to_vec();
@@ -86,8 +122,43 @@ pub fn run(cwd: &Path, program: &str, args: &[&str], env: &[(&str, &str)], input
             let _ = stdin.write_all(&input);
         });
     }
-    let out = child.wait_with_output()?;
-    Ok(Out { code: out.status.code(), stdout: out.stdout, stderr: String::from_utf8_lossy(&out.stderr).into_owned() })
+    let Some(within) = how.within else {
+        let out = child.wait_with_output()?;
+        return Ok(Out { code: out.status.code(), stdout: out.stdout, stderr: String::from_utf8_lossy(&out.stderr).into_owned() });
+    };
+    // Read while it runs: a long output fills a pipe, and it would wait on
+    // it till given up. Not joined when given up: a child of it (ssh) may
+    // hold the pipe a while longer.
+    let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut out);
+            }
+            out
+        })
+    };
+    let stdout = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
+    let stderr = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
+    let deadline = std::time::Instant::now() + within;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
+            None => {
+                ideae_core::procs::end_tree(child.id());
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(gave_up(program, within));
+            }
+        }
+    };
+    let (out, err) = (stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default());
+    Ok(Out { code: status.code(), stdout: out, stderr: String::from_utf8_lossy(&err).into_owned() })
+}
+
+fn gave_up(program: &str, within: std::time::Duration) -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, format!("{program}: no answer in {} s", within.as_secs()))
 }
 
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {

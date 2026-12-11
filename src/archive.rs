@@ -190,7 +190,7 @@ pub fn date(secs: u64) -> String {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String, String> {
-    crate::git::git_status(root, args)
+    crate::git::git_ok(root, args)
 }
 
 /// Commits of `git log` with these arguments, as sha and subject.

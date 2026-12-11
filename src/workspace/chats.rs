@@ -48,8 +48,8 @@ fn prepare(root: &Path) -> Result<(), String> {
     if !root.join(".git").exists() {
         git::make_repository(root)?;
     }
-    if git::git_status(root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).is_err() {
-        git::git_status(root, &["-c", "user.name=ideae", "-c", "user.email=ideae@localhost", "commit", "--allow-empty", "-q", "-m", "Chats"])?;
+    if git::git_ok(root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).is_err() {
+        git::git_ok(root, &["-c", "user.name=ideae", "-c", "user.email=ideae@localhost", "commit", "--allow-empty", "-q", "-m", "Chats"])?;
     }
     Ok(())
 }

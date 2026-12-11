@@ -314,7 +314,7 @@ impl Workspace {
                 .background_spawn(async move {
                     due.into_iter()
                         .map(|repo| {
-                            let subjects = crate::git::run(&repo, "git", &["log", "-50", "--no-merges", "--format=%s"]).unwrap_or_default();
+                            let subjects = crate::git::git_said(&repo, &["log", "-50", "--no-merges", "--format=%s"]).unwrap_or_default();
                             let keyed = subjects.lines().filter(|s| !crate::integrations::tickets::keys_in(s).is_empty()).count();
                             // Most of them, not one by chance.
                             let total = subjects.lines().count();

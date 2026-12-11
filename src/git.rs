@@ -41,36 +41,103 @@ fn process_alive(pid: u32, start: Option<u64>) -> bool {
     start.is_none_or(|start| stat.start == start)
 }
 
-fn git(root: &Path, args: &[&str]) -> Option<String> {
-    // On another machine: run there, the same way.
-    if crate::hosts::is_remote(root) {
-        let mut all = vec!["-c", "core.quotePath=false"];
-        all.extend_from_slice(args);
-        let out = crate::hostfs::run(root, "git", &all, &[("GIT_OPTIONAL_LOCKS", "0")], None).ok()?;
-        if !out.success() && out.code != Some(1) {
-            return None;
+/// git, run where the repository is (this machine or another, through
+/// [`crate::hostfs`]) under one policy: no prompt on a terminal (asked
+/// through SSH_ASKPASS or failed), no stdin, a session of its own unless a
+/// look; what else it needs said by its builder.
+pub(crate) struct Git<'a> {
+    root: &'a Path,
+    args: Vec<&'a str>,
+    env: Vec<(&'a str, &'a str)>,
+    input: Option<&'a [u8]>,
+    within: Option<std::time::Duration>,
+    read_only: bool,
+}
+
+impl<'a> Git<'a> {
+    pub(crate) fn new(root: &'a Path, args: &[&'a str]) -> Self {
+        Self { root, args: args.to_vec(), env: vec![("GIT_TERMINAL_PROMPT", "0")], input: None, within: None, read_only: false }
+    }
+
+    /// A look that changes nothing: no optional locks, or the file watcher
+    /// would see the index rewritten by a refresh and refresh again for good;
+    /// names as they are, not quoted (`b/\303\251.rs`) as the rest of the app
+    /// does not know them; exit 1 (`diff --no-index` that differs) no failure.
+    pub(crate) fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self.args.splice(0..0, ["-c", "core.quotePath=false"]);
+        self.env.push(("GIT_OPTIONAL_LOCKS", "0"));
+        self
+    }
+
+    /// Nobody to ask for a password or a key: it fails instead (a fetch in the background).
+    pub(crate) fn unasked(mut self) -> Self {
+        self.env.extend([("SSH_ASKPASS_REQUIRE", "never"), ("GCM_INTERACTIVE", "never")]);
+        self
+    }
+
+    /// Given up after `within`: an error then, and git ended with what it started.
+    pub(crate) fn within(mut self, within: std::time::Duration) -> Self {
+        self.within = Some(within);
+        self
+    }
+
+    pub(crate) fn env(mut self, key: &'a str, value: &'a str) -> Self {
+        self.env.push((key, value));
+        self
+    }
+
+    pub(crate) fn input(mut self, input: &'a [u8]) -> Self {
+        self.input = Some(input);
+        self
+    }
+
+    pub(crate) fn out(self) -> std::io::Result<crate::hostfs::Out> {
+        // A look stays on posix_spawn (a session of its own needs a fork of this whole process): it asks no one.
+        let how = crate::hostfs::Running { within: self.within, detached: !self.read_only };
+        crate::hostfs::run_with(self.root, "git", &self.args, &self.env, self.input, how)
+    }
+
+    /// Its output, untrimmed; its error output, trimmed, when it fails.
+    pub(crate) fn text(self) -> Result<String, String> {
+        let read_only = self.read_only;
+        let out = self.out().map_err(|e| format!("git: {e}"))?;
+        if out.success() || (read_only && out.code == Some(1)) {
+            Ok(lossy(out.stdout))
+        } else {
+            Err(out.stderr.trim().to_string())
         }
-        return Some(String::from_utf8(out.stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()));
     }
-    // No optional locks: status and diff must not rewrite the index, or the
-    // file watcher would see our own refresh and refresh again forever.
-    let output = crate::procs::command("git")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        // Names as they are: quoted ("b/\303\251.rs") they are not the
-        // names the rest of the app knows the files by.
-        .args(["-c", "core.quotePath=false"])
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
-        .ok()?;
-    // `diff --no-index` exits 1 when the files differ.
-    if !output.status.success() && output.status.code() != Some(1) {
-        return None;
+
+    /// What it said, trimmed, for a person: its output, or its error
+    /// output when it printed none; the error output (else the output) when it fails.
+    pub(crate) fn said(self) -> Result<String, String> {
+        let out = self.out().map_err(|e| format!("git: {e}"))?;
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = out.stderr.trim().to_string();
+        if out.success() { Ok(if stdout.is_empty() { stderr } else { stdout }) } else { Err(if stderr.is_empty() { stdout } else { stderr }) }
     }
-    // One file in Latin-1 is no reason to show nothing of all the others:
-    // what is not UTF-8 shows as U+FFFD.
-    Some(String::from_utf8(output.stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
+/// One file in Latin-1 is no reason to show nothing of all the others:
+/// what is not UTF-8 shows as U+FFFD.
+fn lossy(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+/// A look at the repository ([`Git::read_only`]); None when git fails.
+fn git(root: &Path, args: &[&str]) -> Option<String> {
+    Git::new(root, args).read_only().text().ok()
+}
+
+/// git that may change the repository: its output, or its error.
+pub(crate) fn git_ok(root: &Path, args: &[&str]) -> Result<String, String> {
+    Git::new(root, args).text()
+}
+
+/// git for an action of the user's: what it said ([`Git::said`]).
+pub fn git_said(root: &Path, args: &[&str]) -> Result<String, String> {
+    Git::new(root, args).said()
 }
 
 /// What a worktree has that `base` has not: commits, and whether anything
@@ -243,7 +310,7 @@ fn described_head(worktree: &Path) -> String {
 }
 
 fn is_ancestor(root: &Path, older: &str, newer: &str) -> bool {
-    git_status(root, &["merge-base", "--is-ancestor", older, newer]).is_ok()
+    git_ok(root, &["merge-base", "--is-ancestor", older, newer]).is_ok()
 }
 
 /// The branch `other`, checked out in a task's worktree, is that task's work
@@ -267,11 +334,11 @@ pub fn grew_from(worktree: &Path, own: &str, other: &str, since: u64) -> bool {
 /// it, and commits here on no other branch get a branch first.
 pub fn back_on_branch(worktree: &Path, own: &str) -> Result<String, String> {
     if !branch_exists(worktree, own) {
-        git_status(worktree, &["switch", "-c", own])?;
+        git_ok(worktree, &["switch", "-c", own])?;
         return Ok(format!("On {own} again, made here"));
     }
     if is_ancestor(worktree, own, "HEAD") {
-        git_status(worktree, &["switch", "-C", own])?;
+        git_ok(worktree, &["switch", "-C", own])?;
         return Ok(format!("On {own} again, moved here"));
     }
     let loose: u32 = git(worktree, &["rev-list", "--count", "HEAD", "--not", "--branches", "--remotes"]).and_then(|n| n.trim().parse().ok()).unwrap_or(0);
@@ -281,10 +348,10 @@ pub fn back_on_branch(worktree: &Path, own: &str) -> Result<String, String> {
             .chain((2..).map(|n| format!("{own}-here-{n}")))
             .find(|name| !branch_exists(worktree, name))
             .unwrap_or_else(|| format!("{own}-here"));
-        git_status(worktree, &["branch", &name])?;
+        git_ok(worktree, &["branch", &name])?;
         kept = format!("; the {loose} commit{} on no branch {} on {name}", if loose == 1 { "" } else { "s" }, if loose == 1 { "is" } else { "are" });
     }
-    git_status(worktree, &["switch", own])?;
+    git_ok(worktree, &["switch", own])?;
     Ok(format!("On {own} again{kept}"))
 }
 
@@ -670,9 +737,7 @@ pub fn stage_change(root: &Path, change: &Hunk, stage: bool) -> Result<String, S
 /// Applies one hunk: to the worktree (`reverse` takes the change back),
 /// or with `cached` to the index (stages it).
 pub fn apply_hunk(root: &Path, patch: &str, reverse: bool, cached: bool) -> Result<String, String> {
-    use std::io::Write as _;
-    let mut command = crate::procs::command("git");
-    command.current_dir(root).args(["apply", "--whitespace=nowarn"]);
+    let mut args = vec!["apply", "--whitespace=nowarn"];
     // Shown without whitespace, a change has its context lines as the new
     // side has them: they are made what the side it applies to has.
     let exact;
@@ -685,26 +750,17 @@ pub fn apply_hunk(root: &Path, patch: &str, reverse: bool, cached: bool) -> Resu
         patch
     };
     if reverse {
-        command.arg("-R");
+        args.push("-R");
     }
     if cached {
-        command.arg("--cached");
+        args.push("--cached");
     }
-    let mut child = command
-        .arg("-")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("git: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(patch.as_bytes());
-    }
-    let done = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
-    if done.status.success() {
+    args.push("-");
+    let done = Git::new(root, &args).input(patch.as_bytes()).out().map_err(|e| format!("git: {e}"))?;
+    if done.success() {
         Ok(String::new())
     } else {
-        Err(String::from_utf8_lossy(&done.stderr).lines().next().unwrap_or("the change no longer applies").to_string())
+        Err(done.stderr.lines().next().unwrap_or("the change no longer applies").to_string())
     }
 }
 
@@ -810,7 +866,7 @@ pub fn switch_to_default(root: &Path, off: &OffDefault, from: &str) -> Result<St
     let contained = holds_all(root, off.base.as_str());
     let mut said = switch_default(root, off)?;
     if contained {
-        git_status(root, &["branch", "-D", from])?;
+        git_ok(root, &["branch", "-D", from])?;
         said.push_str(&format!("; {from} deleted, {} has all of it", off.base));
     }
     Ok(said)
@@ -819,12 +875,12 @@ pub fn switch_to_default(root: &Path, off: &OffDefault, from: &str) -> Result<St
 fn switch_default(root: &Path, off: &OffDefault) -> Result<String, String> {
     let local = git(root, &["rev-parse", "--verify", "-q", &format!("refs/heads/{}", off.default)]).is_some_and(|hash| !hash.trim().is_empty());
     if local || off.base == off.default {
-        git_status(root, &["switch", &off.default])?;
+        git_ok(root, &["switch", &off.default])?;
     } else {
-        git_status(root, &["switch", "--track", "-c", &off.default, &off.base])?;
+        git_ok(root, &["switch", "--track", "-c", &off.default, &off.base])?;
     }
     let mut said = format!("On {}", off.default);
-    if off.base != off.default && git_status(root, &["merge", "--ff-only", "-q", &off.base]).is_err() {
+    if off.base != off.default && git_ok(root, &["merge", "--ff-only", "-q", &off.base]).is_err() {
         said.push_str(&format!(", which has commits {} lacks: not brought up to it", off.base));
     }
     Ok(said)
@@ -839,18 +895,18 @@ pub fn move_to_task(root: &Path, off: &OffDefault, branch: &str, copy_env: bool)
     }
     let dirty = git(root, &["status", "--porcelain"]).is_some_and(|out| !out.trim().is_empty());
     if dirty {
-        git_status(root, &["stash", "push", "-u", "-m", &format!("ideae: {branch} to a task of its own")])?;
+        git_ok(root, &["stash", "push", "-u", "-m", &format!("ideae: {branch} to a task of its own")])?;
     }
     if let Err(e) = switch_default(root, off) {
         if dirty {
-            let _ = git_status(root, &["stash", "pop", "--index"]);
+            let _ = git_ok(root, &["stash", "pop", "--index"]);
         }
         return Err(e);
     }
     let dir_s = dir.to_string_lossy().into_owned();
-    git_status(root, &["worktree", "add", &dir_s, branch])?;
+    git_ok(root, &["worktree", "add", &dir_s, branch])?;
     if dirty {
-        git_status(&dir, &["stash", "pop", "--index"]).map_err(|e| format!("{e}; the changes are in the stash"))?;
+        git_ok(&dir, &["stash", "pop", "--index"]).map_err(|e| format!("{e}; the changes are in the stash"))?;
     }
     if copy_env {
         copy_env_files(root, &dir);
@@ -1203,7 +1259,7 @@ pub fn stash(root: &Path, message: &str) -> Result<String, String> {
     if !message.is_empty() {
         args.extend(["-m", message]);
     }
-    run(root, "git", &args).map(|_| "Put away: it is under Stashes".to_string())
+    git_said(root, &args).map(|_| "Put away: it is under Stashes".to_string())
 }
 
 /// Brings a stash back into the worktree; with `drop` it leaves the list
@@ -1214,19 +1270,19 @@ pub fn stash_apply(root: &Path, stash: &Stash, drop: bool) -> Result<String, Str
     if let Some(files) = merge_conflicts(root, Some(&format!("{name}^1")), name).filter(|files| !files.is_empty()) {
         return Err(format!("would conflict in {} (the stash is kept)", files.join(", ")));
     }
-    run(root, "git", &["stash", "apply", name]).map_err(|error| {
+    git_said(root, &["stash", "apply", name]).map_err(|error| {
         let first = error.lines().find(|line| line.starts_with("error") || line.contains("CONFLICT")).unwrap_or(error.lines().next().unwrap_or_default());
         format!("{first} (the stash is kept)")
     })?;
     if drop {
-        run(root, "git", &["stash", "drop", name])?;
+        git_said(root, &["stash", "drop", name])?;
     }
     Ok(format!("Brought back {name}"))
 }
 
 pub fn stash_drop(root: &Path, stash: &Stash) -> Result<String, String> {
     let name = &stash_now(root, stash)?;
-    run(root, "git", &["stash", "drop", name]).map(|_| format!("Dropped {name}"))
+    git_said(root, &["stash", "drop", name]).map(|_| format!("Dropped {name}"))
 }
 
 /// What a stash holds, as a patch against the commit it was made on.
@@ -1299,7 +1355,7 @@ pub fn make_repository(root: &Path) -> Result<String, String> {
     if let Some(why) = init_refused(root) {
         return Err(why.to_string());
     }
-    let out = git_status(root, &["init", "-q"])?;
+    let out = git_ok(root, &["init", "-q"])?;
     let exclude = VCS_DIRS.iter().chain(&OUTPUT_DIRS).map(|dir| format!("{dir}/\n")).collect::<String>();
     let at = root.join(".git/info");
     std::fs::create_dir_all(&at).and_then(|()| std::fs::write(at.join("exclude"), exclude)).map_err(|e| e.to_string())?;
@@ -1858,40 +1914,6 @@ pub enum Change {
     Deleted,
 }
 
-/// Runs a command in `root` for a user action: stdout on success, stderr (or
-/// stdout) as the error.
-pub fn run(root: &Path, program: &str, args: &[&str]) -> Result<String, String> {
-    if crate::hosts::is_remote(root) {
-        let env: &[(&str, &str)] = if program == "git" { &[("GIT_TERMINAL_PROMPT", "0")] } else { &[] };
-        let out = crate::hostfs::run(root, program, args, env, None).map_err(|e| format!("{program}: {e}"))?;
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let stderr = out.stderr.trim().to_string();
-        return if out.success() { Ok(if stdout.is_empty() { stderr } else { stdout }) } else { Err(if stderr.is_empty() { stdout } else { stderr }) };
-    }
-    let mut command = crate::procs::command(program);
-    command.current_dir(root).args(args).stdin(std::process::Stdio::null());
-    if program == "git" {
-        // Started from a terminal, git or ssh would ask for a password there and
-        // wait for ever: git asks no one, and ssh, with no terminal of its own,
-        // asks through SSH_ASKPASS when there is one or fails and says so.
-        command.env("GIT_TERMINAL_PROMPT", "0");
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt as _;
-            // SAFETY: setsid is async-signal-safe and touches nothing of the parent.
-            unsafe { command.pre_exec(|| { libc::setsid(); Ok(()) }) };
-        }
-    }
-    let output = command.output().map_err(|e| format!("{program}: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if output.status.success() {
-        Ok(if stdout.is_empty() { stderr } else { stdout })
-    } else {
-        Err(if stderr.is_empty() { stdout } else { stderr })
-    }
-}
-
 /// A commit message for what would be committed (the staged changes, or
 /// all of them), written by the agent for quick questions (`claude -p`…)
 /// in the style of the latest commits.
@@ -1938,13 +1960,13 @@ pub fn suggest_message(root: &Path, staged_only: bool) -> Result<String, String>
 pub fn stage(root: &Path, paths: &[String]) -> Result<String, String> {
     let mut args = vec!["add", "--"];
     args.extend(paths.iter().map(String::as_str));
-    run(root, "git", &args)
+    git_said(root, &args)
 }
 
 pub fn unstage(root: &Path, paths: &[String]) -> Result<String, String> {
     let mut args = vec!["restore", "--staged", "--"];
     args.extend(paths.iter().map(String::as_str));
-    run(root, "git", &args)
+    git_said(root, &args)
 }
 
 /// Commits what is staged; with nothing staged, everything (`git add -A`
@@ -1952,12 +1974,12 @@ pub fn unstage(root: &Path, paths: &[String]) -> Result<String, String> {
 /// a change was staged.
 pub fn commit(root: &Path, message: &str, amend: bool) -> Result<String, String> {
     if git(root, &["diff", "--cached", "--name-only"]).is_some_and(|staged| staged.trim().is_empty()) {
-        run(root, "git", &["add", "-A"])?;
+        git_said(root, &["add", "-A"])?;
     }
     if amend {
-        run(root, "git", &["commit", "--amend", "-m", message])
+        git_said(root, &["commit", "--amend", "-m", message])
     } else {
-        run(root, "git", &["commit", "-m", message])
+        git_said(root, &["commit", "-m", message])
     }
 }
 
@@ -1985,7 +2007,7 @@ pub fn undo_commit(root: &Path, hash: &str) -> Result<String, String> {
         return Err("it is the first commit: there is nothing to go back to".into());
     }
     let message = last_message(root).unwrap_or_default();
-    run(root, "git", &["reset", "--soft", "HEAD~1"])?;
+    git_said(root, &["reset", "--soft", "HEAD~1"])?;
     Ok(format!("Undone {hash}: its changes are staged again\n{message}"))
 }
 
@@ -2095,14 +2117,14 @@ fn first_line(text: &str) -> &str {
 /// rebase: the branch is as it was, and the files that conflict are told.
 pub fn pull_and_push(root: &Path, has_upstream: bool) -> Result<String, RebaseError> {
     let target = push_target(root).ok_or_else(|| RebaseError::Failed("not on a branch".into()))?;
-    run(root, "git", &["fetch", &target.remote, &target.branch]).map_err(|e| RebaseError::Failed(first_line(&e).to_string()))?;
+    git_said(root, &["fetch", &target.remote, &target.branch]).map_err(|e| RebaseError::Failed(first_line(&e).to_string()))?;
     let theirs = target.tracking();
     if let Some(files) = merge_conflicts(root, None, &theirs).filter(|files| !files.is_empty()) {
         return Err(RebaseError::Conflicts(files));
     }
-    if let Err(e) = run(root, "git", &["rebase", "--autostash", &theirs]) {
+    if let Err(e) = git_said(root, &["rebase", "--autostash", &theirs]) {
         let conflicts: Vec<String> = git(root, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().lines().map(str::to_string).collect();
-        let _ = run(root, "git", &["rebase", "--abort"]);
+        let _ = git_said(root, &["rebase", "--abort"]);
         return Err(if conflicts.is_empty() { RebaseError::Failed(first_line(&e).to_string()) } else { RebaseError::Conflicts(conflicts) });
     }
     push(root, has_upstream).map_err(|e| RebaseError::Failed(first_line(&e).to_string()))?;
@@ -2119,16 +2141,16 @@ pub fn push_overwrite(root: &Path, diverged: &Diverged) -> Result<String, String
     }
     let lease = format!("--force-with-lease=refs/heads/{}:{remote_hash}", target.branch);
     let refspec = format!("HEAD:refs/heads/{}", target.branch);
-    run(root, "git", &["push", "--set-upstream", &lease, &target.remote, &refspec])?;
+    git_said(root, &["push", "--set-upstream", &lease, &target.remote, &refspec])?;
     Ok(format!("Overwrote {}", target.tracking()))
 }
 
 /// Pushes, setting the upstream on the first push of a branch.
 pub fn push(root: &Path, has_upstream: bool) -> Result<String, String> {
     if has_upstream {
-        run(root, "git", &["push"])
+        git_said(root, &["push"])
     } else {
-        run(root, "git", &["push", "-u", "origin", "HEAD"])
+        git_said(root, &["push", "-u", "origin", "HEAD"])
     }
 }
 
@@ -2169,13 +2191,13 @@ impl RequestText {
 
 pub fn pull_request(root: &Path, has_upstream: bool, text: &RequestText) -> Result<String, String> {
     let host = crate::integrations::code_host(root).map_err(|e| e.to_string())?;
-    let branch = run(root, "git", &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let branch = git_said(root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     if let Ok(Some(url)) = host.existing_pr(root, &branch) {
         return Ok(url);
     }
     push(root, has_upstream)?;
     let base = base_ref(root).unwrap_or_else(|| "origin/main".into());
-    let log = run(root, "git", &["log", "--reverse", "--format=%s%x1f%b%x1e", &format!("{base}..HEAD")])?;
+    let log = git_said(root, &["log", "--reverse", "--format=%s%x1f%b%x1e", &format!("{base}..HEAD")])?;
     let commits: Vec<(&str, &str)> = log.split('\x1e').map(str::trim).filter(|c| !c.is_empty()).filter_map(|c| c.split_once('\x1f')).collect();
     let (title, body) = match commits.as_slice() {
         [(subject, body)] => (subject.to_string(), body.trim().to_string()),
@@ -2427,11 +2449,11 @@ pub fn ago(time: i64) -> String {
 /// Throws away every change to `path`: back to HEAD, staged or not; a file
 /// HEAD does not have is deleted.
 pub fn discard(root: &Path, path: &str) -> Result<String, String> {
-    let in_head = run(root, "git", &["cat-file", "-e", &format!("HEAD:{path}")]).is_ok();
+    let in_head = git_said(root, &["cat-file", "-e", &format!("HEAD:{path}")]).is_ok();
     if in_head {
-        run(root, "git", &["restore", "--source=HEAD", "--staged", "--worktree", "--", path])
+        git_said(root, &["restore", "--source=HEAD", "--staged", "--worktree", "--", path])
     } else {
-        let _ = run(root, "git", &["rm", "--cached", "-q", "--ignore-unmatch", "--", path]);
+        let _ = git_said(root, &["rm", "--cached", "-q", "--ignore-unmatch", "--", path]);
         std::fs::remove_file(root.join(path)).map_err(|e| e.to_string())?;
         Ok(format!("deleted {path}"))
     }
@@ -2458,8 +2480,8 @@ pub fn snapshot(root: &Path, path: &str) -> FileSnapshot {
 pub fn restore(root: &Path, snap: &FileSnapshot) -> Result<String, String> {
     let path = &snap.path;
     match &snap.index {
-        Some(entry) => run(root, "git", &["update-index", "--add", "--cacheinfo", &format!("{entry},{path}")])?,
-        None => run(root, "git", &["rm", "--cached", "-q", "--ignore-unmatch", "--", path])?,
+        Some(entry) => git_said(root, &["update-index", "--add", "--cacheinfo", &format!("{entry},{path}")])?,
+        None => git_said(root, &["rm", "--cached", "-q", "--ignore-unmatch", "--", path])?,
     };
     let file = root.join(path);
     match &snap.worktree {
@@ -2483,7 +2505,7 @@ pub fn fetch_upstream(root: &Path) -> Result<(), String> {
     let Some((remote, branch)) = upstream.split_once('/') else { return Ok(()) };
     let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
     let args = ["fetch", "--quiet", "--no-auto-maintenance", remote, &refspec];
-    if crate::hosts::is_remote(root) { git_status(root, &args).map(|_| ()) } else { fetch_quietly(root, &args) }
+    if crate::hosts::is_remote(root) { git_ok(root, &args).map(|_| ()) } else { fetch_quietly(root, &args) }
 }
 
 /// The branch under review brought to what its upstream has now: as Pull
@@ -2492,15 +2514,15 @@ pub fn fetch_upstream(root: &Path) -> Result<(), String> {
 /// upstream once; a rebase would bring the old commits back. What HEAD was
 /// and is, short.
 pub fn follow_upstream(root: &Path) -> Result<(String, String), String> {
-    let at = |rev: &str| run(root, "git", &["rev-parse", rev]).map(|h| h.trim().to_string());
-    let short = |rev: &str| run(root, "git", &["rev-parse", "--short", rev]).map(|h| h.trim().to_string());
+    let at = |rev: &str| git_said(root, &["rev-parse", rev]).map(|h| h.trim().to_string());
+    let short = |rev: &str| git_said(root, &["rev-parse", "--short", rev]).map(|h| h.trim().to_string());
     let old = short("HEAD")?;
     fetch_upstream(root)?;
-    let ahead = run(root, "git", &["rev-list", "--count", "@{u}..HEAD"])?.trim().parse::<u32>().unwrap_or(0);
+    let ahead = git_said(root, &["rev-list", "--count", "@{u}..HEAD"])?.trim().parse::<u32>().unwrap_or(0);
     let head = at("HEAD")?;
     let was_theirs = ahead > 0 && git(root, &["log", "-g", "--format=%H", "@{u}"]).is_some_and(|log| log.lines().any(|line| line.trim() == head));
     if was_theirs {
-        run(root, "git", &["reset", "--keep", "@{u}"])?;
+        git_said(root, &["reset", "--keep", "@{u}"])?;
     } else {
         pull_safe(root)?;
     }
@@ -2581,7 +2603,7 @@ const MERGES_LOOKED_AT: usize = 12;
 /// resolution then shown as what changed.
 fn with_taken_in(root: &Path, mark: &str, base: Option<&str>) -> String {
     let Some(base) = base.filter(|base| !base.starts_with('-')) else { return mark.to_string() };
-    let is_ancestor = |older: &str, newer: &str| run(root, "git", &["merge-base", "--is-ancestor", older, newer]).is_ok();
+    let is_ancestor = |older: &str, newer: &str| git_said(root, &["merge-base", "--is-ancestor", older, newer]).is_ok();
     let lines = |out: Option<String>| out.map(|out| out.lines().map(str::to_string).filter(|line| !line.is_empty()).collect::<Vec<_>>()).unwrap_or_default();
     // The base's own line since the mark: what it got, not what it merged.
     let of_base: std::collections::HashSet<String> = lines(git(root, &["rev-list", "--first-parent", base, &format!("^{mark}")])).into_iter().collect();
@@ -2643,7 +2665,7 @@ pub fn fetch_named_base(root: &Path, base: &str) -> Result<(), String> {
     }
     let refspec = format!("+refs/heads/{name}:refs/remotes/origin/{name}");
     let args = ["fetch", "--quiet", "--no-auto-maintenance", "origin", &refspec];
-    if crate::hosts::is_remote(root) { git_status(root, &args).map(|_| ()) } else { fetch_quietly(root, &args) }
+    if crate::hosts::is_remote(root) { git_ok(root, &args).map(|_| ()) } else { fetch_quietly(root, &args) }
 }
 
 /// Marks the review of the worktree's branch read to `rev`; `if_none`: only
@@ -2653,12 +2675,12 @@ pub fn mark_reviewed(root: &Path, rev: &str, if_none: bool) -> Result<(), String
     if if_none && reviewed_mark(root)?.is_some() {
         return Ok(());
     }
-    let commit = run(root, "git", &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?.trim().to_string();
-    run(root, "git", &["update-ref", &name, &commit]).map(|_| ())
+    let commit = git_said(root, &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?.trim().to_string();
+    git_said(root, &["update-ref", &name, &commit]).map(|_| ())
 }
 
 pub fn fetch(root: &Path) -> Result<String, String> {
-    run(root, "git", &["fetch", "--prune"]).map(|out| if out.is_empty() { "Fetched".into() } else { out })
+    git_said(root, &["fetch", "--prune"]).map(|out| if out.is_empty() { "Fetched".into() } else { out })
 }
 
 /// Brings in the upstream without ever leaving a mess: a fast-forward when
@@ -2679,11 +2701,11 @@ pub fn replay_commit(root: &Path, hash: &str, revert: bool) -> Result<String, Re
     let (verb, args): (&str, &[&str]) = if revert { ("revert", &["revert", "--no-edit"]) } else { ("cherry-pick", &["cherry-pick"]) };
     let mut all = args.to_vec();
     all.push(hash);
-    match run(root, "git", &all) {
+    match git_said(root, &all) {
         Ok(_) => Ok(if revert { format!("Reverted {}", hash.get(..8).unwrap_or(hash)) } else { format!("Picked {}", hash.get(..8).unwrap_or(hash)) }),
         Err(e) => {
             let conflicts: Vec<String> = git(root, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().lines().map(str::to_string).collect();
-            let _ = run(root, "git", &[verb, "--abort"]);
+            let _ = git_said(root, &[verb, "--abort"]);
             match conflicts.is_empty() {
                 true => Err(RebaseError::Failed(e.lines().find(|line| line.starts_with("error") || line.starts_with("fatal")).unwrap_or(e.lines().next().unwrap_or_default()).to_string())),
                 false => Err(RebaseError::Conflicts(conflicts)),
@@ -2703,7 +2725,7 @@ pub fn commit_worktree(root: &Path, hash: &str, copy_env: bool) -> Result<PathBu
 /// stashed and put back. On a conflict nothing changes.
 pub fn rebase_onto(root: &Path, base: &str) -> Result<String, RebaseError> {
     if let Some((remote, branch)) = base.split_once('/') {
-        let _ = run(root, "git", &["fetch", remote, branch]);
+        let _ = git_said(root, &["fetch", remote, branch]);
     }
     // What is not committed is set aside and put back after: where it
     // would not fit back, git leaves its conflict in the files, under an
@@ -2713,7 +2735,7 @@ pub fn rebase_onto(root: &Path, base: &str) -> Result<String, RebaseError> {
             return Err(RebaseError::Conflicts(files));
         }
     }
-    match run(root, "git", &["rebase", "--autostash", base]) {
+    match git_said(root, &["rebase", "--autostash", base]) {
         Ok(_) => Ok(format!("Rebased onto {base}")),
         Err(e) => {
             let conflicts: Vec<String> = git(root, &["diff", "--name-only", "--diff-filter=U"])
@@ -2721,7 +2743,7 @@ pub fn rebase_onto(root: &Path, base: &str) -> Result<String, RebaseError> {
                 .lines()
                 .map(str::to_string)
                 .collect();
-            let _ = run(root, "git", &["rebase", "--abort"]);
+            let _ = git_said(root, &["rebase", "--abort"]);
             if conflicts.is_empty() {
                 Err(RebaseError::Failed(e.lines().next().unwrap_or_default().to_string()))
             } else {
@@ -2788,23 +2810,24 @@ fn merge_conflicts(root: &Path, base: Option<&str>, theirs: &str) -> Option<Vec<
         Some(base) => match merge_tree(root, &["--merge-base", base], mine, theirs) {
             // Git before 2.40 (macOS's own) has no --merge-base: the two sides
             // made children of the base alone, which is then theirs in common.
-            Some(merged) if merged.status.code() != Some(129) => merged,
+            Some(merged) if merged.code != Some(129) => merged,
             _ => merge_tree(root, &[], &on_base(root, mine, base)?, &on_base(root, theirs, base)?)?,
         },
     };
     tree_conflicts(&merged)
 }
 
-fn merge_tree(root: &Path, extra: &[&str], mine: &str, theirs: &str) -> Option<std::process::Output> {
-    let mut merge = crate::procs::command("git");
-    merge.current_dir(root).args(["-c", "core.quotePath=false", "merge-tree", "--write-tree", "--name-only", "--no-messages"]);
-    merge.args(extra).args([mine, theirs]).output().ok()
+fn merge_tree(root: &Path, extra: &[&str], mine: &str, theirs: &str) -> Option<crate::hostfs::Out> {
+    let mut args = vec!["-c", "core.quotePath=false", "merge-tree", "--write-tree", "--name-only", "--no-messages"];
+    args.extend_from_slice(extra);
+    args.extend([mine, theirs]);
+    Git::new(root, &args).out().ok()
 }
 
 /// What `merge_tree` could not merge: none when it merged, None when git
 /// could not tell.
-fn tree_conflicts(merged: &std::process::Output) -> Option<Vec<String>> {
-    match merged.status.code() {
+fn tree_conflicts(merged: &crate::hostfs::Out) -> Option<Vec<String>> {
+    match merged.code {
         Some(0) => Some(Vec::new()),
         // The tree it made, then the files it could not merge.
         Some(1) => {
@@ -2868,7 +2891,7 @@ impl ClashCache {
                 continue;
             }
             let merged = merge_tree(a, &[], &key.0, &key.1);
-            if merged.as_ref().and_then(|merged| merged.status.code()) == Some(128) {
+            if merged.as_ref().and_then(|merged| merged.code) == Some(128) {
                 // A writing pruned by gc: made again next time.
                 self.made.remove(a);
                 self.made.remove(b);
@@ -2883,15 +2906,16 @@ impl ClashCache {
     }
 }
 
+/// A commit by ideae, whoever the user is to git, or nobody: shown to no one.
+fn as_ideae(git: Git<'_>) -> Git<'_> {
+    git.env("GIT_AUTHOR_NAME", "ideae").env("GIT_AUTHOR_EMAIL", "ideae@localhost").env("GIT_COMMITTER_NAME", "ideae").env("GIT_COMMITTER_EMAIL", "ideae@localhost")
+}
+
 /// `rev`'s files as a commit whose one parent is `base`, kept nowhere.
 fn on_base(root: &Path, rev: &str, base: &str) -> Option<String> {
-    let made = crate::procs::command("git")
-        .current_dir(root)
-        .envs([("GIT_AUTHOR_NAME", "ideae"), ("GIT_AUTHOR_EMAIL", "ideae@localhost"), ("GIT_COMMITTER_NAME", "ideae"), ("GIT_COMMITTER_EMAIL", "ideae@localhost")])
-        .args(["commit-tree", &format!("{rev}^{{tree}}"), "-p", base, "-m", "ideae"])
-        .output()
-        .ok()?;
-    made.status.success().then(|| String::from_utf8_lossy(&made.stdout).trim().to_string())
+    let tree = format!("{rev}^{{tree}}");
+    let made = as_ideae(Git::new(root, &["commit-tree", &tree, "-p", base, "-m", "ideae"])).text().ok()?;
+    Some(made.trim().to_string())
 }
 
 /// A commit of the worktree as it is, kept nowhere: HEAD when it is clean.
@@ -2909,18 +2933,8 @@ fn worktree_snapshot(root: &Path, new: bool) -> Option<String> {
     let git_dir = PathBuf::from(git(root, &["rev-parse", "--absolute-git-dir"])?.trim());
     let index = std::env::temp_dir().join(format!("ideae-index-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::copy(git_dir.join("index"), &index).ok()?;
-    let run = |args: &[&str]| {
-        let done = crate::procs::command("git")
-            .current_dir(root)
-            .env("GIT_INDEX_FILE", &index)
-            // Whoever the user is to git, or nobody: the commit is shown to no one.
-            .envs([("GIT_AUTHOR_NAME", "ideae"), ("GIT_AUTHOR_EMAIL", "ideae@localhost"), ("GIT_COMMITTER_NAME", "ideae"), ("GIT_COMMITTER_EMAIL", "ideae@localhost")])
-            .args(args)
-            .output()
-            .ok()
-            .filter(|done| done.status.success())?;
-        Some(String::from_utf8_lossy(&done.stdout).trim().to_string())
-    };
+    let index_file = index.to_str()?;
+    let run = |args: &[&str]| Some(as_ideae(Git::new(root, args).env("GIT_INDEX_FILE", index_file)).text().ok()?.trim().to_string());
     let made = (|| {
         run(&["add", if new { "-A" } else { "-u" }])?;
         let tree = run(&["write-tree"])?;
@@ -2962,9 +2976,9 @@ pub fn conflict_marked(patch: &str) -> Vec<(String, u32)> {
 }
 
 pub fn pull_safe(root: &Path) -> Result<String, String> {
-    run(root, "git", &["fetch", "--prune"])?;
-    let ahead = run(root, "git", &["rev-list", "--count", "@{u}..HEAD"])?.trim().parse::<u32>().unwrap_or(0);
-    let behind = run(root, "git", &["rev-list", "--count", "HEAD..@{u}"])?.trim().parse::<u32>().unwrap_or(0);
+    git_said(root, &["fetch", "--prune"])?;
+    let ahead = git_said(root, &["rev-list", "--count", "@{u}..HEAD"])?.trim().parse::<u32>().unwrap_or(0);
+    let behind = git_said(root, &["rev-list", "--count", "HEAD..@{u}"])?.trim().parse::<u32>().unwrap_or(0);
     if behind == 0 {
         return Ok("Already up to date".into());
     }
@@ -2974,13 +2988,13 @@ pub fn pull_safe(root: &Path) -> Result<String, String> {
         return Err(format!("would conflict in {}, nothing changed", files.join(", ")));
     }
     if ahead == 0 {
-        run(root, "git", &["merge", "--ff-only", "--autostash", "@{u}"])?;
+        git_said(root, &["merge", "--ff-only", "--autostash", "@{u}"])?;
         return Ok(format!("Fast-forwarded {behind} commit{}", if behind == 1 { "" } else { "s" }));
     }
-    match run(root, "git", &["rebase", "--autostash", "@{u}"]) {
+    match git_said(root, &["rebase", "--autostash", "@{u}"]) {
         Ok(_) => Ok(format!("Rebased {ahead} local commit{} onto {behind} new", if ahead == 1 { "" } else { "s" })),
         Err(e) => {
-            let _ = run(root, "git", &["rebase", "--abort"]);
+            let _ = git_said(root, &["rebase", "--abort"]);
             Err(format!("conflicts, nothing changed: {}", e.lines().next().unwrap_or_default()))
         }
     }
@@ -3105,9 +3119,9 @@ pub fn branch_rows_of(root: &Path, detail: bool) -> Vec<BranchRow> {
 pub fn delete_branch(root: &Path, branch: &BranchRow, force: bool) -> Result<String, String> {
     if branch.remote {
         let (remote, name) = branch.name.split_once('/').ok_or("not a remote branch")?;
-        run(root, "git", &["push", remote, "--delete", name])?;
+        git_said(root, &["push", remote, "--delete", name])?;
     } else {
-        run(root, "git", &["branch", if force { "-D" } else { "-d" }, &branch.name])?;
+        git_said(root, &["branch", if force { "-D" } else { "-d" }, &branch.name])?;
     }
     Ok(format!("Deleted {}", branch.name))
 }
@@ -3125,9 +3139,9 @@ pub fn branch_worktree(root: &Path, branch: &BranchRow, copy_env: bool) -> Resul
     let dir_s = dir.to_string_lossy().into_owned();
     let known = git(&repo, &["rev-parse", "--verify", "-q", &format!("refs/heads/{local}")]).is_some_and(|hash| !hash.trim().is_empty());
     if branch.remote && !known {
-        git_status(&repo, &["worktree", "add", "--track", "-b", local, &dir_s, &branch.name])?;
+        git_ok(&repo, &["worktree", "add", "--track", "-b", local, &dir_s, &branch.name])?;
     } else {
-        git_status(&repo, &["worktree", "add", &dir_s, local])?;
+        git_ok(&repo, &["worktree", "add", &dir_s, local])?;
     }
     if copy_env {
         copy_env_files(&repo, &dir);
@@ -3149,14 +3163,14 @@ pub fn request_worktree(repo: &Path, kind: crate::integrations::Kind, number: u6
     };
     // Into a ref of its own: FETCH_HEAD is any fetch's, one running beside this too.
     let fetched = format!("refs/ideae/request-{number}");
-    git_status(repo, &["fetch", "--quiet", remote, &format!("+{refspec}:{fetched}")])?;
+    git_ok(repo, &["fetch", "--quiet", remote, &format!("+{refspec}:{fetched}")])?;
     let tip = git(repo, &["rev-parse", "--verify", "-q", &fetched]).map(|h| h.trim().to_string()).filter(|h| !h.is_empty());
-    let _ = git_status(repo, &["update-ref", "-d", &fetched]);
+    let _ = git_ok(repo, &["update-ref", "-d", &fetched]);
     let tip = tip.ok_or("the request's head was not fetched")?;
     let has = |name: &str| git(repo, &["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")]).is_some_and(|h| !h.trim().is_empty());
     // A branch here only behind the request's head is moved on to it; one of
     // other commits (an older copy, someone else's of that name) is left alone.
-    let behind = |name: &str| git_status(repo, &["merge-base", "--is-ancestor", &format!("refs/heads/{name}"), &tip]).is_ok();
+    let behind = |name: &str| git_ok(repo, &["merge-base", "--is-ancestor", &format!("refs/heads/{name}"), &tip]).is_ok();
     let own = format!("request-{number}");
     let named = !head.is_empty() && head != "main" && head != "master";
     let local = if named && (!has(head) || behind(head)) { head.to_string() } else { own.clone() };
@@ -3167,11 +3181,11 @@ pub fn request_worktree(repo: &Path, kind: crate::integrations::Kind, number: u6
     if crate::hostfs::stat(&dir).is_ok() {
         return Err(format!("{} already exists", crate::hosts::there(&dir).display()));
     }
-    git_status(repo, &["branch", "-f", &local, &tip])?;
+    git_ok(repo, &["branch", "-f", &local, &tip])?;
     let dir_s = crate::hosts::there(&dir).to_string_lossy().into_owned();
-    git_status(repo, &["worktree", "add", &dir_s, &local])?;
-    if !cross && local == head && git_status(repo, &["fetch", "--quiet", "origin", head]).is_ok() {
-        let _ = git_status(repo, &["branch", &format!("--set-upstream-to=origin/{head}"), &local]);
+    git_ok(repo, &["worktree", "add", &dir_s, &local])?;
+    if !cross && local == head && git_ok(repo, &["fetch", "--quiet", "origin", head]).is_ok() {
+        let _ = git_ok(repo, &["branch", &format!("--set-upstream-to=origin/{head}"), &local]);
     }
     if copy_env {
         copy_env_files(repo, &dir);
@@ -3302,26 +3316,6 @@ pub fn is_commit(root: &Path, rev: &str) -> bool {
     !rev.starts_with('-') && git(root, &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")]).is_some_and(|hash| !hash.trim().is_empty())
 }
 
-pub(crate) fn git_status(root: &Path, args: &[&str]) -> Result<String, String> {
-    // On another machine: run there, the same way.
-    if crate::hosts::is_remote(root) {
-        let out = crate::hostfs::run(root, "git", args, &[("GIT_TERMINAL_PROMPT", "0")], None).map_err(|e| format!("git: {e}"))?;
-        return if out.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(out.stderr.trim().to_string()) };
-    }
-    let output = crate::procs::command("git")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-    }
-}
-
 /// The main worktree of the repository containing `path`, or None when it is
 /// not in one.
 pub fn main_worktree(path: &Path) -> Option<PathBuf> {
@@ -3367,7 +3361,7 @@ pub fn fetch_task_bases(repo: &Path, names: &[String]) {
 /// all branches.
 pub fn fetch_all(repo: &Path) -> Result<(), String> {
     if crate::hosts::is_remote(repo) {
-        git_status(repo, &["fetch", "--quiet", "--prune", "origin"])?;
+        git_ok(repo, &["fetch", "--quiet", "--prune", "origin"])?;
     } else {
         fetch_quietly(repo, &["fetch", "--quiet", "--no-auto-maintenance", "--prune", "origin"])?;
     }
@@ -3377,31 +3371,7 @@ pub fn fetch_all(repo: &Path) -> Result<(), String> {
 
 /// A fetch that never asks for a password and gives up after a minute.
 fn fetch_quietly(repo: &Path, args: &[&str]) -> Result<(), String> {
-    let mut child = crate::procs::command("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("SSH_ASKPASS_REQUIRE", "never")
-        .env("GCM_INTERACTIVE", "never")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    loop {
-        match child.try_wait().map_err(|e| e.to_string())? {
-            Some(status) if status.success() => return Ok(()),
-            Some(status) => return Err(format!("git fetch: {status}")),
-            None if std::time::Instant::now() > deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("git fetch: timed out".into());
-            }
-            None => std::thread::sleep(std::time::Duration::from_millis(200)),
-        }
-    }
+    Git::new(repo, args).unasked().within(std::time::Duration::from_secs(60)).text().map(|_| ()).map_err(|e| format!("git fetch: {e}"))
 }
 
 pub fn task_worktree_dir(repo: &Path, branch: &str) -> PathBuf {
@@ -3563,7 +3533,7 @@ fn task_worktree_on(repo: &Path, branch: &str, base: Option<&str>, copy_env: boo
     let now = origin_now(repo, &wanted);
     let on_origin = match &now {
         Some(now) => now.contains_key(branch),
-        None => git_status(repo, &["rev-parse", "--verify", "-q", &format!("refs/remotes/{theirs}")]).is_ok(),
+        None => git_ok(repo, &["rev-parse", "--verify", "-q", &format!("refs/remotes/{theirs}")]).is_ok(),
     };
     let here = branch_exists(repo, branch);
     if !on_origin && !here {
@@ -3576,7 +3546,7 @@ fn task_worktree_on(repo: &Path, branch: &str, base: Option<&str>, copy_env: boo
     }
     // Followed apart from making it: `--track` fails where no fetch refspec
     // maps to origin's branch (a single-branch or shallow clone).
-    let follow = |dir: &Path| git_status(dir, &["branch", "--set-upstream-to", &theirs]).is_ok();
+    let follow = |dir: &Path| git_ok(dir, &["branch", "--set-upstream-to", &theirs]).is_ok();
     if !here {
         let dir = worktree_at(repo, branch, &theirs, copy_env)?;
         let told = if follow(&dir) { "the task starts from its commits and follows it" } else { "the task starts from its commits" };
@@ -3591,7 +3561,7 @@ fn task_worktree_on(repo: &Path, branch: &str, base: Option<&str>, copy_env: boo
     let told = if own > 0 {
         let commits = if own == 1 { "a commit".to_string() } else { format!("{own} commits") };
         format!("{branch} was a branch here already, with {commits} that origin's has not: the task is on it as it was, and Pull brings origin's.")
-    } else if let Err(why) = git_status(&dir, &["merge", "--ff-only", "--quiet", &theirs]) {
+    } else if let Err(why) = git_ok(&dir, &["merge", "--ff-only", "--quiet", &theirs]) {
         format!("{branch} was a branch here already and stays where it was: {}", why.trim())
     } else if follows {
         format!("{branch} was a branch here already: the task is on it, up to date with origin's, and follows it.")
@@ -3637,7 +3607,7 @@ fn fetch_if_moved(repo: &Path, branch: &str, now: &Heads) {
     let Some(theirs) = now.get(branch) else { return };
     let ours = git(repo, &["rev-parse", "--verify", "-q", &format!("refs/remotes/origin/{branch}")]).map(|s| s.trim().to_string());
     if ours.as_deref() != Some(theirs.as_str()) {
-        let _ = git_status(repo, &["fetch", "--quiet", "--no-auto-maintenance", "origin", &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}")]);
+        let _ = git_ok(repo, &["fetch", "--quiet", "--no-auto-maintenance", "origin", &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}")]);
     }
 }
 
@@ -3757,7 +3727,7 @@ fn ls_remote(repo: &Path, wanted: &[&str]) -> Option<Heads> {
     let refs: Vec<String> = wanted.iter().map(|b| format!("refs/heads/{b}")).collect();
     let mut args = vec!["ls-remote", "--heads", "origin"];
     args.extend(refs.iter().map(String::as_str));
-    let listed = git_status_within(repo, &args, ORIGIN_ASKED_FOR).ok()?;
+    let listed = Git::new(repo, &args).within(ORIGIN_ASKED_FOR).text().ok()?;
     Some(listed.lines().filter_map(|l| l.split_once('\t')).filter_map(|(hash, name)| Some((name.trim().strip_prefix("refs/heads/")?.to_string(), hash.trim().to_string()))).collect())
 }
 
@@ -3765,60 +3735,6 @@ fn ls_remote(repo: &Path, wanted: &[&str]) -> Option<Heads> {
 /// a network that does not answer (a VPN gone, ssh waiting for a passphrase)
 /// would leave it "creating…" for minutes.
 const ORIGIN_ASKED_FOR: std::time::Duration = std::time::Duration::from_secs(8);
-
-/// `git_status`, given up after `within`: an error then, and git ended.
-fn git_status_within(root: &Path, args: &[&str], within: std::time::Duration) -> Result<String, String> {
-    let gave_up = || format!("git {}: no answer in {} s", args.first().copied().unwrap_or_default(), within.as_secs());
-    // On another machine: its daemon runs it there; this side stops waiting.
-    if crate::hosts::is_remote(root) {
-        let (root, args): (PathBuf, Vec<String>) = (root.to_path_buf(), args.iter().map(|a| a.to_string()).collect());
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let _ = tx.send(git_status(&root, &args));
-        });
-        return rx.recv_timeout(within).unwrap_or_else(|_| Err(gave_up()));
-    }
-    let mut child = crate::procs::command("git")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("git: {e}"))?;
-    // Read while git runs: all of origin's branches fill a pipe, and git
-    // would wait on it till given up. Not joined when given up: ssh, its
-    // child, may hold the pipe a while longer.
-    let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut out = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut out);
-            }
-            out
-        })
-    };
-    use std::io::Read as _;
-    let stdout = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
-    let stderr = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
-    let deadline = std::time::Instant::now() + within;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(gave_up());
-            }
-        }
-    };
-    let (out, err) = (stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default());
-    if status.success() { Ok(String::from_utf8_lossy(&out).into_owned()) } else { Err(String::from_utf8_lossy(&err).trim().to_string()) }
-}
 
 fn worktree_at(repo: &Path, branch: &str, base: &str, copy_env: bool) -> Result<PathBuf, String> {
     add_worktree(repo, branch, &["--no-track", "-b", branch], base, copy_env)
@@ -3833,7 +3749,7 @@ fn add_worktree(repo: &Path, branch: &str, how: &[&str], start: &str, copy_env: 
     }
     let dir_s = crate::hosts::there(&dir).to_string_lossy().into_owned();
     let args: Vec<&str> = ["worktree", "add"].into_iter().chain(how.iter().copied()).chain([dir_s.as_str(), start]).collect();
-    git_status(repo, &args)?;
+    git_ok(repo, &args)?;
     if copy_env {
         copy_env_files(repo, &dir);
     }
@@ -3962,18 +3878,18 @@ pub const PARKED: &str = "refs/ideae/variants";
 pub fn park_and_remove(repo: &Path, path: &Path, branch: &str, keep_ref: &str) -> Result<(), String> {
     if path.exists() {
         if git(path, &["status", "--porcelain"]).is_some_and(|s| !s.trim().is_empty()) {
-            git_status(path, &["add", "-A"])?;
+            git_ok(path, &["add", "-A"])?;
             // An identity of its own and no signing: the user's may not be
             // set, or ask for a key. Not committed is not removed.
             let own = ["-c", "user.name=ideae", "-c", "user.email=ideae@localhost", "-c", "commit.gpgsign=false"];
-            git_status(path, &[&own[..], &["commit", "--no-verify", "-q", "-m", "As it was left"]].concat())?;
+            git_ok(path, &[&own[..], &["commit", "--no-verify", "-q", "-m", "As it was left"]].concat())?;
         }
         // A name of its own: never over what was parked before.
         let free = std::iter::once(keep_ref.to_string())
             .chain((2..).map(|n| format!("{keep_ref}-{n}")))
-            .find(|name| git_status(repo, &["rev-parse", "--verify", "-q", name]).is_err())
+            .find(|name| git_ok(repo, &["rev-parse", "--verify", "-q", name]).is_err())
             .unwrap_or_else(|| keep_ref.to_string());
-        git_status(path, &["update-ref", &free, "HEAD"])?;
+        git_ok(path, &["update-ref", &free, "HEAD"])?;
     }
     remove_task_worktree(repo, path, branch, false).map(|_| ())
 }
@@ -3985,7 +3901,7 @@ pub fn prune_parked(repo: &Path, now: u64, seconds: u64) {
     for name in refs.lines() {
         let parked = name.strip_prefix(PARKED).and_then(|rest| rest.trim_start_matches('/').split('-').next()?.parse::<u64>().ok());
         if parked.is_some_and(|at| now.saturating_sub(at) > seconds) {
-            let _ = git_status(repo, &["update-ref", "-d", name]);
+            let _ = git_ok(repo, &["update-ref", "-d", name]);
         }
     }
 }
@@ -4029,32 +3945,32 @@ pub(crate) fn copy_there<'a>(from: &Path, to: &Path, rels: impl Iterator<Item = 
 pub fn committed_text(root: &Path, file: &Path, since_fork: bool) -> Option<String> {
     let rel = file.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
     let commit = since_fork.then(|| fork_point(root)).flatten().unwrap_or_else(|| "HEAD".into());
-    if let Ok(text) = git_status(root, &["show", &format!("{commit}:./{rel}")]) {
+    if let Ok(text) = git_ok(root, &["show", &format!("{commit}:./{rel}")]) {
         return Some(text);
     }
-    let in_repository = git_status(root, &["rev-parse", "--is-inside-work-tree"]).is_ok();
-    let ignored = git_status(root, &["check-ignore", "-q", "--", &rel]).is_ok();
+    let in_repository = git_ok(root, &["rev-parse", "--is-inside-work-tree"]).is_ok();
+    let ignored = git_ok(root, &["check-ignore", "-q", "--", &rel]).is_ok();
     (in_repository && !ignored).then(String::new)
 }
 
 /// A new name for the branch a worktree is on.
 pub fn rename_branch(root: &Path, from: &str, to: &str) -> Result<(), String> {
-    git_status(root, &["branch", "-m", from, to]).map(|_| ())
+    git_ok(root, &["branch", "-m", from, to]).map(|_| ())
 }
 
 /// Whether the repository has a branch of this name.
 pub fn branch_exists(repo: &Path, branch: &str) -> bool {
-    git_status(repo, &["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")]).is_ok()
+    git_ok(repo, &["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")]).is_ok()
 }
 
 /// Whether the branch was pushed: it follows a branch of a remote, or the
 /// remote has one of its name (a push without `-u`).
 pub fn has_upstream(root: &Path) -> bool {
-    if git_status(root, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok() {
+    if git_ok(root, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok() {
         return true;
     }
     git(root, &["rev-parse", "--abbrev-ref", "HEAD"])
-        .is_some_and(|branch| git_status(root, &["rev-parse", "--verify", "-q", &format!("refs/remotes/origin/{}", branch.trim())]).is_ok())
+        .is_some_and(|branch| git_ok(root, &["rev-parse", "--verify", "-q", &format!("refs/remotes/origin/{}", branch.trim())]).is_ok())
 }
 
 /// A branch name like `name` that neither this repository nor its origin
@@ -4062,7 +3978,7 @@ pub fn has_upstream(root: &Path) -> bool {
 pub fn free_branch_name(repo: &Path, name: &str) -> String {
     let taken = |b: &str| {
         branch_exists(repo, b)
-            || git_status(repo, &["rev-parse", "--verify", "-q", &format!("refs/remotes/origin/{b}")]).is_ok()
+            || git_ok(repo, &["rev-parse", "--verify", "-q", &format!("refs/remotes/origin/{b}")]).is_ok()
             || crate::hostfs::stat(&task_worktree_dir(repo, b)).is_ok()
     };
     std::iter::once(name.to_string()).chain((2..100).map(|n| format!("{name}-{n}"))).find(|b| !taken(b)).unwrap_or_else(|| format!("{name}-{}", crate::state::now()))
@@ -4098,7 +4014,7 @@ pub fn origin_branches(repo: &Path) -> Vec<OriginBranch> {
 pub fn remote_branch_worktree(repo: &Path, branch: &str, copy_env: bool) -> Result<PathBuf, String> {
     fetch_quietly(repo, &["fetch", "--quiet", "--no-auto-maintenance", "origin", &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}")])?;
     let dir = worktree_at(repo, branch, &format!("origin/{branch}"), copy_env)?;
-    let _ = git_status(&dir, &["branch", "--set-upstream-to", &format!("origin/{branch}")]);
+    let _ = git_ok(&dir, &["branch", "--set-upstream-to", &format!("origin/{branch}")]);
     Ok(dir)
 }
 
@@ -4121,7 +4037,7 @@ pub fn remove_side_worktree(repo: &Path, path: &Path, branch: &str) -> Result<Op
     if only_here > 0 {
         return Ok(Some(format!("The branch {branch} stays: {only_here} commit{} on it {} on no remote and no other branch.", if only_here == 1 { "" } else { "s" }, if only_here == 1 { "is" } else { "are" })));
     }
-    git_status(repo, &["branch", "-D", branch]).map(|_| None)
+    git_ok(repo, &["branch", "-D", branch]).map(|_| None)
 }
 
 /// Removes a task's worktree and its branch `branch`, the one the task
@@ -4173,9 +4089,9 @@ pub fn remove_task_worktree(repo: &Path, path: &Path, branch: &str, unlock: bool
             args.push("--force");
         }
         args.push(&path_s);
-        git_status(repo, &args)?;
+        git_ok(repo, &args)?;
     } else {
-        let _ = git_status(repo, &["worktree", "prune"]);
+        let _ = git_ok(repo, &["worktree", "prune"]);
     }
     if !named {
         return Ok(None);
@@ -4187,7 +4103,7 @@ pub fn remove_task_worktree(repo: &Path, path: &Path, branch: &str, unlock: bool
             if only_there == 1 { "is" } else { "are" }
         )));
     }
-    let _ = git_status(repo, &["branch", "-D", branch]);
+    let _ = git_ok(repo, &["branch", "-D", branch]);
     Ok(None)
 }
 
@@ -4225,7 +4141,7 @@ fn set_aside(repo: &Path, path: &Path, unlock: bool) -> Option<PathBuf> {
     let aside = trash.join(format!("{name}-{}-{}", crate::state::now(), std::process::id()));
     std::fs::rename(path, &aside).ok()?;
     if std::fs::remove_dir_all(&admin).is_err() {
-        let _ = git_status(repo, &["worktree", "prune"]);
+        let _ = git_ok(repo, &["worktree", "prune"]);
     }
     Some(aside)
 }

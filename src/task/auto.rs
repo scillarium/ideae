@@ -116,7 +116,7 @@ impl TaskView {
                     // A remote task's on its host: beside its worktree's git files there.
                     if crate::hosts::is_remote(&job_root) {
                         let place = |name: &str| -> std::io::Result<PathBuf> {
-                            let there = crate::git::run(&job_root, "git", &["rev-parse", "--path-format=absolute", "--git-path", name]).map_err(std::io::Error::other)?;
+                            let there = crate::git::git_said(&job_root, &["rev-parse", "--path-format=absolute", "--git-path", name]).map_err(std::io::Error::other)?;
                             Ok(crate::hostfs::rekey(&job_root, PathBuf::from(there.trim())))
                         };
                         let (script, status) = (place("ideae-setup.sh")?, place("ideae-setup.status")?);
