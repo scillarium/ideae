@@ -2431,6 +2431,7 @@ impl TaskView {
     }
 
     /// Recent files for Ctrl+E, the one you are in left out.
+    /// Those still there are told apart off the UI thread (palette.rs).
     pub fn recent_files(&self, cx: &App) -> Vec<PathBuf> {
         let current = match self.focused_ix().map(|ix| &self.tabs[ix].kind) {
             Some(TabKind::File(f)) => Some(f.read(cx).path.clone()),
@@ -2446,7 +2447,7 @@ impl TaskView {
                 }
             }
         }
-        files.retain(|p| Some(p) != current.as_ref() && p.exists());
+        files.retain(|p| Some(p) != current.as_ref());
         files
     }
 

@@ -649,25 +649,32 @@ impl Workspace {
             (t.root.clone(), t.recent_files(cx))
         };
         let task = view.downgrade();
-        let entries = files
-            .into_iter()
-            .map(|path| {
-                let rel = path.strip_prefix(&root).unwrap_or(&path).to_path_buf();
-                let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let dir = rel.parent().map(|d| d.display().to_string()).unwrap_or_default();
-                let task = task.clone();
-                Entry::new(name, move |window, cx| {
-                    let path = path.clone();
-                    let _ = task.update(cx, |t, cx| t.reopen_recent(path, window, cx));
-                })
-                .detail(dir)
-            })
-            .collect();
-        let this = cx.weak_entity();
-        let again: Run = Rc::new(move |window, cx| {
-            let _ = this.update(cx, |w, cx| w.recent_tasks(window, cx));
-        });
-        open("Recent files…", entries, Some((Recent::Files, again)), window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            // Gone since: not listed. A remote task's are there to ask, not here.
+            let files: Vec<PathBuf> = cx.background_spawn(async move { files.into_iter().filter(|p| crate::hosts::is_remote(p) || p.exists()).collect() }).await;
+            let _ = this.update_in(cx, |_, window, cx| {
+                let entries = files
+                    .into_iter()
+                    .map(|path| {
+                        let rel = path.strip_prefix(&root).unwrap_or(&path).to_path_buf();
+                        let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let dir = rel.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                        let task = task.clone();
+                        Entry::new(name, move |window, cx| {
+                            let path = path.clone();
+                            let _ = task.update(cx, |t, cx| t.reopen_recent(path, window, cx));
+                        })
+                        .detail(dir)
+                    })
+                    .collect();
+                let this = cx.weak_entity();
+                let again: Run = Rc::new(move |window, cx| {
+                    let _ = this.update(cx, |w, cx| w.recent_tasks(window, cx));
+                });
+                open("Recent files…", entries, Some((Recent::Files, again)), window, cx);
+            });
+        })
+        .detach();
     }
 }
 
