@@ -181,7 +181,7 @@ impl Store {
             if heard.len() > KEPT + KEPT / 5 {
                 let keep = heard.split_off(heard.len() - KEPT);
                 let text: String = keep.iter().filter_map(|h| serde_json::to_string(h).ok()).map(|l| l + "\n").collect();
-                let _ = std::fs::write(&path, text);
+                let _ = crate::state::write_atomic(&path, text.as_bytes());
             } else if let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
                 let _ = writeln!(out, "{}", serde_json::to_string(heard.last()?).ok()?);
             }
@@ -238,8 +238,7 @@ impl Store {
         }
         let _ = std::fs::create_dir_all(&self.dir);
         let text: String = heard.iter().filter_map(|h| serde_json::to_string(h).ok()).map(|l| l + "\n").collect();
-        let tmp = path.with_extension("jsonl.tmp");
-        if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+        if crate::state::write_atomic(&path, text.as_bytes()).is_ok() {
             let _ = std::fs::write(&marker, "");
         }
         added
