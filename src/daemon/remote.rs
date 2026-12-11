@@ -610,7 +610,7 @@ fn ssh_with(remote: &Remote, extra: &[&str]) -> Result<std::process::Command, St
     let mut command = crate::procs::command(program);
     command.args(options).args(["-T", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"]);
     // IDEAE_ASKPASS_PROGRAM: the app's binary, for a test whose own is not.
-    let askpass = std::env::var_os("IDEAE_ASKPASS_PROGRAM").map(PathBuf::from).map_or_else(crate::desktop::exe, Ok);
+    let askpass = std::env::var_os("IDEAE_ASKPASS_PROGRAM").map(PathBuf::from).map_or_else(ideae_core::paths::exe, Ok);
     match (crate::askpass::socket(), askpass) {
         (Some(socket), Ok(exe)) => {
             command.env("SSH_ASKPASS", exe).env("SSH_ASKPASS_REQUIRE", "force").env(crate::askpass::SOCK_ENV, socket).env(crate::askpass::MODE_ENV, "1");
