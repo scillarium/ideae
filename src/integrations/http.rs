@@ -37,7 +37,7 @@ impl Auth {
 fn agent() -> ureq::Agent {
     // A Jira on a company's own server is signed by the company's own
     // authority: the system's trust store knows it, webpki's roots do not.
-    let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+    let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(crate::db::tls::provider()).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(20)))
         .http_status_as_error(false)

@@ -15,13 +15,17 @@ use rustls::{
     pki_types::{CertificateDer, ServerName, UnixTime, pem::PemObject as _},
 };
 
-fn provider() -> Arc<CryptoProvider> {
+/// The one provider of every TLS connection the app makes: ring's. rustls
+/// 0.23.48 deprecates it for its lack of post-quantum key exchange, and its
+/// only other is aws-lc-rs, a C build kept out of ours.
+#[allow(deprecated)]
+pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(ring::default_provider())
 }
 
 /// Every crate that picks the process's provider finds this one.
 pub fn install_provider() {
-    let _ = ring::default_provider().install_default();
+    let _ = Arc::unwrap_or_clone(provider()).install_default();
 }
 
 /// Encrypted, whoever answers: what `Require` asks for.
