@@ -111,7 +111,6 @@ impl ChildRow {
     /// What it cost: money when its agent is paid by the token (as the
     /// list prices say), else the tokens it used. None before any.
     pub fn cost(&self) -> Option<String> {
-        let tokens = |s: &Spent| crate::insights::tokens::Tokens { input: s.input, cache_write: s.cache_write, cache_write_1h: s.cache_write_1h, cache_read: s.cache_read, output: s.output };
         if self.usd >= 0.005 {
             return Some(format!("${:.2}", self.usd));
         }
@@ -119,12 +118,12 @@ impl ChildRow {
             return None;
         }
         if self.by_token {
-            let usd: Option<f64> = self.spent.iter().map(|(model, s)| crate::insights::tokens::estimate(model, &tokens(s))).sum();
+            let usd: Option<f64> = self.spent.iter().map(|(model, s)| crate::insights::tokens::estimate(model, s)).sum();
             if let Some(usd) = usd {
                 return Some(if usd < 0.01 { "<$0.01".to_string() } else { format!("${usd:.2}") });
             }
         }
-        let n: u64 = self.spent.values().map(|s| tokens(s).shown()).sum();
+        let n: u64 = self.spent.values().map(|s| s.shown()).sum();
         Some(match n {
             0..1000 => format!("{n} tokens"),
             1000..1_000_000 => format!("{}k tokens", n / 1000),

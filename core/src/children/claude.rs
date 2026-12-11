@@ -95,7 +95,12 @@ pub(super) fn line(r: &mut Reader, v: &Value, ops: &mut Vec<Op>) {
         Some("assistant") => {
             if let Some(model) = v["message"]["model"].as_str().filter(|m| !m.starts_with('<')) {
                 r.model = Some(model.to_string());
-                count(r, model, &v["message"]);
+            }
+            if let Some(answer) = crate::transcript::answer(v) {
+                let more = r.counted.take(&answer);
+                if let Some(model) = answer.priced_as() {
+                    r.spent.entry(model).or_default().add(&more);
+                }
             }
             for block in content.as_array().into_iter().flatten() {
                 match block["type"].as_str() {
@@ -108,24 +113,6 @@ pub(super) fn line(r: &mut Reader, v: &Value, ops: &mut Vec<Op>) {
         }
         _ => {}
     }
-}
-
-fn count(r: &mut Reader, model: &str, message: &Value) {
-    let usage = &message["usage"];
-    let id = message["id"].as_str().unwrap_or_default();
-    // Each part of an answer is a line of its own, all with the answer's usage.
-    if !usage.is_object() || (!id.is_empty() && id == r.counted) {
-        return;
-    }
-    r.counted = id.to_string();
-    let n = |key: &str| usage[key].as_u64().unwrap_or(0);
-    let model = if usage["speed"] == "fast" { format!("{model} fast") } else { model.to_string() };
-    let spent = r.spent.entry(model).or_default();
-    spent.input += n("input_tokens");
-    spent.cache_write += n("cache_creation_input_tokens");
-    spent.cache_write_1h += usage["cache_creation"]["ephemeral_1h_input_tokens"].as_u64().unwrap_or(0);
-    spent.cache_read += n("cache_read_input_tokens");
-    spent.output += n("output_tokens");
 }
 
 fn called(r: &mut Reader, block: &Value, ops: &mut Vec<Op>) {

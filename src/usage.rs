@@ -15,16 +15,7 @@ use serde_json::Value;
 /// The agent's latest answer, in its own words: what it says it did. Read
 /// on from where the last read of the transcript ended.
 pub fn last_answer(path: &Path) -> Option<String> {
-    with_tail(path, |tail| tail.answer.clone()).flatten()
-}
-
-/// An answer's text, when `v` is one of the agent's own (not what a subagent told it).
-fn answer_text(v: &Value) -> Option<String> {
-    if v["type"] != "assistant" || v["isSidechain"] == true {
-        return None;
-    }
-    let text: Vec<&str> = v["message"]["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "text").filter_map(|c| c["text"].as_str()).collect();
-    Some(text.join("\n").trim().to_string()).filter(|text| !text.is_empty())
+    with_tail(path, |tail| tail.answer.latest()).flatten()
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -123,7 +114,7 @@ struct Tail {
     context: u64,
     model: String,
     used: u64,
-    answer: Option<String>,
+    answer: ideae_core::transcript::LastAnswer,
 }
 
 /// The transcripts read lately, by path. A few bytes per answer; the ones
@@ -138,21 +129,12 @@ impl Tail {
             return;
         }
         let Ok(v) = serde_json::from_slice::<Value>(line) else { return };
-        if let Some(text) = answer_text(&v) {
-            self.answer = Some(text);
-        }
-        let message = &v["message"];
-        let u = &message["usage"];
-        if v["type"] != "assistant" || !u.is_object() {
-            return;
-        }
-        let n = |key: &str| u[key].as_u64().unwrap_or(0);
-        let (input, created, read, output) = (n("input_tokens"), n("cache_creation_input_tokens"), n("cache_read_input_tokens"), n("output_tokens"));
-        let id = message["id"].as_str().unwrap_or_default().to_string();
-        let at = v["timestamp"].as_str().and_then(ideae_core::time::epoch).unwrap_or(0);
-        self.answers.insert(id, (input + created, read, output, at));
-        self.context = input + created + read;
-        if let Some(model) = message["model"].as_str().filter(|m| !m.starts_with('<')) {
+        self.answer.take(&v);
+        let Some(answer) = ideae_core::transcript::answer(&v) else { return };
+        let u = answer.usage;
+        self.answers.insert(answer.id.to_string(), (u.input + u.cache_write, u.cache_read, u.output, answer.at.unwrap_or(0)));
+        self.context = u.input + u.cache_write + u.cache_read;
+        if let Some(model) = answer.model {
             self.model = model.to_string();
         }
     }

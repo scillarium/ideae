@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// Bumped when what is read changes: an index of before is read again.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 /// A result this long is one an agent should not have asked for whole.
 const BIG: usize = 50_000;
 /// The same call this many times in a row: going round.
@@ -780,9 +780,8 @@ pub struct Reading {
     pub session: String,
     /// Calls by their id, with when they were made.
     pub open: BTreeMap<String, Open>,
-    /// Claude Code: the message whose usage was counted last (each of its
-    /// parts is a line of its own, with the same usage).
-    pub message: String,
+    /// Claude Code: the answer whose usage was counted last.
+    pub answer: crate::transcript::ByMessage,
     /// Codex: the totals its last count said.
     pub totals: Tokens,
     /// A chat: how many entries its thread has, the tool calls among them

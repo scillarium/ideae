@@ -45,16 +45,7 @@ pub struct Child {
 }
 
 /// Tokens a model was paid for, as its answers count them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Spent {
-    pub input: u64,
-    pub cache_write: u64,
-    /// Of `cache_write`, what is kept an hour.
-    pub cache_write_1h: u64,
-    pub cache_read: u64,
-    pub output: u64,
-}
+pub use crate::transcript::Usage as Spent;
 
 /// How a transcript is written: by the agent whose subagent it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -118,8 +109,8 @@ pub struct Reader {
     pub usd: f64,
     /// Its turn over (true) or under way (false), where its transcript says.
     pub over: Option<bool>,
-    /// The answer whose usage was counted last (Claude Code: each of its parts is a line with it).
-    counted: String,
+    /// Claude Code: the answer whose usage was counted last.
+    counted: crate::transcript::ByMessage,
     /// A Codex rollout's totals so far.
     totals: Spent,
     /// An ACP child's: the text being streamed (its kind, its entry), its calls as last told.
