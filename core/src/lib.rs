@@ -9,6 +9,7 @@ pub mod awake;
 pub mod battery;
 pub mod build;
 pub mod children;
+pub mod clone;
 pub mod cut;
 #[cfg(unix)]
 pub mod daemon;
