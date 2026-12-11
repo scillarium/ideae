@@ -336,7 +336,10 @@ impl Workspace {
             };
             use T::*;
             of_task.extend([NewTerminal, NewBrowserTab, NewUserBrowserTab, ForgetUserBrowser, RestartAgent, CompareThisFile, ServerLog, RestartServer, Star, Review, CopyTitle, CopyBranchName, Rename, AnotherVariant, KeepVariant, StartServices, StopServices, Pause, Archive, Defer, RemoveSide].into_iter().filter(|what| hand.is_some_and(|t| t.allows(*what))).map(task));
-            of_git = G::ALL.into_iter().filter(|what| hand.is_some_and(|t| t.git(*what))).map(git).collect();
+            let compare = hand.is_some_and(|t| t.allows(CompareWithBranch)).then(|| {
+                Entry::new(crate::commands::sentence(CompareWithBranch.name(false)), with_task(|t, window, cx| t.compare_with_dialog(None, window, cx))).detail("git: the working tree")
+            });
+            of_git = compare.into_iter().chain(G::ALL.into_iter().filter(|what| hand.is_some_and(|t| t.git(*what))).map(git)).collect();
         }
         // The ticket of the task in view: opened, its link and key copied.
         if let Some(path) = self.active.clone()
@@ -378,8 +381,8 @@ impl Workspace {
                 let e = crate::keymap::label("recent");
                 if e.is_empty() { e } else { format!("{e} {e}") }
             }),
-            own("Add project…", "task", |w, window, cx| w.add_project_dialog(window, cx)),
-            own("Add project on another machine…", "task", |w, window, cx| w.add_remote_project_dialog(window, cx)),
+            own("Add project…", "task", |w, window, cx| w.ask_for_project(window, cx)),
+            own("Add project on another machine…", "task", |w, window, cx| w.ask_for_remote_project(window, cx)),
             own("Archive merged tasks…", "task: of the project in hand", |w, window, cx| {
                 if let Some(project) = w.project_in_hand() {
                     w.archive_merged(project, window, cx);
@@ -416,7 +419,6 @@ impl Workspace {
             keyed("Tabs panel", "tabs_panel", "panel: the task's tabs one under another, vertical tabs"),
             keyed("Plan panel", "plan_panel", "panel: the agent's plan, todo list, steps done, reviewer's verdicts"),
             keyed("Branches…", "branches", "git: open as a task, compare, delete"),
-            Entry::new(crate::commands::sentence(crate::commands::TaskCommand::CompareWithBranch.name(false)), with_task(|t, window, cx| t.compare_with_dialog(None, window, cx))).detail("git: the working tree"),
             keyed("Complete here", "complete", "editor"),
             keyed("Quick fixes", "quick_fix", "editor: what the language server offers"),
             keyed("Rename…", "rename", "editor: the symbol, everywhere"),
