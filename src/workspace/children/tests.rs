@@ -45,7 +45,7 @@ fn agents_start_subagents(cx: &mut gpui_kit::TestAppContext) {
 
     // A question of the task's whose agent is Codex: its subagents are found by their rollouts alone.
     let question = state::QuestionState { id: 4, title: "Why".into(), profile: "codex".into(), session: Some("t-q".into()), created: state::now(), ..Default::default() };
-    let main = TaskState { path: repo.clone(), main: true, questions: vec![question], ..Default::default() };
+    let main = TaskState { record: crate::state::TaskRecord { path: repo.clone(), main: true, questions: vec![question], ..Default::default() }, ..Default::default() };
     let saved = State { projects: vec![ProjectState { path: repo.clone(), tasks: vec![main], ..Default::default() }], ..Default::default() };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
     let mut settings = state::Settings { notifications: false, pr_status: false, ..Default::default() };

@@ -171,16 +171,19 @@ impl Workspace {
         let placeholder = crate::git::task_worktree_dir(&repo, &format!("request-{number}.making-{}", crate::state::now()));
         p.collapsed = false;
         p.tasks.push(super::TaskEntry {
-            path: placeholder.clone(),
-            title: format!("#{number}"),
-            last_active: crate::state::now(),
+            rec: crate::state::TaskRecord {
+                path: placeholder.clone(),
+                title: format!("#{number}"),
+                last_active: crate::state::now(),
+                created: crate::state::now(),
+                agent: super::agents_ui::pick_profile(agents.first().map_or("", String::as_str)),
+                links: vec![crate::state::TaskLink { what: "pr".into(), key: format!("#{number}"), url: url.clone(), ..Default::default() }],
+                links_read: true,
+                review: true,
+                fresh: true,
+                ..Default::default()
+            },
             live: super::TaskLive { busy: Some(format!("fetching #{number}…").into()), ..Default::default() },
-            created: crate::state::now(),
-            agent: super::agents_ui::pick_profile(agents.first().map_or("", String::as_str)),
-            links: vec![crate::state::TaskLink { what: "pr".into(), key: format!("#{number}"), url: url.clone(), ..Default::default() }],
-            links_read: true,
-            review: true,
-            fresh: true,
             ..Default::default()
         });
         cx.notify();

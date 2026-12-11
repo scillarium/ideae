@@ -20,12 +20,12 @@ fn a_chat_is_no_project_and_is_dragged_into_a_space(cx: &mut gpui_kit::TestAppCo
     let (repo, chats) = (dir.join("repo"), dir.join("chats"));
     let worktrees = crate::git::task_worktrees(&chats);
     let (loose, sorted) = (worktrees.join("chat-1"), worktrees.join("chat-2"));
-    let chat = |path: &std::path::Path, title: &str, space: Option<&str>| TaskState { path: path.to_path_buf(), branch: path.file_name().unwrap().to_string_lossy().into(), title: title.into(), chat_space: space.map(str::to_string), ..Default::default() };
+    let chat = |path: &std::path::Path, title: &str, space: Option<&str>| TaskState { record: crate::state::TaskRecord { path: path.to_path_buf(), branch: path.file_name().unwrap().to_string_lossy().into(), title: title.into(), chat_space: space.map(str::to_string), ..Default::default() }, ..Default::default() };
     let saved = State {
         spaces: vec![crate::workspace::spaces::Space { id: "w".into(), name: "Work".into(), ..Default::default() }],
         projects: vec![
             ProjectState { path: chats.clone(), tasks: vec![chat(&loose, "Loose chat", None), chat(&sorted, "Work chat", Some("w"))], ..Default::default() },
-            ProjectState { path: repo.clone(), tasks: vec![TaskState { path: repo.clone(), branch: "main".into(), main: true, ..Default::default() }], ..Default::default() },
+            ProjectState { path: repo.clone(), tasks: vec![TaskState { record: crate::state::TaskRecord { path: repo.clone(), branch: "main".into(), main: true, ..Default::default() }, ..Default::default() }], ..Default::default() },
         ],
         ..Default::default()
     };

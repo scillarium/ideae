@@ -796,22 +796,22 @@ pub struct ProjectState {
     pub made_by_agents: std::collections::BTreeMap<PathBuf, PathBuf>,
 }
 
-#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
+/// A task as it is saved: what the window keeps of it (`TaskEntry`)
+/// and the state writes (`TaskState`, flattened, its keys as before).
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
 #[serde(default)]
-pub struct TaskState {
+pub struct TaskRecord {
     /// The worktree; for the main thread, the project's own path.
     pub path: PathBuf,
     pub branch: String,
     pub title: String,
+    /// The project's own worktree: one per project, never deleted.
     pub main: bool,
     pub starred: bool,
     /// Unix seconds of the last time it was in view.
     pub last_active: u64,
-    /// Running when the app quit, so started again with it.
-    pub open: bool,
     /// Its share of the services' ports: 0 for the main checkout.
     pub port_slot: u32,
-    pub session: TaskSession,
     /// One of several tries at the same task: the group they share (empty
     /// for a task on its own), its number there, and what its agent alone
     /// was told on top of the prompt.
@@ -828,8 +828,6 @@ pub struct TaskState {
     pub seen_at: u64,
     /// The commit a variant was made from: what its diff is counted against.
     pub base: String,
-    /// How the command last run in every variant went in this one.
-    pub check: Option<Run>,
     /// The agent chosen when it was made, by profile id.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub agent: String,
@@ -845,7 +843,8 @@ pub struct TaskState {
     pub archive: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub archive_keep: bool,
-    /// Its latest session recorded and never run: a new one, not resumed.
+    /// Made this run and not started yet, or its latest session recorded
+    /// and not run: its agent starts a new session.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub fresh: bool,
     /// A deferred task come back on its own, not opened yet: what its agent
@@ -876,6 +875,31 @@ pub struct TaskState {
     /// A chat's: the space it was started in, by id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_space: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
+#[serde(default)]
+pub struct TaskState {
+    #[serde(flatten)]
+    pub record: TaskRecord,
+    /// Running when the app quit, so started again with it.
+    pub open: bool,
+    pub session: TaskSession,
+    /// How the command last run in every variant went in this one.
+    pub check: Option<Run>,
+}
+
+impl std::ops::Deref for TaskState {
+    type Target = TaskRecord;
+    fn deref(&self) -> &TaskRecord {
+        &self.record
+    }
+}
+
+impl std::ops::DerefMut for TaskState {
+    fn deref_mut(&mut self) -> &mut TaskRecord {
+        &mut self.record
+    }
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
@@ -1279,6 +1303,10 @@ mod spaces_tests;
 #[cfg(test)]
 #[path = "state/tests/layers.rs"]
 mod layers_tests;
+
+#[cfg(test)]
+#[path = "state/tests/record.rs"]
+mod record_tests;
 
 /// A file's kind for wrapping its lines: its extension, lowercase.
 pub fn wrap_kind(path: &std::path::Path) -> String {

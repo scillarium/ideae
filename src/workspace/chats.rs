@@ -441,16 +441,19 @@ impl Workspace {
         let p = &mut self.projects[pi];
         p.collapsed = false;
         p.tasks.push(TaskEntry {
-            path: task.clone(),
-            branch: branch.clone(),
-            title: title.clone(),
-            last_active: state::now(),
+            rec: crate::state::TaskRecord {
+                path: task.clone(),
+                branch: branch.clone(),
+                title: title.clone(),
+                last_active: state::now(),
+                prompt,
+                created: state::now(),
+                agent: profile.id.clone(),
+                sessions: session.iter().map(|id| state::AgentSession { profile: profile.id.clone(), id: Some(id.clone()), started: state::now() }).collect(),
+                fresh: session.is_none(),
+                ..Default::default()
+            },
             live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
-            prompt,
-            created: state::now(),
-            agent: profile.id.clone(),
-            sessions: session.iter().map(|id| state::AgentSession { profile: profile.id.clone(), id: Some(id.clone()), started: state::now() }).collect(),
-            fresh: session.is_none(),
             ..Default::default()
         });
         self.save_later(cx);

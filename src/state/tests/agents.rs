@@ -46,8 +46,11 @@ fn profiles_and_sessions_are_kept() {
     s.normalize();
     assert_eq!((s.agent.as_str(), s.quick_agent.as_str()), ("codex", ""), "the older field follows the default; a missing quick one is the default");
     let task = TaskState {
-        agent: "codex".into(),
-        sessions: vec![AgentSession { profile: "claude".into(), id: Some("u-1".into()), started: 5 }, AgentSession { profile: "codex".into(), id: None, started: 9 }],
+        record: crate::state::TaskRecord {
+            agent: "codex".into(),
+            sessions: vec![AgentSession { profile: "claude".into(), id: Some("u-1".into()), started: 5 }, AgentSession { profile: "codex".into(), id: None, started: 9 }],
+            ..Default::default()
+        },
         ..Default::default()
     };
     let state = State { settings: s, projects: vec![ProjectState { agent: Some("codex".into()), tasks: vec![task], ..Default::default() }], ..Default::default() };

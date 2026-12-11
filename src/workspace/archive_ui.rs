@@ -853,7 +853,7 @@ impl Workspace {
         if !woke {
             p.collapsed = false;
         }
-        p.tasks.push(TaskEntry { path: placeholder.clone(), branch: wanted.clone(), title: m.title.clone(), last_active: state::now(), live: TaskLive { busy: Some("restoring…".into()), ..Default::default() }, created: state::now(), ..Default::default() });
+        p.tasks.push(TaskEntry { rec: crate::state::TaskRecord { path: placeholder.clone(), branch: wanted.clone(), title: m.title.clone(), last_active: state::now(), created: state::now(), ..Default::default() }, live: TaskLive { busy: Some("restoring…".into()), ..Default::default() }, ..Default::default() });
         cx.notify();
         let file = item.file.clone();
         let key = item.key();

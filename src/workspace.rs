@@ -327,19 +327,22 @@ impl Workspace {
         p.collapsed = false;
         let links = crate::integrations::tickets::links_for_task(&title, &prompt, &crate::integrations::of_resolved(&p.resolved));
         p.tasks.push(TaskEntry {
-            path: path.clone(),
-            branch: branch.clone(),
-            links,
-            links_read: true,
-            title,
-            last_active: state::now(),
+            rec: crate::state::TaskRecord {
+                path: path.clone(),
+                branch: branch.clone(),
+                links,
+                links_read: true,
+                title,
+                last_active: state::now(),
+                prompt: prompt.clone(),
+                created: state::now(),
+                agent: agents_ui::pick_profile(agents.first().map_or("", String::as_str)),
+                choices: agents_ui::pick_choices(agents.first().map_or("", String::as_str)),
+                fresh: true,
+                review,
+                ..Default::default()
+            },
             live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
-            prompt: prompt.clone(),
-            created: state::now(),
-            agent: agents_ui::pick_profile(agents.first().map_or("", String::as_str)),
-            choices: agents_ui::pick_choices(agents.first().map_or("", String::as_str)),
-            fresh: true,
-            review,
             ..Default::default()
         });
         if let Some(link) = self.projects[project].tasks.last().and_then(|t| t.ticket().cloned()) {

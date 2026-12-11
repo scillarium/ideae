@@ -41,7 +41,7 @@ fn a_question_beside_the_main_thread(cx: &mut gpui_kit::TestAppContext) {
         std::env::set_var("IDEAE_STATE", dir.join("state.json"));
         std::env::set_var("IDEAE_NO_DAEMON", "1");
     }
-    let main = TaskState { path: repo.clone(), main: true, sessions: vec![state::AgentSession { profile: "claude".into(), id: None, started: 1 }], ..Default::default() };
+    let main = TaskState { record: crate::state::TaskRecord { path: repo.clone(), main: true, sessions: vec![state::AgentSession { profile: "claude".into(), id: None, started: 1 }], ..Default::default() }, ..Default::default() };
     let saved = State { projects: vec![ProjectState { path: repo.clone(), tasks: vec![main], ..Default::default() }], ..Default::default() };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
     let mut settings = state::Settings { notifications: false, pr_status: false, ..Default::default() };

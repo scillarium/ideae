@@ -211,7 +211,7 @@ impl Workspace {
                     if worktrees[0].branch == git::NO_GIT {
                         match p.tasks.iter_mut().find(|t| t.main) {
                             Some(main) => main.branch.clear(),
-                            None => p.tasks.insert(0, TaskEntry { path: p.path.clone(), main: true, ..Default::default() }),
+                            None => p.tasks.insert(0, TaskEntry { rec: crate::state::TaskRecord { path: p.path.clone(), main: true, ..Default::default() }, ..Default::default() }),
                         }
                         continue;
                     }
@@ -249,14 +249,17 @@ impl Workspace {
                                 t.live.side = side.filter(|_| t.title.is_empty() && t.group.is_empty() && t.prompt.is_empty());
                             }
                             None => p.tasks.push(TaskEntry {
-                                path: wt.path.clone(),
-                                branch: wt.branch.clone(),
-                                title: String::new(),
-                                main: false,
-                                starred: false,
-                                last_active: 0,
+                                rec: crate::state::TaskRecord {
+                                    path: wt.path.clone(),
+                                    branch: wt.branch.clone(),
+                                    title: String::new(),
+                                    main: false,
+                                    starred: false,
+                                    last_active: 0,
+                                    port_slot: 0,
+                                    ..Default::default()
+                                },
                                 session: TaskSession::default(),
-                                port_slot: 0,
                                 live: TaskLive { locked: wt.locked.clone(), side, ..Default::default() },
                                 ..Default::default()
                             }),
@@ -264,7 +267,7 @@ impl Workspace {
                     }
                     // Every project has its main thread, paused until opened.
                     if !p.tasks.iter().any(|t| t.main) {
-                        p.tasks.insert(0, TaskEntry { path: p.path.clone(), main: true, ..Default::default() });
+                        p.tasks.insert(0, TaskEntry { rec: crate::state::TaskRecord { path: p.path.clone(), main: true, ..Default::default() }, ..Default::default() });
                     }
                     if let Some(main) = p.tasks.iter_mut().find(|t| t.main) {
                         main.branch = worktrees[0].branch.clone();

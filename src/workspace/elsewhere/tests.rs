@@ -16,7 +16,7 @@ fn a_start_that_finds_both_changed_opens_and_tells(cx: &mut gpui_kit::TestAppCon
         std::env::set_var("IDEAE_NO_DAEMON", "1");
     }
     let p = dir.join("p");
-    let main = state::TaskState { path: p.clone(), branch: "main".into(), main: true, title: "Older's".into(), ..Default::default() };
+    let main = state::TaskState { record: crate::state::TaskRecord { path: p.clone(), branch: "main".into(), main: true, title: "Older's".into(), ..Default::default() }, ..Default::default() };
     let saved = State { projects: vec![ProjectState { path: p.clone(), tasks: vec![main], ..Default::default() }], ..Default::default() };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
     let mut machine = ideae_core::store::migrate::from_state(&serde_json::to_value(&saved).unwrap()).unwrap();
@@ -57,8 +57,8 @@ fn what_another_window_changed_shows_here(cx: &mut gpui_kit::TestAppContext) {
         std::env::set_var("IDEAE_NO_DAEMON", "1");
     }
     let p = dir.join("p");
-    let task = |name: &str, slot: u32| state::TaskState { path: dir.join(name), branch: name.into(), title: name.to_uppercase(), port_slot: slot, ..Default::default() };
-    let main = state::TaskState { path: p.clone(), branch: "main".into(), main: true, ..Default::default() };
+    let task = |name: &str, slot: u32| state::TaskState { record: crate::state::TaskRecord { path: dir.join(name), branch: name.into(), title: name.to_uppercase(), port_slot: slot, ..Default::default() }, ..Default::default() };
+    let main = state::TaskState { record: crate::state::TaskRecord { path: p.clone(), branch: "main".into(), main: true, ..Default::default() }, ..Default::default() };
     let saved = State { projects: vec![ProjectState { path: p.clone(), tasks: vec![main, task("a", 1), task("b", 2)], ..Default::default() }], ..Default::default() };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
     cx.update(|cx| {
@@ -151,7 +151,7 @@ fn what_another_window_changed_shows_here(cx: &mut gpui_kit::TestAppContext) {
         store.apply(2, Op::CreateTask { project: p.clone(), task: taken, after: None }).unwrap();
     });
     workspace.update(cx, |w, cx| {
-        let mut e = super::super::TaskEntry::of_saved(&state::TaskState { path: at("e"), branch: "e".into(), port_slot: 7, ..Default::default() });
+        let mut e = super::super::TaskEntry::of_saved(&state::TaskState { record: crate::state::TaskRecord { path: at("e"), branch: "e".into(), port_slot: 7, ..Default::default() }, ..Default::default() });
         e.title = "E".into();
         w.projects[0].tasks.push(e);
         w.save(cx);

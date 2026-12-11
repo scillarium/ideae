@@ -666,7 +666,7 @@ fn strip_remote(state: &mut State) {
                 session.review.clear();
                 session.viewed.clear();
                 session.bookmarks.clear();
-                state::TaskState { path: t.path, branch: t.branch, main: t.main, open: t.open, session, ..Default::default() }
+                state::TaskState { record: crate::state::TaskRecord { path: t.record.path, branch: t.record.branch, main: t.record.main, ..Default::default() }, open: t.open, session, ..Default::default() }
             })
             .collect();
         *project = state::ProjectState { path: project.path.clone(), space: project.space.clone(), space_id: project.space_id.clone(), collapsed: project.collapsed, tasks, ..Default::default() };

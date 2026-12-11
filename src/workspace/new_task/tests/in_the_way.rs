@@ -40,7 +40,7 @@ fn a_request_s_task_takes_the_row_git_found_meanwhile(cx: &mut TestAppContext) {
     let placeholder = crate::git::task_worktree_dir(&repo, "request-7.making-1");
     let path = crate::git::task_worktree_dir(&repo, "DEV-7");
     workspace.update(cx, |w, _| {
-        w.projects[0].tasks.push(TaskEntry { path: placeholder.clone(), title: "#7".into(), review: true, live: super::TaskLive { busy: Some("fetching #7…".into()), ..Default::default() }, ..Default::default() })
+        w.projects[0].tasks.push(TaskEntry { rec: crate::state::TaskRecord { path: placeholder.clone(), title: "#7".into(), review: true, ..Default::default() }, live: super::TaskLive { busy: Some("fetching #7…".into()), ..Default::default() }, ..Default::default() })
     });
     // Its worktree made, and the list's look at git before the task hears of it.
     let made = std::process::Command::new("git").arg("-C").arg(&repo).args(["worktree", "add", "-q", "-b", "DEV-7"]).arg(&path).status().unwrap().success();
@@ -107,7 +107,7 @@ fn a_new_task_leaves_the_row_of_one_there(cx: &mut TestAppContext) {
         let tasks = &mut w.projects[0].tasks;
         match tasks.iter_mut().find(|t| t.path == path) {
             Some(t) => t.title = "DEV-7 paused".into(),
-            None => tasks.push(TaskEntry { path: path.clone(), branch: "DEV-7".into(), title: "DEV-7 paused".into(), ..Default::default() }),
+            None => tasks.push(TaskEntry { rec: crate::state::TaskRecord { path: path.clone(), branch: "DEV-7".into(), title: "DEV-7 paused".into(), ..Default::default() }, ..Default::default() }),
         }
     });
     cx.update_window(handle.into(), |_, window, cx| {
@@ -126,7 +126,7 @@ fn a_new_task_leaves_the_row_of_one_there(cx: &mut TestAppContext) {
     assert_eq!(rows(cx), [("DEV-7 paused".to_string(), false)], "failed: its own row gone, the other kept");
     // One made at its path anyway (by an older build) and failed: its row goes, not the other.
     workspace.update(cx, |w, _| {
-        w.projects[0].tasks.push(TaskEntry { path: path.clone(), branch: "DEV-7".into(), title: "DEV-7".into(), live: super::TaskLive { busy: Some("creating…".into()), ..Default::default() }, ..Default::default() });
+        w.projects[0].tasks.push(TaskEntry { rec: crate::state::TaskRecord { path: path.clone(), branch: "DEV-7".into(), title: "DEV-7".into(), ..Default::default() }, live: super::TaskLive { busy: Some("creating…".into()), ..Default::default() }, ..Default::default() });
         w.drop_unmade(&path);
     });
     assert_eq!(rows(cx), [("DEV-7 paused".to_string(), false)]);

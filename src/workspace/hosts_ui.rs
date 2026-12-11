@@ -22,7 +22,7 @@ impl Workspace {
         let p = &mut self.projects[ix];
         // Its worktrees are not listed here yet: its main thread is there from the start.
         if !p.tasks.iter().any(|t| t.main) {
-            p.tasks.insert(0, TaskEntry { path: key, main: true, ..Default::default() });
+            p.tasks.insert(0, TaskEntry { rec: crate::state::TaskRecord { path: key, main: true, ..Default::default() }, ..Default::default() });
         }
         ix
     }

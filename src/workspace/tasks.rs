@@ -333,15 +333,18 @@ impl Workspace {
             p.tasks.insert(
                 0,
                 TaskEntry {
-                    path: p.path.clone(),
-                    // The task tells its branch once it has read it.
-                    branch: String::new(),
-                    title: String::new(),
-                    main: true,
-                    starred: false,
-                    last_active: 0,
+                    rec: crate::state::TaskRecord {
+                        path: p.path.clone(),
+                        // The task tells its branch once it has read it.
+                        branch: String::new(),
+                        title: String::new(),
+                        main: true,
+                        starred: false,
+                        last_active: 0,
+                        port_slot: 0,
+                        ..Default::default()
+                    },
                     session: TaskSession::default(),
-                    port_slot: 0,
                     ..Default::default()
                 },
             );

@@ -514,21 +514,24 @@ impl Workspace {
         let links = crate::integrations::tickets::links_for_task(&title, &prompt, &crate::integrations::of_resolved(&p.resolved));
         for (branch, (variant, note)) in branches.iter().zip((1..).zip(notes)) {
             p.tasks.push(TaskEntry {
-                links: links.clone(),
-                links_read: true,
-                path: git::task_worktree_dir(&repo, branch),
-                branch: branch.clone(),
-                title: title.clone(),
-                last_active: created,
+                rec: crate::state::TaskRecord {
+                    links: links.clone(),
+                    links_read: true,
+                    path: git::task_worktree_dir(&repo, branch),
+                    branch: branch.clone(),
+                    title: title.clone(),
+                    last_active: created,
+                    group: group.clone(),
+                    variant,
+                    agent: super::agents_ui::pick_profile(agents.get(variant as usize - 1).map_or("", String::as_str)),
+                    choices: super::agents_ui::pick_choices(agents.get(variant as usize - 1).map_or("", String::as_str)),
+                    note,
+                    prompt: prompt.clone(),
+                    created,
+                    fresh: true,
+                    ..Default::default()
+                },
                 live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
-                group: group.clone(),
-                variant,
-                agent: super::agents_ui::pick_profile(agents.get(variant as usize - 1).map_or("", String::as_str)),
-                choices: super::agents_ui::pick_choices(agents.get(variant as usize - 1).map_or("", String::as_str)),
-                note,
-                prompt: prompt.clone(),
-                created,
-                fresh: true,
                 ..Default::default()
             });
         }
@@ -708,20 +711,23 @@ impl Workspace {
         self.projects[pi].tasks.insert(
             after,
             TaskEntry {
-                path: git::task_worktree_dir(&repo, &branch),
-                branch: branch.clone(),
-                title,
-                last_active: created,
+                rec: crate::state::TaskRecord {
+                    path: git::task_worktree_dir(&repo, &branch),
+                    branch: branch.clone(),
+                    title,
+                    last_active: created,
+                    group: group.clone(),
+                    variant,
+                    note,
+                    prompt,
+                    created,
+                    agent,
+                    links,
+                    links_read: true,
+                    fresh: true,
+                    ..Default::default()
+                },
                 live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
-                group: group.clone(),
-                variant,
-                note,
-                prompt,
-                created,
-                agent,
-                links,
-                links_read: true,
-                fresh: true,
                 ..Default::default()
             },
         );
