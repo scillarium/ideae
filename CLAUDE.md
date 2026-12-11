@@ -132,6 +132,7 @@ src/agents/        agent profiles and adapters (docs/agents.md): how each kind s
   mod.rs           profiles, resolution (task > project > default), the Adapter trait, Launch
   claude.rs codex.rs opencode.rs kimi.rs antigravity.rs glm.rs generic.rs   one adapter each (glm.rs: Claude Code on Z.ai, apart from claude.rs on purpose); Codex and OpenCode follow their source, Kimi and Antigravity their docs, not tried live
   own_config.rs    ideae's hooks put in an agent's own file when the user says so (Kimi's config.toml, Antigravity's hooks.json), and taken out
+  commit_message.rs  a commit message written by the agent for quick questions
   registry.rs      the ACP registry: how its agents would run here, a download checked and unpacked
 src/mac_notify.rs  macOS: notifications as the app's own (a click comes back), where the binary is in its bundle; else AppleScript's
 src/image_diff.rs  a changed image in a diff: its two versions as pictures, read from git or the worktree
@@ -139,6 +140,11 @@ src/local_time.rs  the machine's calendar: weekdays and hours for Defer
 src/crash.rs       what a panic leaves: crashes.log next to the state, told at the next start
 core/src/plan.rs   an agent's plan as steps, from each agent's form of it (a todo list, update_plan, a plan's Markdown)
 core/src/test_tmp.rs  a test run's temporary files in a folder of its own, gone when it ends
+core/src/fsx.rs    files written whole (a part of their own beside them, renamed), private or a script; jsonl.rs files of a value a line: read, appended, rewritten, capped
+core/src/shell.rs  words quoted for sh or PowerShell, a line split into its words; ipc.rs a local endpoint (a unix socket, a loopback port and its token)
+core/src/download.rs  curl under one policy: HTTPS only, a connect timeout, an end to a stall, a whole time and size where set
+core/src/procs/table.rs  the process table: a process's stat, every pid, descendants, a tree ended, the TCP table, who listens on a port
+core/src/paths.rs  the app's folders and state, a stable hash for names found again (a state's own sockets: per_state)
 core/src/children/  subagents, no gpui: a transcript read as it grows into a chat's ops (mod.rs Reader), with the files its edits changed and what it spent; claude.rs their meta files listed,
                    codex.rs spawned threads' rollouts, opencode.rs what ideae's plugin writes of a child session, acp.rs a chat agent's child session as its host writes it
 core/src/sessions/  agents' past sessions for Insights: every transcript (claude.rs, codex.rs, acp.rs: a chat's journal) read into one
@@ -149,7 +155,9 @@ core/src/awake.rs  the machine kept up while agents work: by the window for its 
                    (a laptop's too, its own window closed), as its Machine layer says; core/src/battery.rs how full the
                    battery is and whether it is in use
 src/stalls.rs      debug aid: tells when the UI thread was held (debug builds, `IDEAE_DEBUG`): stderr and stalls.log
-src/git.rs         git CLI wrappers, worktrees
+src/git/           git: run.rs (Git, one runner through hostfs: no prompt, no stdin, a session of its own, a deadline), head.rs, patch.rs,
+                   status.rs (a task's refresh), stash.rs, history.rs, commit.rs (stage, commit, push, a pull request), touched.rs,
+                   blame.rs, review.rs, merge.rs (rebases, conflicts foreseen), branches.rs, worktree.rs (tasks' worktrees)
 src/lsp.rs         language server client
 src/lsp_columns.rs the editor's columns (characters) and those of a server that counts UTF-16, translated at the client's edge
 src/lsp_install.rs language servers installed on request, ~/.local/share/ideae/lsp
@@ -174,7 +182,7 @@ core/src/store/     a machine's store, kept by the daemon (host.rs; by the windo
 src/hosts.rs       projects on another machine: their key `ssh:/<host>/<path there>` (`hub>mac` for one reached through another), never a
                    path here; ssh_for (IDEAE_SSH); what ssh said, told in words (explain_ssh)
 src/askpass.rs     what ssh asks (a password, a passphrase, a host not met), asked in the window: ideae run as ssh's SSH_ASKPASS
-src/hostfs.rs      a task's programs and files there or here by its path: git, reads and writes of a remote task go through it
+src/hostfs.rs      a task's programs and files there or here by its path: git, reads and writes of a remote task go through it; run_with a deadline, a session of its own
 src/workspace/hosts_ui.rs  a remote project: added (checked there), its host connected before its tasks open, a task's worktree made there
 src/deep_link.rs   `ideae ticket KEY` and `ideae://ticket/KEY`: handed to the running window (a socket per state), or taken at start
 src/desktop.rs     launcher entry, dash pin, restart, `--install` / `--uninstall` (run by scripts/install.sh, install.ps1)
