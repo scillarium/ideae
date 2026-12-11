@@ -319,7 +319,7 @@ pub fn listening(root: &Path, socket: Option<&str>) -> Vec<crate::services::List
 pub fn reach(root: &Path, url: &str) -> Result<String, String> {
     #[cfg(unix)]
     if crate::hosts::is_remote(root) {
-        let Some((port, at, written)) = crate::browser::port_place(url) else { return Ok(url.to_string()) };
+        let Some((port, at, written)) = crate::local_url::port_place(url) else { return Ok(url.to_string()) };
         let daemon = crate::daemon::client::for_path(root).ok_or("its host is not connected")?;
         let here = daemon.forward(port)?;
         let port = if written { here.to_string() } else { format!(":{here}") };

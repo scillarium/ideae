@@ -46,6 +46,7 @@ mod layers;
 mod layers_ui;
 mod learn;
 mod local_time;
+mod local_url;
 mod lsp;
 mod lsp_columns;
 mod lsp_install;
