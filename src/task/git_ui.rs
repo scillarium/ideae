@@ -736,11 +736,11 @@ impl TaskView {
                 let (stage_view, stage_path) = (view.clone(), menu_path.clone());
                 let (viewed_view, viewed_path) = (view.clone(), menu_path.clone());
                 let (discard_view, discard_path) = (view.clone(), menu_path.clone());
-                let (absolute, relative) = (open_path.to_string_lossy().to_string(), menu_path.clone());
-                let (system_path, reveal_path, shown_path, shown_view) = (open_path.clone(), open_path.clone(), open_path.clone(), view.clone());
-                let (terminal_view, here) = (view.clone(), open_path.parent().map(PathBuf::from).unwrap_or_default());
+                let (absolute, relative) = (open_path.clone(), menu_path.clone());
+                let system_path = open_path.clone();
+                let places = super::file_tree::PlaceItems { show_in_files: !deleted, reveal: !deleted, terminal: !deleted };
                 let (compare_view, compare_path) = (view.clone(), menu_path.clone());
-                menu.item(PopupMenuItem::new(if in_staged { "Unstage" } else { "Stage" }).icon(icon(if in_staged { "minus" } else { "plus" })).on_click(move |_, window, cx| {
+                let menu = menu.item(PopupMenuItem::new(if in_staged { "Unstage" } else { "Stage" }).icon(icon(if in_staged { "minus" } else { "plus" })).on_click(move |_, window, cx| {
                     let path = stage_path.clone();
                     stage_view.update(cx, |this, cx| this.stage_paths(vec![path], !in_staged, window, cx)).ok();
                 }))
@@ -754,19 +754,8 @@ impl TaskView {
                     }))
                     .item(PopupMenuItem::new("Open in the system app").icon(icon("external-link")).on_click(move |_, _, cx| cx.open_with_system(&system_path)))
                 })
-                .separator()
-                .item(crate::copying::item("Copy path", absolute).icon(icon("copy")))
-                .item(crate::copying::item("Copy relative path", relative))
-                .when(!deleted, |menu| {
-                    menu.item(PopupMenuItem::new("Show in Files").icon(icon("locate-fixed")).on_click(move |_, _, cx| {
-                        let _ = shown_view.update(cx, |task, cx| task.show_in_files(&shown_path, cx));
-                    }))
-                    .item(PopupMenuItem::new("Reveal in file manager").icon(icon("folder-open")).on_click(move |_, _, cx| super::file_tree::reveal(reveal_path.clone(), false, cx)))
-                    .item(PopupMenuItem::new("Open terminal here").icon(icon("square-terminal")).on_click(move |_, window, cx| {
-                        let here = here.clone();
-                        let _ = terminal_view.update(cx, |task, cx| task.new_terminal_in(here, window, cx));
-                    }))
-                })
+                .separator();
+                super::file_tree::place_items(menu, view.clone(), absolute, relative, false, places)
                 .when(!deleted || untracked, |menu| menu.separator())
                 .when(!deleted, |menu| {
                     menu.item(PopupMenuItem::new("Compare with…").icon(icon("git-compare")).on_click(move |_, window, cx| {

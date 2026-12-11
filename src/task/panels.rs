@@ -624,17 +624,7 @@ pub(super) fn tab_menu(
                 .when(all, |menu| menu.item(act("Close all", |t, _, pane, window, cx| t.close_many(pane, |_, _| true, window, cx))))
                 .when(close || others || to_right || all, |menu| menu.separator())
                 .when_some(paths, |menu, (path, relative)| {
-                    let (shown, revealed) = (path.clone(), path.clone());
-                    let view = view.downgrade();
-                    menu.item(crate::copying::item("Copy path", path.display().to_string()).icon(icon("copy")))
-                        .item(crate::copying::item("Copy relative path", relative))
-                        .item(PopupMenuItem::new("Show in Files").icon(icon("locate-fixed")).on_click(move |_, _, cx| {
-                            let _ = view.update(cx, |t, cx| t.show_in_files(&shown, cx));
-                        }))
-                        .item(PopupMenuItem::new("Reveal in file manager").icon(icon("folder-open")).on_click(move |_, _, cx| {
-                            super::file_tree::reveal(revealed.clone(), false, cx)
-                        }))
-                        .separator()
+                    super::file_tree::place_items(menu, view.downgrade(), path, relative, false, super::file_tree::PlaceItems { show_in_files: true, reveal: true, terminal: false }).separator()
                 })
                 .when_some(kept, |menu, (shown, kept)| {
                     let view = view.downgrade();

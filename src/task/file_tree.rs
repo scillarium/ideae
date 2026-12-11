@@ -519,6 +519,37 @@ pub(super) fn reveal(path: PathBuf, folder: bool, cx: &mut App) {
     .detach();
 }
 
+/// Which of where a file is a menu offers, besides its paths copied.
+#[derive(Clone, Copy, Default)]
+pub(super) struct PlaceItems {
+    pub show_in_files: bool,
+    pub reveal: bool,
+    pub terminal: bool,
+}
+
+/// The items of where a file (or a folder) is: its paths copied, it shown
+/// in the Files panel and the file manager, a terminal opened there.
+pub(super) fn place_items(menu: PopupMenu, view: WeakEntity<TaskView>, absolute: PathBuf, relative: String, folder: bool, items: PlaceItems) -> PopupMenu {
+    use gpui_kit::component::menu::PopupMenuItem;
+    let icon = crate::sidebar::menu_icon;
+    let here = if folder { absolute.clone() } else { absolute.parent().map_or_else(|| absolute.clone(), PathBuf::from) };
+    let (shown, revealed, terminal_view) = (absolute.clone(), absolute.clone(), view.clone());
+    menu.item(crate::copying::item("Copy path", absolute.to_string_lossy()).icon(icon("copy")))
+        .item(crate::copying::item("Copy relative path", relative))
+        .when(items.show_in_files, |menu| {
+            menu.item(PopupMenuItem::new("Show in Files").icon(icon("locate-fixed")).on_click(move |_, _, cx| {
+                let _ = view.update(cx, |task, cx| task.show_in_files(&shown, cx));
+            }))
+        })
+        .when(items.reveal, |menu| menu.item(PopupMenuItem::new("Reveal in file manager").icon(icon("folder-open")).on_click(move |_, _, cx| reveal(revealed.clone(), folder, cx))))
+        .when(items.terminal, |menu| {
+            menu.item(PopupMenuItem::new("Open terminal here").icon(icon("square-terminal")).on_click(move |_, window, cx| {
+                let here = here.clone();
+                let _ = terminal_view.update(cx, |task, cx| task.new_terminal_in(here, window, cx));
+            }))
+        })
+}
+
 impl TaskView {
     /// The Files panel's menu of a row: `id` as the tree has it.
     pub(super) fn tree_menu(view: WeakEntity<Self>, root: PathBuf, id: SharedString, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
@@ -533,19 +564,10 @@ impl TaskView {
                 let _ = view.update(cx, |task, cx| run(task, id.clone(), window, cx));
             }
         };
-        let shown = absolute.clone();
-        let here = if folder { absolute.clone() } else { absolute.parent().map_or(root.clone(), PathBuf::from) };
-        let terminal_view = view.clone();
-        menu.item(PopupMenuItem::new("New file…").icon(icon("file-plus")).on_click(at(|task, id, window, cx| task.new_entry_dialog(folder_of(&id).to_string(), false, window, cx))))
+        let menu = menu.item(PopupMenuItem::new("New file…").icon(icon("file-plus")).on_click(at(|task, id, window, cx| task.new_entry_dialog(folder_of(&id).to_string(), false, window, cx))))
             .item(PopupMenuItem::new("New folder…").icon(icon("folder-plus")).on_click(at(|task, id, window, cx| task.new_entry_dialog(folder_of(&id).to_string(), true, window, cx))))
-            .separator()
-            .item(crate::copying::item("Copy path", absolute.to_string_lossy()).icon(icon("copy")))
-            .item(crate::copying::item("Copy relative path", relative.clone()))
-            .item(PopupMenuItem::new("Reveal in file manager").icon(icon("folder-open")).on_click(move |_, _, cx| reveal(shown.clone(), folder, cx)))
-            .item(PopupMenuItem::new("Open terminal here").icon(icon("square-terminal")).on_click(move |_, window, cx| {
-                let here = here.clone();
-                let _ = terminal_view.update(cx, |task, cx| task.new_terminal_in(here, window, cx));
-            }))
+            .separator();
+        place_items(menu, view.clone(), absolute, relative.clone(), folder, PlaceItems { reveal: true, terminal: true, ..PlaceItems::default() })
             .separator()
             .when(!folder, |menu| {
                 menu.item(PopupMenuItem::new("Compare with…").icon(icon("git-compare")).on_click(at(|task, id, window, cx| task.compare_with_dialog(Some(id.to_string()), window, cx))))
