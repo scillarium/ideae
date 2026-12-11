@@ -21,6 +21,23 @@ const POLL: Duration = Duration::from_secs(5);
 pub(super) const PLAN_TOOL: &str = "mcp__ideae__update_plan";
 
 impl Workspace {
+    /// A subagent's report, not the agent's: its row's alone, unless it waits for you (then its agent's
+    /// too, until the subagent goes on).
+    pub(super) fn subagent_heard(&mut self, event: agent::HookEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let asks = event.child_asks();
+        let own = agent::HookEvent { sub: Default::default(), ..event.clone() };
+        let who = crate::task::Who::of_tag(event.agent.as_deref());
+        let held = !asks
+            && matches!(event.event.as_str(), "PreToolUse" | "PostToolUse")
+            && self.entry_mut(&event.task).and_then(|e| e.live.view.clone()).is_some_and(|v| v.read(cx).agent_of(who).is_some_and(|a| matches!(a.status, agent::AgentStatus::NeedsInput(_))));
+        self.child_heard(event, cx);
+        if asks {
+            self.on_hook(own, window, cx);
+        } else if held {
+            self.on_hook(agent::HookEvent { event: "PostToolUse".into(), call: None, file: None, message: None, said: None, ..own }, window, cx);
+        }
+    }
+
     /// The call is a subagent's (its hook told so before): its plan is its own part's, not the task's.
     pub(super) fn a_child_s_plan(&mut self, root: &Path, args: &serde_json::Value) -> bool {
         let call = ideae_core::hook::call_of(PLAN_TOOL, args);

@@ -35,6 +35,22 @@ fn short(tree: &str) -> &str {
 }
 
 impl Workspace {
+    /// Its plan, as its agent writes it: each step done has the worktree taken (task/steps.rs). The task's own
+    /// agent's alone: a question's list or a subagent's is its own errand.
+    pub(super) fn plan_heard(&mut self, event: &agent::HookEvent, cx: &mut Context<Self>) {
+    if let (None, None, None, Some((plan, text))) = (&event.agent, &event.sub.child, event.replayed, event.plan.as_deref().and_then(ideae_core::plan::of_report).filter(|(p, _)| !p.is_empty()))
+        && let Some(view) = self.entry_mut(&event.task).and_then(|e| e.live.view.clone())
+    {
+        let from = if event.event == "PostToolUse" { crate::task::steps::PlanFrom::Approved } else { crate::task::steps::PlanFrom::Kept("todo") };
+        view.update(cx, |t, cx| {
+            t.plan_changed(plan, from, cx);
+            if let Some(text) = text.filter(|_| from == crate::task::steps::PlanFrom::Approved) {
+                t.keep_approved_plan(text, cx);
+            }
+        });
+    }
+    }
+
     /// The task's Push held: its reviewer asked, in view.
     pub(super) fn review_before_push(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(root) else { return };

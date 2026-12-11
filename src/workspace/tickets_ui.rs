@@ -15,6 +15,37 @@ use crate::integrations::{IntError, Integration, read::TicketBody};
 const SLOW_DOWN: std::time::Duration = std::time::Duration::from_secs(300);
 
 impl Workspace {
+    /// A task titled by its ticket's key alone (a link pasted, nothing else)
+    /// gets a title from what its agent said after reading the ticket. Once,
+    /// after the first turn that says something. Its branch is left as it
+    /// is: renamed under its agent, it would surprise it, and how branches
+    /// are named is the project's rule, which its agent knows, not ideae.
+    pub(super) fn name_ticket_task(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.entry_mut(path) else { return };
+        let key = entry.title.trim().to_string();
+        if entry.main || !entry.group.is_empty() || crate::integrations::tickets::key_at_start(&key) != Some(key.as_str()) {
+            return;
+        }
+        let said = entry.live.view.as_ref().and_then(|v| v.read(cx).agent.said.as_ref().map(|s| s.whole.to_string()));
+        let Some(said) = said.filter(|_| self.naming_tasks.insert(path.to_path_buf())) else { return };
+        let path = path.to_path_buf();
+        cx.spawn_in(window, async move |this, cx| {
+            let job_key = key.clone();
+            let named = cx
+                .background_spawn(crate::procs::on_thread(move || super::questions::name_ticket(&job_key, &said).map(|name| format!("{job_key} {name}"))))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(title) = named else { return };
+                if let Some(entry) = this.entry_mut(&path).filter(|e| e.title.trim() == key) {
+                    entry.title = title;
+                }
+                this.save_later(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The connected integration that owns a ticket link of a task's.
     pub fn reader_of(&self, path: &Path, link: &crate::state::TaskLink) -> Option<Integration> {
         if !crate::state::with_settings(|s| s.tickets) {
