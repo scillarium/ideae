@@ -876,7 +876,7 @@ impl TaskView {
         // Its request there already: opened, nothing to ask.
         if tickets.is_empty() || self.pr.is_some() || !crate::state::with_settings(|s| s.tickets) {
             let text = self.request_text("none");
-            return self.run_action("PR", move |root| git::pull_request(&root, upstream, &text), true, window, cx);
+            return self.run_action("PR", move |root| git::pull_request(&root, upstream, &text), After::OpenLink, window, cx);
         }
         let first = crate::layers::of_root(&self.root).values.closes.clone();
         let chosen = std::rc::Rc::new(std::cell::RefCell::new(first));
@@ -902,7 +902,7 @@ impl TaskView {
                 let closes = chosen.borrow().clone();
                 let _ = view.update(cx, |t, cx| {
                     let text = t.request_text(&closes);
-                    t.run_action("PR", move |root| git::pull_request(&root, upstream, &text), true, window, cx)
+                    t.run_action("PR", move |root| git::pull_request(&root, upstream, &text), After::OpenLink, window, cx)
                 });
             };
             let make = std::rc::Rc::new(make);

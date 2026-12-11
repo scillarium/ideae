@@ -79,7 +79,7 @@ impl TaskView {
                                     "A worktree of its own for this branch: it shows up as a task",
                                     Rc::new(|task, branch, window, cx| {
                                         let copy_env = crate::state::settings().copy_env;
-                                        task.run_action("Open", move |root| git::branch_worktree(&root, &branch, copy_env).map(|dir| format!("Opened in {}", dir.display())), false, window, cx)
+                                        task.run_action("Open", move |root| git::branch_worktree(&root, &branch, copy_env).map(|dir| format!("Opened in {}", dir.display())), After::Worktrees, window, cx)
                                     }),
                                 ))
                             })
@@ -117,7 +117,7 @@ impl TaskView {
                     }
                     Ok(format!("Deleted {gone} branch{}", if gone == 1 { "" } else { "es" }))
                 },
-                false,
+                After::Nothing,
                 window,
                 cx,
             )
