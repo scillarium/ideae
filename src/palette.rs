@@ -5,7 +5,7 @@ use std::{path::PathBuf, rc::Rc};
 
 use gpui_kit::component::{
     ActiveTheme as _, IndexPath, WindowExt as _,
-    command::{Command, CommandItem, CommandState},
+    command::{CommandItem, CommandState},
     h_flex,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
@@ -147,93 +147,62 @@ fn open(placeholder: &str, entries: Vec<Entry>, recent: Option<(Recent, Run)>, w
     let palette = cx.new(|_| Palette { entries: Rc::new(entries), shown: Rc::default(), query: String::new() });
     palette.update(cx, |p, cx| p.query("", cx));
     let placeholder: SharedString = placeholder.to_string().into();
-    let focused = Rc::new(std::cell::Cell::new(false));
     let opened = palette.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
-        let (palette, command, focused, placeholder, again) =
-            (palette.clone(), command.clone(), focused.clone(), placeholder.clone(), again.clone());
-        dialog.close_button(false).p_0().w(px(640.)).content(move |content, window, cx| {
-            if !focused.replace(true) {
-                let command = command.clone();
-                window.defer(cx, move |window, cx| command.read(cx).focus_handle(cx).focus(window, cx));
-            }
-            let (entries, shown) = {
-                let p = palette.read(cx);
-                (p.entries.clone(), p.shown.clone())
-            };
-            let items = shown.iter().map(|&ix| item(&entries[ix]));
-            let (query_owner, confirm_owner) = (palette.clone(), palette.clone());
-            let again = again.clone();
-            let tabs_again = again.clone();
-            let mut list = Command::new(&command)
-                .bordered(false)
-                .filterable(false)
-                .placeholder(placeholder.clone())
-                // The list's height follows what it holds, up to this.
-                .max_h(px(360.))
-                .items(items);
-            if let Some(tab_shown) = tab_shown {
-                list = list.header(move |_, _, cx| {
-                    let tab = |which: Recent, label: &'static str, cx: &App| {
-                        let again = tabs_again.clone();
-                        let current = which == tab_shown;
-                        div()
-                            .id(label)
-                            .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .text_sm()
-                            .when(current, |d| d.bg(cx.theme().accent).text_color(cx.theme().foreground))
-                            .when(!current, |d| {
-                                d.text_color(cx.theme().muted_foreground).cursor_pointer().hover(|d| d.text_color(cx.theme().foreground))
-                            })
-                            .child(label)
-                            .when(!current, |d| {
-                                d.on_click(move |_, window, cx| {
-                                    if let Some(again) = &again {
-                                        window.close_dialog(cx);
-                                        again(window, cx);
-                                    }
-                                })
-                            })
-                    };
-                    h_flex()
-                        .gap_1()
-                        .px_2()
-                        .py_1p5()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(tab(Recent::Tasks, "Recent tasks", cx))
-                        .child(tab(Recent::Files, "Recent files", cx))
-                        .child(div().flex_1())
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("{} switches", crate::keymap::label("recent"))))
-                });
-            }
-            content.child(
-                div()
-                    .on_action(move |_: &RecentPlaces, window, cx| {
-                        if let Some(again) = &again {
-                            window.close_dialog(cx);
-                            again(window, cx);
-                        }
+    crate::command_dialog::open(command, 640., window, cx, move |content, command, _, cx| {
+        let (entries, shown) = {
+            let p = palette.read(cx);
+            (p.entries.clone(), p.shown.clone())
+        };
+        let items = shown.iter().map(|&ix| item(&entries[ix]));
+        let (query_owner, confirm_owner) = (palette.clone(), palette.clone());
+        let again = again.clone();
+        let tabs_again = again.clone();
+        let mut list = crate::command_dialog::list(command, placeholder.clone(), 360.).items(items);
+        if let Some(tab_shown) = tab_shown {
+            list = list.header(move |_, _, cx| {
+                let tab = |which: Recent, label: &'static str, cx: &App| {
+                    let again = tabs_again.clone();
+                    let current = which == tab_shown;
+                    crate::command_dialog::kind(label, label, current, cx).when(!current, |d| {
+                        d.on_click(move |_, window, cx| {
+                            if let Some(again) = &again {
+                                window.close_dialog(cx);
+                                again(window, cx);
+                            }
+                        })
                     })
-                    .child(
-                        list.on_query(move |query, _, cx| {
-                                let _ = query_owner.update(cx, |p, cx| p.query(query, cx));
-                            })
-                            .on_confirm(move |index: IndexPath, window, cx| {
-                                let run = {
-                                    let p = confirm_owner.read(cx);
-                                    p.shown.get(index.row).map(|&ix| p.entries[ix].run.clone())
-                                };
-                                if let Some(run) = run {
-                                    window.close_dialog(cx);
-                                    run(window, cx);
-                                }
-                            }),
-                    ),
-            )
-        })
+                };
+                crate::command_dialog::kinds(cx)
+                    .child(tab(Recent::Tasks, "Recent tasks", cx))
+                    .child(tab(Recent::Files, "Recent files", cx))
+                    .child(div().flex_1())
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("{} switches", crate::keymap::label("recent"))))
+            });
+        }
+        content.child(
+            div()
+                .on_action(move |_: &RecentPlaces, window, cx| {
+                    if let Some(again) = &again {
+                        window.close_dialog(cx);
+                        again(window, cx);
+                    }
+                })
+                .child(
+                    list.on_query(move |query, _, cx| {
+                            let _ = query_owner.update(cx, |p, cx| p.query(query, cx));
+                        })
+                        .on_confirm(move |index: IndexPath, window, cx| {
+                            let run = {
+                                let p = confirm_owner.read(cx);
+                                p.shown.get(index.row).map(|&ix| p.entries[ix].run.clone())
+                            };
+                            if let Some(run) = run {
+                                window.close_dialog(cx);
+                                run(window, cx);
+                            }
+                        }),
+                ),
+        )
     });
     opened
 }
