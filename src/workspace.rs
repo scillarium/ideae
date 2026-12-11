@@ -486,18 +486,7 @@ pub struct Workspace {
     keep_terminals: bool,
     /// A restart under way: a second click starts no second instance.
     pub restarting: bool,
-    /// What each task changed since its fork, by worktree path: tasks of
-    /// a project that touch the same files are marked before they clash.
-    pub touched: std::collections::HashMap<PathBuf, std::collections::BTreeSet<String>>,
-    /// What was read of the tasks not loaded, for `refresh_touched`.
-    touched_read: std::sync::Arc<std::sync::Mutex<git::TouchedCache>>,
-    /// Of those, the ones two tasks of a project both changed, by task.
-    overlaps: std::collections::HashMap<PathBuf, std::sync::Arc<overlaps::Overlaps>>,
-    /// The tasks that changed files in common, and those files.
-    pairs: Vec<(PathBuf, PathBuf, std::sync::Arc<Vec<String>>)>,
-    /// Of those pairs, the files a merge of the two would leave in conflict.
-    clashes: std::collections::HashMap<(PathBuf, PathBuf), std::sync::Arc<Vec<String>>>,
-    clash_read: std::sync::Arc<std::sync::Mutex<git::ClashCache>>,
+    pub(crate) overlap: overlaps::Tracked,
     /// What Insights follows as it happens, and its new findings by project.
     pub(crate) insight: insights::Watch,
     /// When each project's base branch was last fetched in the background.
@@ -1150,12 +1139,7 @@ impl Workspace {
             behind: None,
             rebuilding: false,
             keep_terminals: false,
-            touched: Default::default(),
-            touched_read: Default::default(),
-            overlaps: Default::default(),
-            pairs: Default::default(),
-            clashes: Default::default(),
-            clash_read: Default::default(),
+            overlap: Default::default(),
             insight: Default::default(),
             fetched: Default::default(),
             ticket_trouble: Default::default(),
@@ -1988,13 +1972,13 @@ impl Workspace {
                 loaded => ask.push((path, project, hint, loaded.is_some())),
             }
         }
-        let read = self.touched_read.clone();
+        let read = self.overlap.touched_read.clone();
         cx.spawn_in(window, async move |this, cx| {
             let found = cx.background_spawn(async move { read.lock().unwrap_or_else(|e| e.into_inner()).read(&ask) }).await;
             let _ = this.update(cx, |this, cx| {
                 let touched: std::collections::HashMap<_, _> = found.into_iter().chain(known).map(|(files, path)| (path, files)).collect();
-                if touched != this.touched {
-                    this.touched = touched;
+                if touched != this.overlap.touched {
+                    this.overlap.touched = touched;
                     this.find_shared();
                     cx.notify();
                 }

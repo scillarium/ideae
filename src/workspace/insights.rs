@@ -421,7 +421,7 @@ impl Workspace {
     /// Pairs of tasks newly found to conflict.
     pub(super) fn note_clashes(&mut self, found: &HashMap<(PathBuf, PathBuf), std::sync::Arc<Vec<String>>>) {
         for ((a, b), files) in found {
-            if files.is_empty() || self.clashes.get(&(a.clone(), b.clone())) == Some(files) {
+            if files.is_empty() || self.overlap.clashes.get(&(a.clone(), b.clone())) == Some(files) {
                 continue;
             }
             let (Some((project, ta)), Some((_, tb))) = (self.insight_of(a), self.insight_of(b)) else { continue };

@@ -1561,7 +1561,7 @@ impl Workspace {
             .iter()
             .map(|&(pi, ti)| {
                 let t = &self.projects[pi].tasks[ti];
-                (letter(t.variant), self.touched.get(&t.path))
+                (letter(t.variant), self.overlap.touched.get(&t.path))
             })
             .collect();
         let files: std::collections::BTreeSet<&String> = touched.iter().filter_map(|(_, files)| *files).flatten().collect();

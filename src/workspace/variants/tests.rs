@@ -70,8 +70,8 @@ fn a_group_draws_in_the_sidebar_and_on_its_screen(cx: &mut TestAppContext) {
                 dir.join("fix-login-2"),
                 VariantInfo { files: 2, additions: 14, deletions: 3, tokens: 38_400, answer: "Escaped the plus in the address parser.".into(), ..Default::default() },
             );
-            w.touched.insert(dir.join("fix-login-1"), ["src/auth.rs".to_string()].into());
-            w.touched.insert(dir.join("fix-login-2"), ["src/auth.rs".to_string(), "src/parse.rs".to_string()].into());
+            w.overlap.touched.insert(dir.join("fix-login-1"), ["src/auth.rs".to_string()].into());
+            w.overlap.touched.insert(dir.join("fix-login-2"), ["src/auth.rs".to_string(), "src/parse.rs".to_string()].into());
             w.find_shared();
             w.active_group = Some("fix-login-x1".into());
         });
