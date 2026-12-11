@@ -48,7 +48,8 @@ sha2 = "0.10"
 sha1 = "0.10"
 md-5 = "0.10"
 hmac = "0.12"
-boa_engine = "0.22"
+# `.http` files' scripts (src/http_script.rs): QuickJS, its bindings as shipped (no libclang).
+rquickjs = { version = "0.15", default-features = false, features = ["std"] }
 # Already in the tree (rustls): seals the agents' keys (src/secrets.rs).
 ring = "0.17"
 tar = { version = "0.4", default-features = false }
