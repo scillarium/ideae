@@ -121,6 +121,8 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 block2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
+# The input method's place at another interface scale (vendored, see [patch]).
+gpui-fast-windows = "0.1.22"
 # A window's handle, as gpui's platform trait names it (src/ui_scale.rs).
 windows = { version = "0.62", features = ["Win32_Foundation"] }
 windows-sys = { version = "0.61", features = [
@@ -272,6 +274,10 @@ xkbcommon = { path = "vendor/xkbcommon" }
 #   no-untitled: no Open panel at a reopen (applicationShouldOpenUntitledFile).
 #   ime-scale: the IME's rects by the interface scale (src/ui_scale.rs).
 gpui-fast-macos = { path = "vendor/gpui-fast-macos" }
+# gpui-fast-windows 0.1.22
+#   ime-scale: the caret's place given the input method as a composition starts, by the
+#     interface scale too (src/ui_scale.rs, events.rs).
+gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
 # mermaid-rs-renderer 0.3.1
 #   rank-order: a rank's nodes start side by side in its order, not sorted by width, which tore
 #     subgraphs of unconnected nodes apart and failed a debug_assert! (layout/flowchart/).

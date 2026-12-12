@@ -116,6 +116,8 @@ fn store(factor: f32) {
     gpui_macos::INTERFACE_SCALE.store(factor.to_bits(), Ordering::Relaxed);
     #[cfg(target_os = "linux")]
     gpui_linux::INTERFACE_SCALE.store(factor.to_bits(), Ordering::Relaxed);
+    #[cfg(target_os = "windows")]
+    gpui_windows::INTERFACE_SCALE.store(factor.to_bits(), Ordering::Relaxed);
 }
 
 /// Draws every window with an interface text of `size` points, from the next frame.
