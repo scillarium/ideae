@@ -349,6 +349,7 @@ impl Workspace {
             self.ask_for_integration(project, &link, window, cx);
         }
         cx.notify();
+        let project_root = repo.clone();
         cx.spawn_in(window, async move |this, cx| {
             let copy_env = state::settings().copy_env;
             let result = cx
@@ -359,6 +360,9 @@ impl Workspace {
                     let made = if review { git::review_worktree(&repo, &branch, copy_env) } else { git::new_task_worktree(&repo, &branch, &base, copy_env) };
                     if let (Ok((dir, _)), Some(copy)) = (&made, copy) {
                         crate::project_config::copy_ignored(&repo, dir, &copy);
+                    }
+                    if let Ok((dir, _)) = &made {
+                        crate::project_config::clone_folders(&repo, &[dir]);
                     }
                     made
                 })
@@ -372,6 +376,9 @@ impl Workspace {
                         // Not from the base: on origin's branch of its name, or one here.
                         if let Some(told) = told {
                             window.push_notification(Notification::info(told).title("On a branch there was already").autohide(false), cx);
+                        }
+                        if let Some(news) = crate::project_config::clone_news(&project_root) {
+                            window.push_notification(Notification::info(news).title("Built from scratch"), cx);
                         }
                         // One an agent started runs out of view: what you look at stays.
                         let spawned = this.entry_mut(&path).is_some_and(|entry| entry.spawned_by.is_some());

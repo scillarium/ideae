@@ -558,6 +558,10 @@ impl Workspace {
                             crate::project_config::copy_ignored(&job_repo, dir, &copy);
                         }
                     }
+                    if let Ok((_, made)) = &made {
+                        let dirs: Vec<&Path> = made.iter().flatten().map(PathBuf::as_path).collect();
+                        crate::project_config::clone_folders(&job_repo, &dirs);
+                    }
                     made
                 })
                 .await;
@@ -595,6 +599,9 @@ impl Workspace {
                 }
                 if let Some(e) = failed {
                     window.push_notification(Notification::error(e).title("Could not create a variant"), cx);
+                }
+                if let Some(news) = crate::project_config::clone_news(&repo) {
+                    window.push_notification(Notification::info(news).title("Built from scratch"), cx);
                 }
                 if let Some(left) = this.dissolve_lonely_groups() {
                     this.switch(&left, window, cx);

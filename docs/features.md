@@ -218,7 +218,8 @@ there, those its login shell finds (rust-analyzer, gopls…, installed there),
 and answer for its files as for a local task's.
 
 Its `.ideae.toml` is read there: setup, check and teardown run there,
-`[task] copy` copies there.
+`[task] copy` copies there and `clone` clones there, by the ideae-server
+on that machine.
 
 What ssh asks (a password, a key's passphrase, a host it has not met) is
 asked in the window, once a link: kept nowhere, it is asked again only when

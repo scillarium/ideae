@@ -469,6 +469,9 @@ impl Workspace {
                     if let (Ok((dir, _)), Some(copy)) = (&made, copy) {
                         crate::project_config::copy_ignored(&repo, dir, &copy);
                     }
+                    if let Ok((dir, _)) = &made {
+                        crate::project_config::clone_folders(&repo, &[dir]);
+                    }
                     let copied = match &made {
                         Ok(_) => {
                             questions::carry_session(&profile, &from_dir, &task_dir, carried.as_deref(), None);
