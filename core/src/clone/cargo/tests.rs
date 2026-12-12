@@ -32,6 +32,8 @@ fn build(dir: &Path) -> String {
     let out = std::process::Command::new(cargo)
         .args(["build", "-v", "--offline"])
         .current_dir(dir)
+        // CI sets it to always: "Fresh" would come wrapped in escapes.
+        .env("CARGO_TERM_COLOR", "never")
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("CARGO_BUILD_BUILD_DIR")
