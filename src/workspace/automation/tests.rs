@@ -143,3 +143,84 @@ fn a_task_is_set_up_checked_and_torn_down(cx: &mut TestAppContext) {
     assert_eq!(std::path::Path::new(torn_in.trim()), path, "in the worktree, before it went");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A Rust project whose `.ideae.toml` names `target` to clone: a new task's
+/// worktree gets the main checkout's build copy-on-write, fresh to cargo,
+/// with no trust asked; where the disk cannot clone, the user is told once.
+#[gpui_kit::test]
+#[ignore]
+fn a_new_task_s_build_is_cloned(cx: &mut TestAppContext) {
+    let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    cx.executor().allow_parking();
+    let dir = std::env::temp_dir().join(format!("ideae-clone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("repo/src")).unwrap();
+    let files = [
+        (".ideae.toml", "[task]\nclone = [\"target\"]\n"),
+        (".gitignore", "target/\n"),
+        ("Cargo.toml", "[package]\nname = \"cloned\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/main.rs", "fn main() {}\n"),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join("repo").join(name), text).unwrap();
+    }
+    let script = "cd repo; git init -q -b main; git config user.email t@t; git config user.name t; git add -A; git commit -qm base";
+    assert!(std::process::Command::new("sh").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success());
+    let repo = dir.join("repo").canonicalize().unwrap();
+    let cargo = |at: &std::path::Path| {
+        let out = std::process::Command::new(std::env::var_os("CARGO").unwrap_or("cargo".into()))
+            .args(["build", "-v", "--offline"])
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_BUILD_TARGET_DIR")
+            .current_dir(at)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    cargo(&repo);
+    // SAFETY: set before anything of the app reads them.
+    unsafe {
+        std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+        std::env::set_var("IDEAE_NO_DAEMON", "1");
+    }
+    let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+    std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+    crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, ..Default::default() });
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gpui_cn::init(cx);
+        crate::theme::init(cx);
+    });
+    let (handle, workspace) = cx.update(|cx| {
+        let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+    });
+    // Asked in the background as create_task asks it, before the task is made.
+    let clones = ideae_core::clone::probe(&repo.join("target"), &dir).is_ok();
+    cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.create_task(0, "Fix login".into(), String::new(), vec![String::new()], Vec::new(), window, cx))).unwrap();
+    let mut path = None;
+    for _ in 0..3000 {
+        cx.run_until_parked();
+        path = workspace.update(cx, |w, _| w.projects[0].tasks.iter().find(|t| !t.main && t.live.busy.is_none() && t.live.view.is_some()).map(|t| t.path.clone()));
+        if path.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        cx.executor().advance_clock(Duration::from_millis(250));
+    }
+    let path = path.expect("the task's worktree");
+    if clones {
+        assert!(path.join("target/debug").is_dir(), "the build is there");
+        let built = cargo(&path);
+        assert!(!built.contains("Compiling"), "nothing built again:\n{built}");
+        assert_eq!(crate::project_config::clone_news(&repo), None, "nothing to tell");
+    } else {
+        eprintln!("this disk does not clone: what the user hears instead");
+        assert!(!path.join("target").exists(), "no copy in its place");
+        // Told already, by the window, once.
+        assert_eq!(crate::project_config::clone_news(&repo), None);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

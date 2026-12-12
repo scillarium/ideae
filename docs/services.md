@@ -10,6 +10,7 @@ setup = ["npm ci"]                   # in a new task's worktree, next to the age
 teardown = ["docker compose down"]   # when the task is paused or archived
 check = "npm test"                   # when the agent finishes a turn
 copy = [".env", "config/*.local"]    # ignored files a new worktree gets
+clone = ["target"]                   # build folders it gets copy-on-write
 
 [[service]]
 name = "web"
@@ -21,7 +22,7 @@ env = { PORT = "{port}" }
 
 The window suggests values from the files the project has (a lock file
 gives the install command, `Cargo.toml` or `go.mod` the tests, an
-`.env.example` the `.env` to copy); they are shown greyed and taken only with
+`.env.example` the `.env` to copy, `Cargo.lock` the `target` to clone); they are shown greyed and taken only with
 **Use suggestions**. **Ask the agent to fill this in** has the main
 checkout's agent write the file, for you to review as any change.
 
@@ -102,3 +103,23 @@ reported with the process holding it.
 Without a `copy` list, a new worktree gets the main checkout's ignored
 `.env*` files, as Settings say. A list names the ignored files to copy
 instead, as git globs from the repository root (`.env`, `**/.env.local`).
+
+## Folders to clone
+
+`clone` names build folders a new worktree (a task, its variants, a
+restored one) gets from another checkout of the project: the one at the
+same commit that built last, else the main checkout. They are cloned
+copy-on-write (APFS on macOS, Btrfs or XFS on Linux, ReFS on Windows): the
+copy takes a moment and no room until either side changes a file. Where the
+disk cannot clone, nothing is copied and the project says so once.
+
+For cargo's `target/` only the `debug` profile is cloned, without its
+incremental caches; the worktree's sources are given the source checkout's
+times where their contents are the same, so cargo builds only what changed,
+and build scripts that watched the source checkout's paths run again. A
+first `cargo build` in a new task then takes seconds instead of a full
+build. Folders that keep the path they were made at (`.venv`, `venv`,
+`.next`, a CMake build) are never cloned; `node_modules` is when you list it.
+
+Running no command, `clone` needs no trust. The clone's size as `du` counts
+it is not disk used: the blocks are shared.

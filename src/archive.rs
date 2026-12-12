@@ -1049,6 +1049,7 @@ pub fn restore(repo: &Path, archive: &Path, meta: &Meta, plan: &Plan) -> Result<
         if let Some(copy) = crate::project_config::resolve(repo).config.task.copy {
             crate::project_config::copy_ignored(repo, &path, &copy);
         }
+        crate::project_config::clone_folders(repo, &[&path]);
         let branch = match &plan.start {
             Start::Origin => plan.branch.clone(),
             Start::PrBranch(branch) => branch.clone(),

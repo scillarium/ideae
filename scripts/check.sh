@@ -45,6 +45,7 @@ cargo test -- --ignored \
   a_remote_daemon \
   a_remote_project \
   a_task_is_set_up_checked_and_torn_down \
+  a_new_task_s_build_is_cloned \
   an_archived_task \
   a_page_tells_the_tab \
   a_task_s_browser_wakes_when_called \

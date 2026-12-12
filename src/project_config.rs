@@ -465,6 +465,72 @@ pub fn copy_ignored(from: &Path, to: &Path, patterns: &[String]) {
     }
 }
 
+/// The project's folders to clone ([`TaskSetup::cloned`]) cloned into the
+/// worktrees just made at `dirs`, at once; on another machine by the
+/// ideae-server there. Why one was not, when the user should hear it, is
+/// kept for [`clone_news`]. Not for the UI thread.
+pub fn clone_folders(repo: &Path, dirs: &[&Path]) {
+    let folders = resolve(repo).config.task.cloned;
+    if folders.is_empty() {
+        return;
+    }
+    let told: Vec<ideae_core::clone::Told> = std::thread::scope(|scope| {
+        let runs: Vec<_> = dirs.iter().map(|dir| scope.spawn(|| clone_into(dir, &folders))).collect();
+        runs.into_iter().flat_map(|run| run.join().unwrap_or_default()).collect()
+    });
+    let mut news = NEWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for t in told.iter().filter(|t| t.tell) {
+        let why = t.skipped.as_deref().unwrap_or_default();
+        news.entry(repo.to_path_buf()).or_insert_with(|| Some(format!("{} was not cloned into the new worktree: {why}", t.folder)));
+    }
+}
+
+/// Per project: what to tell of a folder not cloned; None once told, so
+/// the user hears it once a run.
+static NEWS: LazyLock<Mutex<HashMap<PathBuf, Option<String>>>> = LazyLock::new(Default::default);
+
+/// Why a folder to clone was not, the first time it happened in the project.
+pub fn clone_news(repo: &Path) -> Option<String> {
+    NEWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_mut(repo).and_then(Option::take)
+}
+
+fn clone_into(dir: &Path, folders: &[String]) -> Vec<ideae_core::clone::Told> {
+    if crate::hosts::is_remote(dir) {
+        return clone_there(dir, folders);
+    }
+    ideae_core::clone::clone_into(dir, folders, &AppGit)
+}
+
+#[cfg(unix)]
+fn clone_there(dir: &Path, folders: &[String]) -> Vec<ideae_core::clone::Told> {
+    let Some((exe, _)) = crate::daemon::client::for_path(dir).and_then(|d| d.there()) else { return Vec::new() };
+    let mut args = vec!["--clone"];
+    args.extend(folders.iter().map(String::as_str));
+    let out = crate::hostfs::run(dir, &exe.display().to_string(), &args, &[], None);
+    // A server of before knows no --clone: nothing cloned, nothing to say.
+    out.ok().filter(|o| o.success()).and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default()
+}
+
+#[cfg(not(unix))]
+fn clone_there(_: &Path, _: &[String]) -> Vec<ideae_core::clone::Told> {
+    Vec::new()
+}
+
+/// The app's git ([`crate::git::Git`]) for ideae-core's clone.
+struct AppGit;
+
+impl ideae_core::clone::Git for AppGit {
+    fn look(&self, dir: &Path, args: &[&str]) -> std::io::Result<Vec<u8>> {
+        let out = crate::git::Git::new(dir, args).read_only().out()?;
+        if out.success() { Ok(out.stdout) } else { Err(std::io::Error::other(out.stderr)) }
+    }
+
+    fn run(&self, dir: &Path, args: &[&str]) -> std::io::Result<()> {
+        let out = crate::git::Git::new(dir, args).out()?;
+        if out.success() { Ok(()) } else { Err(std::io::Error::other(out.stderr)) }
+    }
+}
+
 // ---------------------------------------------------------------- running
 
 /// How a run of commands went.
