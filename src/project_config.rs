@@ -11,6 +11,7 @@
 //! teardown = ["docker compose down"]
 //! check = "npm test"
 //! copy = [".env"]
+//! clone = ["target"]
 //! ```
 //!
 //! or in the app's state, for yourself alone. That one, when there, is
@@ -46,6 +47,11 @@ pub struct TaskSetup {
     /// Settings say to copy those.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copy: Option<Vec<String>>,
+    /// Ignored build folders cloned copy-on-write into a new worktree from
+    /// the project's checkout at its commit that built last (else the main
+    /// one), where the disk can clone; never a full copy (ideae_core::clone).
+    #[serde(rename = "clone", skip_serializing_if = "Vec::is_empty")]
+    pub cloned: Vec<String>,
 }
 
 impl TaskSetup {
@@ -180,7 +186,8 @@ pub fn trust_key(setup: &TaskSetup) -> Option<String> {
 const HEADER: &str = "# What ideae does for each task of this repository (Project settings…).\n\
 # setup runs in a new task's worktree, teardown when the task is closed or\n\
 # deleted, check after each turn of its agent; copy names ignored files the\n\
-# worktree gets from the main checkout. Services are started from Run.\n";
+# worktree gets from the main checkout, clone build folders it gets\n\
+# copy-on-write from a checkout built at its commit. Services are started from Run.\n";
 
 /// `text` (a `.ideae.toml`, or none) with `config` in it; what else it
 /// says, comments included, stays.
@@ -197,7 +204,7 @@ pub fn render(text: Option<&str>, config: &Config) -> Result<String, String> {
     };
     let t = &config.task;
     if *t != before.task || !doc.contains_key("task") {
-        if !t.runs_anything() && t.copy.is_none() {
+        if !t.runs_anything() && t.copy.is_none() && t.cloned.is_empty() {
             doc.remove("task");
         } else {
             if !doc.get("task").is_some_and(Item::is_table) {
@@ -226,6 +233,7 @@ pub fn render(text: Option<&str>, config: &Config) -> Result<String, String> {
             set("teardown", (!t.teardown.is_empty()).then(|| list(&t.teardown)));
             set("check", (!t.check.trim().is_empty()).then(|| value(t.check.trim())));
             set("copy", t.copy.as_ref().map(|c| list(c)));
+            set("clone", (!t.cloned.is_empty()).then(|| list(&t.cloned)));
         }
     }
     if config.service != before.service {
@@ -334,12 +342,13 @@ pub struct Suggested {
     pub teardown: Vec<String>,
     pub check: String,
     pub copy: Vec<String>,
+    pub cloned: Vec<String>,
     pub services: Vec<Service>,
 }
 
 impl Suggested {
     pub fn is_empty(&self) -> bool {
-        self.setup.is_empty() && self.teardown.is_empty() && self.check.is_empty() && self.copy.is_empty() && self.services.is_empty()
+        self.setup.is_empty() && self.teardown.is_empty() && self.check.is_empty() && self.copy.is_empty() && self.cloned.is_empty() && self.services.is_empty()
     }
 }
 
@@ -373,6 +382,11 @@ pub fn suggest(root: &Path) -> Suggested {
     }
     if has("Cargo.toml") && out.check.is_empty() {
         out.check = "cargo test".into();
+    }
+    // Cargo's target/ only: what other tools keep in theirs holds the path it
+    // was made at (a virtualenv, CMake) or is quick to make again.
+    if has("Cargo.lock") {
+        out.cloned.push("target".into());
     }
     if has("go.mod") {
         out.setup.push("go mod download".into());

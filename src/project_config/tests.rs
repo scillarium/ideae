@@ -26,6 +26,9 @@ fn suggests_from_the_files_a_project_has() {
     assert_eq!(s.check, "cargo test", "the first tool found gives the check");
     assert_eq!(s.setup, ["go mod download"]);
     assert!(s.copy.is_empty());
+    assert!(s.cloned.is_empty(), "no Cargo.lock, nothing built to clone from");
+    std::fs::write(root.join("Cargo.lock"), "").unwrap();
+    assert_eq!(suggest(&root).cloned, ["target"]);
 
     let root = scratch("suggest-npm");
     std::fs::write(root.join("package.json"), r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#).unwrap();
@@ -34,6 +37,7 @@ fn suggests_from_the_files_a_project_has() {
     let s = suggest(&root);
     assert_eq!(s.setup, ["npm ci"]);
     assert_eq!(s.check, "./gradlew test", "npm's placeholder is no test");
+    assert!(s.cloned.is_empty(), "node_modules only when the user lists it");
     assert!(suggest(&scratch("suggest-empty")).is_empty());
     for name in ["suggest", "suggest-rust-go", "suggest-npm", "suggest-empty"] {
         let _ = std::fs::remove_dir_all(scratch(name));
@@ -49,8 +53,10 @@ fn the_file_is_written_and_read_back_keeping_the_rest() {
         teardown: vec!["docker compose down".into()],
         check: "npm test".into(),
         copy: Some(vec![".env".into()]),
+        cloned: vec!["target".into()],
     };
     let out = render(Some(text), &config).unwrap();
+    assert!(out.contains("clone = [\"target\"]"), "{out}");
     assert!(out.contains("# ours") && out.contains("# the site"), "comments stay:\n{out}");
     assert!(out.find("[task]") < out.find("[[service]]"), "the task's part first:\n{out}");
     assert_eq!(parse(&out).unwrap(), config);
@@ -60,6 +66,9 @@ fn the_file_is_written_and_read_back_keeping_the_rest() {
     let out = render(Some(&out), &config).unwrap();
     assert!(!out.contains("[task]"), "nothing left of it:\n{out}");
     assert_eq!(parse(&out).unwrap(), config);
+
+    let only_cloned = Config { task: TaskSetup { cloned: vec!["target".into()], ..Default::default() }, ..Default::default() };
+    assert_eq!(parse(&render(None, &only_cloned).unwrap()).unwrap(), only_cloned, "a task part of folders to clone alone stays");
 
     let fresh = render(None, &config).unwrap();
     assert!(fresh.starts_with("# What ideae does"));
@@ -75,6 +84,8 @@ fn trust_follows_the_commands() {
     let mut b = a.clone();
     b.copy = Some(vec![".env".into()]);
     assert_eq!(trust_key(&a), trust_key(&b), "files to copy run nothing");
+    b.cloned = vec!["target".into()];
+    assert_eq!(trust_key(&a), trust_key(&b), "nor folders to clone");
     b.check = "npm test".into();
     assert_ne!(trust_key(&a), trust_key(&b));
     let moved = TaskSetup { teardown: vec!["npm ci".into()], ..Default::default() };

@@ -663,13 +663,14 @@ impl Workspace {
         let copy_default = if crate::state::settings().copy_env { "the ignored .env* files, as Settings say" } else { "none" };
         let copy_hint = if suggested.copy.is_empty() { copy_default.to_string() } else { format!("{}; empty: {copy_default}", suggested.copy.join(" ")) };
         let copy = line(start.task.copy.clone().unwrap_or_default().join(" "), copy_hint, window, cx);
+        let cloned = line(start.task.cloned.join(" "), or(suggested.cloned.join(" "), "target"), window, cx);
         let rows: Rc<RefCell<Vec<ServiceRow>>> = Rc::new(RefCell::new(Vec::new()));
         for service in &start.service {
             let row = ServiceRow::new_in(service.clone(), window, cx);
             rows.borrow_mut().push(row);
         }
         let fill = {
-            let (setup, teardown, check, copy, rows, suggested) = (setup.clone(), teardown.clone(), check.clone(), copy.clone(), rows.clone(), suggested.clone());
+            let (setup, teardown, check, copy, cloned, rows, suggested) = (setup.clone(), teardown.clone(), check.clone(), copy.clone(), cloned.clone(), rows.clone(), suggested.clone());
             move |window: &mut Window, cx: &mut App| {
                 let empty_then = |state: &Entity<TextareaState>, value: String, window: &mut Window, cx: &mut App| {
                     if state.read(cx).value().trim().is_empty() && !value.is_empty() {
@@ -678,7 +679,7 @@ impl Workspace {
                 };
                 empty_then(&setup, suggested.setup.join("\n"), window, cx);
                 empty_then(&teardown, suggested.teardown.join("\n"), window, cx);
-                for (state, value) in [(&check, suggested.check.clone()), (&copy, suggested.copy.join(" "))] {
+                for (state, value) in [(&check, suggested.check.clone()), (&copy, suggested.copy.join(" ")), (&cloned, suggested.cloned.join(" "))] {
                     if state.read(cx).value().trim().is_empty() && !value.is_empty() {
                         state.update(cx, |s, cx| s.set_value(value, window, cx));
                     }
@@ -692,16 +693,18 @@ impl Workspace {
             }
         };
         let collect = {
-            let (setup, teardown, check, copy, rows) = (setup.clone(), teardown.clone(), check.clone(), copy.clone(), rows.clone());
+            let (setup, teardown, check, copy, cloned, rows) = (setup.clone(), teardown.clone(), check.clone(), copy.clone(), cloned.clone(), rows.clone());
             move |cx: &App| -> Config {
                 let split = |text: &str| text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect::<Vec<_>>();
-                let copy = copy.read(cx).value().split([' ', ',']).map(str::trim).filter(|c| !c.is_empty()).map(str::to_string).collect::<Vec<_>>();
+                let words = |state: &Entity<InputState>| state.read(cx).value().split([' ', ',']).map(str::trim).filter(|c| !c.is_empty()).map(str::to_string).collect::<Vec<_>>();
+                let copy = words(&copy);
                 Config {
                     task: TaskSetup {
                         setup: split(&setup.read(cx).value()),
                         teardown: split(&teardown.read(cx).value()),
                         check: check.read(cx).value().trim().to_string(),
                         copy: (!copy.is_empty()).then_some(copy),
+                        cloned: words(&cloned),
                     },
                     service: rows.borrow().iter().filter_map(|r| r.service(cx)).collect(),
                 }
@@ -754,7 +757,7 @@ impl Workspace {
         let file_trust = Rc::new(Cell::new(file_trust));
         let has_suggestions = !suggested.is_empty();
         window.open_dialog(cx, move |dialog, _, _| {
-            let (setup, teardown, check, copy, rows, only_me) = (setup.clone(), teardown.clone(), check.clone(), copy.clone(), rows.clone(), only_me.clone());
+            let (setup, teardown, check, copy, cloned, rows, only_me) = (setup.clone(), teardown.clone(), check.clone(), copy.clone(), cloned.clone(), rows.clone(), only_me.clone());
             let (save, ask, fill, allow, file_trust, file_key, file_error) =
                 (save.clone(), ask.clone(), fill.clone(), allow.clone(), file_trust.clone(), file_key.clone(), file_error.clone());
             let remove = remove.clone();
@@ -892,6 +895,11 @@ impl Workspace {
                                 Input::new(&check).into_any_element(),
                             ))
                             .child(field("Files to copy", "Ignored files a new worktree gets from the main checkout", Input::new(&copy).into_any_element()))
+                            .child(field(
+                                "Folders to clone",
+                                "Build folders a new worktree gets copy-on-write from a checkout built at its commit, where the disk can clone",
+                                Input::new(&cloned).into_any_element(),
+                            ))
                             .child(helpers("tasks-fill"))
                             .into_any_element(),
                         1 => v_flex().gap_3().child(field("Services", "Started from Run: name, command, port", services.into_any_element())).child(helpers("services-fill")).into_any_element(),
@@ -1144,6 +1152,7 @@ setup = [\"…\"]     # commands that make a fresh worktree ready to work in: in
 teardown = [\"…\"]  # what stops or removes what a task started (containers, databases); often nothing
 check = \"…\"       # one command that tells whether the work holds: tests, a type check; run after every turn of an agent, so not too slow
 copy = [\".env\"]   # ignored files a worktree needs from the main checkout, as globs from the root
+clone = [\"target\"] # a Rust project's cargo target folder, cloned copy-on-write so a new task's first build is short; nothing else
 
 [[service]]        # dev servers and workers, one each
 name = \"web\"
