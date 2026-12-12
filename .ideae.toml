@@ -1,0 +1,6 @@
+[task]
+# What CI runs on every push, short of the end-to-end tests (scripts/check.sh, before a push).
+check = "cargo test && scripts/string-slices.sh"
+# Ignored, and the build needs it here: the system libraries' pkg-config paths.
+copy = [".cargo/config.toml"]
+clone = ["target"]
