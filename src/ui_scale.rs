@@ -394,6 +394,22 @@ impl Platform for Scaled {
     fn on_thermal_state_change(&self, callback: Box<dyn FnMut()>) {
         self.0.on_thermal_state_change(callback)
     }
+    fn power_mode(&self) -> PowerMode {
+        self.0.power_mode()
+    }
+    fn on_power_mode_change(&self, callback: Box<dyn FnMut()>) {
+        self.0.on_power_mode_change(callback)
+    }
+    // Told, not applied by gpui: the interface text reads the system's itself (system_text_scale).
+    fn text_scale_factor(&self) -> f32 {
+        self.0.text_scale_factor()
+    }
+    fn on_text_scale_factor_change(&self, callback: Box<dyn FnMut()>) {
+        self.0.on_text_scale_factor_change(callback)
+    }
+    fn debug_state(&self) -> serde_json::Value {
+        self.0.debug_state()
+    }
     fn prevent_idle_sleep(&self, reason: &str) -> Task<anyhow::Result<ActivityGuard>> {
         self.0.prevent_idle_sleep(reason)
     }
@@ -625,6 +641,21 @@ impl PlatformWindow for ScaledWindow {
     fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
         self.window.on_hit_test_window_control(callback)
     }
+    fn set_focused_native_view(&self, id: Option<NativeViewId>) {
+        self.window.set_focused_native_view(id)
+    }
+    fn on_hit_test_native_view(&self, mut callback: Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>) {
+        self.window.on_hit_test_native_view(Box::new(move |at| callback(smaller(at))))
+    }
+    fn on_native_view_focused(&self, callback: Box<dyn FnMut(NativeViewId)>) {
+        self.window.on_native_view_focused(callback)
+    }
+    fn on_key_down_before_native_view(&self, callback: Box<dyn FnMut(KeyDownEvent) -> bool>) {
+        self.window.on_key_down_before_native_view(callback)
+    }
+    fn debug_state(&self) -> serde_json::Value {
+        self.window.debug_state()
+    }
     fn on_close(&self, callback: Box<dyn FnOnce()>) {
         self.window.on_close(callback)
     }
@@ -673,6 +704,12 @@ impl PlatformWindow for ScaledWindow {
     fn set_document_path(&self, path: Option<&Path>) {
         self.window.set_document_path(path)
     }
+    fn can_preview_files(&self) -> bool {
+        self.window.can_preview_files()
+    }
+    fn preview_file(&self, path: &Path, dismiss_keystrokes: Vec<KeybindingKeystroke>) {
+        self.window.preview_file(path, dismiss_keystrokes)
+    }
     fn toggle_simple_fullscreen(&self) {
         self.window.toggle_simple_fullscreen()
     }
@@ -682,6 +719,10 @@ impl PlatformWindow for ScaledWindow {
     #[cfg(target_os = "macos")]
     fn set_traffic_light_position(&self, position: Point<Pixels>) {
         self.window.set_traffic_light_position(larger(position))
+    }
+    #[cfg(target_os = "macos")]
+    fn set_native_titlebar_visibility(&self, visible: bool) {
+        self.window.set_native_titlebar_visibility(visible)
     }
     fn show_character_palette(&self) {
         self.window.show_character_palette()
@@ -768,6 +809,9 @@ impl PlatformWindow for ScaledWindow {
     }
     fn set_client_inset(&self, inset: Pixels) {
         self.window.set_client_inset(larger(inset))
+    }
+    fn set_client_corner_radii(&self, radii: Corners<Pixels>) {
+        self.window.set_client_corner_radii(radii.map(|radius| larger(*radius)))
     }
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         self.window.gpu_specs()
