@@ -20,6 +20,13 @@ fn main() {
             Some(tree) => println!("{tree}"),
             None => std::process::exit(1),
         },
+        // Build folders cloned into a task's new worktree here (the current
+        // folder), for its window elsewhere: what became of each, as JSON.
+        ["--clone", folders @ ..] => {
+            let folders: Vec<String> = folders.iter().map(|f| f.to_string()).collect();
+            let told = std::env::current_dir().map(|dir| ideae_core::clone::clone_into(&dir, &folders, &ideae_core::clone::Here)).unwrap_or_default();
+            println!("{}", serde_json::to_string(&told).unwrap_or_default());
+        }
         ["--hook", ..] => {
             let _ = ideae_core::hook::run(&args[1..].iter().map(|a| a.to_string()).collect::<Vec<_>>(), None);
         }

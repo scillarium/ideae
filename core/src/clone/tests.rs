@@ -73,7 +73,7 @@ fn unchanged_files_take_the_source_s_times_changed_ones_keep_theirs() {
     std::fs::write(main.join("staged.rs"), "d, staged").unwrap();
     run_git(&main, &["add", "staged.rs"]);
 
-    let given = match_mtimes(&main, &task).unwrap();
+    let given = match_mtimes(&main, &task, &Here).unwrap();
 
     assert_eq!(given, 2, "same.rs and the one with a non-ASCII path");
     assert_eq!(mtime(&task.join("same.rs")), old);
@@ -114,7 +114,7 @@ fn checkouts_are_listed_with_their_heads() {
     let root = temp("list");
     let (main, task) = repo_and_worktree(&root, &[("a", "a")]);
     let head = run_git(&main, &["rev-parse", "HEAD"]);
-    let list = checkouts(&task).unwrap();
+    let list = checkouts(&task, &Here).unwrap();
     let canonical = |p: &Path| p.canonicalize().unwrap();
     assert_eq!(list.len(), 2);
     assert!(list[0].main && !list[1].main);
@@ -131,7 +131,7 @@ fn a_bare_repository_s_worktrees_are_none_of_them_main() {
     let bare = root.join("bare.git");
     run_git(&root, &["clone", "-q", "--bare", main.to_str().unwrap(), bare.to_str().unwrap()]);
     run_git(&bare, &["worktree", "add", "-q", "--detach", root.join("w").to_str().unwrap()]);
-    let list = checkouts(&bare).unwrap();
+    let list = checkouts(&bare, &Here).unwrap();
     assert_eq!(list.len(), 1);
     assert!(!list[0].main);
     let _ = std::fs::remove_dir_all(&root);
@@ -168,5 +168,58 @@ fn a_tree_is_cloned_with_its_times_and_links_where_the_disk_can() {
     assert!(to.join("top").exists(), "what was there is left");
     let probes = std::fs::read_dir(&from).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".ideae-clone-probe")).count();
     assert_eq!(probes, 0, "the probe's file is gone");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn folders_that_hold_their_path_or_leave_the_checkout_are_refused() {
+    let root = temp("refused");
+    let (_, task) = repo_and_worktree(&root, &[("a", "a")]);
+    let folders: Vec<String> = [".venv", "py/venv", ".next", "../elsewhere", "/abs", ""].map(String::from).to_vec();
+    let told = clone_into(&task, &folders, &Here);
+    assert_eq!(told.len(), folders.len());
+    for t in &told {
+        assert!(t.done.is_none() && t.skipped.is_some() && t.tell, "{t:?}");
+        assert!(t.from.is_none(), "refused before a source is looked for: {t:?}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_folder_no_checkout_has_is_skipped_quietly() {
+    let root = temp("unbuilt");
+    let (_, task) = repo_and_worktree(&root, &[("a", "a")]);
+    let told = clone_into(&task, &["node_modules".to_string()], &Here);
+    assert!(!told[0].tell && told[0].done.is_none(), "{told:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A folder other than cargo's comes whole, from the checkout at the
+/// task's commit that wrote into it last rather than the main one.
+#[test]
+fn a_folder_comes_from_the_newest_checkout_at_the_task_s_commit() {
+    let root = temp("folder");
+    let main = repo(&root, &[(".gitignore", "node_modules/\n"), ("package.json", "{}")]);
+    let older = root.join("older");
+    run_git(&main, &["worktree", "add", "-q", "--detach", older.to_str().unwrap()]);
+    for (dir, name) in [(&main, "main"), (&older, "older")] {
+        std::fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
+        std::fs::write(dir.join("node_modules/pkg/index.js"), name).unwrap();
+    }
+    for written in ["node_modules/pkg", "node_modules"] {
+        set_mtime(&main.join(written), a_day_ago()).unwrap();
+    }
+    let task = worktree(&main, &root);
+    if let Err(why) = probe(&older, &task) {
+        eprintln!("not tried: {why}");
+        return;
+    }
+    let told = clone_into(&task, &["node_modules".to_string()], &Here);
+    assert!(told[0].done.is_some(), "{told:?}");
+    let from = told[0].from.as_ref().unwrap().canonicalize().unwrap();
+    assert_eq!(from, older.canonicalize().unwrap(), "both at the commit, the main one written into earlier");
+    assert_eq!(std::fs::read_to_string(task.join("node_modules/pkg/index.js")).unwrap(), "older");
+    let again = clone_into(&task, &["node_modules".to_string()], &Here);
+    assert!(again[0].done.is_none() && !again[0].tell, "the task has it: {again:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
