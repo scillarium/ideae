@@ -1,5 +1,6 @@
 mod clear_button;
 mod content_type;
+mod gutter_style;
 mod input;
 mod token;
 pub use gpui_base::input::{
@@ -8,6 +9,7 @@ pub use gpui_base::input::{
 };
 pub use token::InputToken;
 pub mod language_config;
+mod list_popup;
 mod number_input;
 mod otp_input;
 mod overlay;
@@ -19,6 +21,7 @@ pub(crate) use clear_button::*;
 pub use content_type::*;
 #[cfg(not(feature = "tree-sitter"))]
 pub struct Tree;
+pub use gpui_base::input::CursorBlink;
 /// The shared editing engine. Internal to the framework: components reach it
 /// through the concrete state of their control, never across the public API.
 pub(crate) use gpui_base::input::InputBaseState;
@@ -27,24 +30,30 @@ pub use gpui_base::input::{
     CompletionMenuOptions, CompletionProvider, Copy, Cut, DefinitionProvider, Delete,
     DeleteToBeginningOfLine, DeleteToEndOfLine, DeleteToNextWordEnd, DeleteToPreviousWordStart,
     DisplayMap, DisplayPoint, DocumentColorProvider, DocumentRangeSemanticTokensProvider,
-    EditorState, Enter, Escape, FoldRange, GoToDefinition, HighlightStyleResolver,
-    HoverPopoverState, HoverProvider, Indent, IndentInline, InputEdit, InputEvent,
-    InputHighlighter, InputHighlighterFactory, InputState, Lsp, MaskPattern, MoveDown, MoveEnd,
+    EditorState, Enter, Escape, FoldRange, GoToDefinition, GutterColumn, GutterDecoration,
+    GutterDecorationCollection, HighlightStyleResolver, HoverPopoverState, HoverProvider, Indent,
+    IndentInline, InlayHintProvider, InputEdit, InputEditsEvent, InputEvent, InputHighlighter,
+    InputHighlighterFactory, InputHit, InputHitArea, InputState, LineDecoration,
+    LineDecorationCollection, LineDecorationProvider, Lsp, MaskPattern, MoveDown, MoveEnd,
     MoveHome, MoveLeft, MovePageDown, MovePageUp, MoveRight, MoveToEnd, MoveToEndOfLine,
     MoveToNextWord, MoveToPreviousWord, MoveToStart, MoveToStartOfLine, MoveUp, Outdent,
-    OutdentInline, Paste, Point, PrepaintCaretGeometry, RangeDecoration, RangeDecorationCollection,
+    OutdentInline, OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane,
+    Paste, Point, PrepaintCaretGeometry, RangeDecoration, RangeDecorationCollection,
     RangeDecorationStyle, Redo, Replace, Rope, RopeExt, RopeLines, Search, SelectAll, SelectToEnd,
     SelectToEndOfLine, SelectToNextWordEnd, SelectToPreviousWordStart, SelectToStart,
     SelectToStartOfLine, Selection, ShowCharacterPalette, ShowCompletions, ShowDocumentHandler,
-    TabSize, TextDecoration, TextDecorationCollection, TextareaState, ToggleCodeActions, Undo,
-    WrappingIndent, highlight_characters, highlight_contains, highlight_prefix,
+    ShowHover, Spacer, SpacerProvider, TabSize, TextDecoration, TextDecorationCollection,
+    TextareaState, ToggleCodeActions, Undo, WrappingIndent, highlight_characters,
+    highlight_contains, highlight_prefix,
 };
+pub use gpui_base::input::{CorrectSpelling, LearnSpelling, Misspelling, SpellChecker};
 pub use gpui_base::input::{EditorMode, InputMode, InputModeKind, TextareaMode};
-// ideae patch: what the editor holds of a language server's problems, to step through them.
+pub use gutter_style::GutterStyle;
+// ideae patch (re-exports): what the editor holds of a language server's problems, to step through them.
 pub use gpui_base::input::{DiagnosticEntry, DiagnosticSeverity};
-// ideae patch: text shown in the editor that is not in the buffer.
-pub use gpui_base::input::{INLAY_HINTS_KEY, Inlay, InlayBias, InlayHintsProvider, InlayStyle};
-// ideae patch: a prediction that edits elsewhere than at the cursor.
+// ideae patch (re-exports): inlays of the app's own (blame, review threads), styled and clickable.
+pub use gpui_base::input::{Inlay, InlayBias, InlayStyle};
+// ideae patch (re-exports): a prediction that edits elsewhere than at the cursor.
 pub use gpui_base::input::{EDIT_PREDICTION_KEY, EditPrediction};
 #[doc(hidden)]
 mod editor;
@@ -61,6 +70,7 @@ pub use input::*;
 pub use lsp_types::Position;
 pub use number_input::{NumberInput, NumberInputEvent, NumberStep, StepAction};
 pub use otp_input::*;
+pub use search::{ReplaceAll, ReplaceNext};
 pub use state::AnyInputState;
 pub use textarea::Textarea;
 

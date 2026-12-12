@@ -9,11 +9,12 @@ use std::{
 use gpui_cn::terminal::{
     EngineOptions, LocalTerminalOptions, Terminal, TerminalConfig, TerminalEvent, TerminalState, WorkingDirectory,
 };
+use gpui_kit::base::input::{GutterDecoration, GutterDecorationCollection, OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, StyledExt as _, h_flex,
     button::{Button, ButtonVariants as _},
     diff::{Diff, DiffAnnotation, DiffEvent, DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState},
-    input::{CodeActionProvider, CompletionProvider, DefinitionProvider, DocumentRangeSemanticTokensProvider, Editor, EditorState, HoverProvider, Inlay, InlayHintsProvider, InlayStyle, InputEvent, Position, Rope, RopeExt as _},
+    input::{CodeActionProvider, CompletionProvider, DefinitionProvider, DocumentRangeSemanticTokensProvider, Editor, EditorState, HoverProvider, Inlay, InlayHintProvider, InlayStyle, InputEvent, Position, Rope, RopeExt as _},
     resizable::{h_resizable, resizable_panel},
     tab::{Tab, TabBar},
     list::ListItem,

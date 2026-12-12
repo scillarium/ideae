@@ -45,14 +45,6 @@ fn within<R>(key: &str, cx: &mut App, f: impl FnOnce(&mut App) -> R) -> R {
     result
 }
 
-impl IntoElement for ThemeScope {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for ThemeScope {
     type RequestLayoutState = ();
     type PrepaintState = ();

@@ -334,7 +334,7 @@ mod interaction {
                 });
                 draw(&mut cx);
             }
-            for command in ["Cut", "Copy", "Paste", "Select All"] {
+            for command in ["Cut", "Copy", "Paste", "Select all"] { // ideae patch (locales)
                 assert!(snapshot(&mut cx, command).visible());
             }
             click(&mut cx, "Copy");

@@ -36,10 +36,10 @@ fn a_chat_is_no_project_and_is_dragged_into_a_space(cx: &mut gpui_kit::TestAppCo
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     let row = |path: &std::path::Path| gpui_kit::SharedString::from(format!("task-{}", path.display()));
     workspace.update(cx, |w, cx| {

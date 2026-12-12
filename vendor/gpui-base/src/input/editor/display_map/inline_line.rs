@@ -1,48 +1,44 @@
 //! A visual row whose offsets remain in source UTF-8 bytes.
-use gpui::{
-    App, Bounds, Hsla, Pixels, Point, ShapedLine, SharedString, TextAlign, Window, point, px, size,
-};
+use gpui::{App, Pixels, Point, ShapedLine, SharedString, TextAlign, Window, point, px};
 use std::ops::Range;
-
-use super::InlayBias;
 
 pub(crate) struct InlineFragment {
     pub(crate) range: Range<usize>,
     pub(crate) x: Pixels,
     pub(crate) width: Pixels,
     pub(crate) text: Option<ShapedLine>,
-    /// ideae patch: set on an inlay, drawn at `range.start` (an empty range).
-    pub(crate) inlay: Option<Box<InlayFragment>>,
-}
-
-/// ideae patch: what an inlay's fragment needs beyond its text.
-pub(crate) struct InlayFragment {
-    pub(crate) bias: InlayBias,
+    /// For an inlay, whose `range` is empty: whether the caret at its offset is drawn
+    /// before it rather than after.
+    pub(crate) caret_before: bool,
+    /// ideae patch (inlays-styled): an inlay's id, which a click on it is told as.
     pub(crate) id: Option<SharedString>,
-    pub(crate) background: Option<Hsla>,
-    /// Its box (inside its margins) and where its text starts, from the
-    /// fragment's x.
-    pub(crate) box_x: Range<Pixels>,
-    pub(crate) text_x: Pixels,
-    /// At the end of the line: drawn, but not a part of the line's width
-    /// for scrolling.
-    pub(crate) trailing: bool,
+}
+impl InlineFragment {
+    fn x_for_index(&self, ix: usize) -> Pixels {
+        self.x
+            + self.text.as_ref().map_or(
+                if ix <= self.range.start {
+                    px(0.)
+                } else {
+                    self.width
+                },
+                |line| line.x_for_index(ix.saturating_sub(self.range.start)),
+            )
+    }
 }
 
 pub(crate) struct InputLine {
     pub(crate) len: usize,
     pub(crate) width: Pixels,
-    /// ideae patch: the width without the inlays at the line's end, which
-    /// do not widen what scrolls.
-    pub(crate) content_width: Pixels,
     pub(crate) text: SharedString,
     content: Content,
 }
-// Keep the ordinary shaped row inline: boxing it would add an allocation to
-// every existing plain-text row. Only token rows allocate fragment storage.
-#[allow(clippy::large_enum_variant)]
+// A shaped row is boxed: `ShapedLine` keeps its decoration runs inline, kilobytes
+// per row, and a long wrapped line lays out tens of thousands of unshaped rows
+// that would otherwise each be that large. Only shaped rows near the viewport
+// pay the allocation.
 enum Content {
-    Text(ShapedLine),
+    Text(Box<ShapedLine>),
     Inline(Vec<InlineFragment>),
 }
 impl From<ShapedLine> for InputLine {
@@ -50,27 +46,31 @@ impl From<ShapedLine> for InputLine {
         Self {
             len: line.len,
             width: line.width,
-            // ideae patch (inlays)
-            content_width: line.width,
             text: line.text.clone(),
-            content: Content::Text(line),
+            content: Content::Text(Box::new(line)),
         }
     }
 }
 impl InputLine {
     pub(crate) fn inline(text: SharedString, fragments: Vec<InlineFragment>) -> Self {
         let width = fragments.last().map_or(px(0.), |f| f.x + f.width);
-        // ideae patch (inlays: a trailing inlay is not the content's width)
-        let content_width = fragments
-            .iter()
-            .find(|f| f.inlay.as_ref().is_some_and(|i| i.trailing))
-            .map_or(width, |f| f.x);
         Self {
             len: text.len(),
             text,
             width,
-            content_width,
             content: Content::Inline(fragments),
+        }
+    }
+    /// A row away from the viewport, keeping its length without being shaped.
+    ///
+    /// It has no glyphs and no width: it is never painted where it can be seen, and only its
+    /// length is needed to place the rows after it.
+    pub(crate) fn unshaped(len: usize) -> Self {
+        Self {
+            len,
+            width: px(0.),
+            text: SharedString::default(),
+            content: Content::Inline(Vec::new()),
         }
     }
     pub(crate) fn x_for_index(&self, ix: usize) -> Pixels {
@@ -78,20 +78,8 @@ impl InputLine {
             Content::Text(line) => line.x_for_index(ix),
             Content::Inline(fragments) => {
                 for f in fragments {
-                    // ideae patch (inlays)
-                    if let Some(inlay) = &f.inlay {
-                        // The cursor at a left inlay's offset is drawn before it.
-                        if ix == f.range.start && inlay.bias == InlayBias::Left {
-                            return f.x;
-                        }
-                        continue;
-                    }
-                    if ix < f.range.end {
-                        return f.x
-                            + f.text.as_ref().map_or(
-                                if ix <= f.range.start { px(0.) } else { f.width },
-                                |line| line.x_for_index(ix.saturating_sub(f.range.start)),
-                            );
+                    if ix < f.range.end || (ix == f.range.start && f.caret_before) {
+                        return f.x_for_index(ix);
                     }
                 }
                 self.width
@@ -104,11 +92,8 @@ impl InputLine {
             Content::Inline(fragments) => {
                 for f in fragments {
                     if x <= f.x + f.width {
-                        // ideae patch (inlays)
-                        if f.inlay.is_some() {
-                            return f.range.start;
-                        }
-                        return f.text.as_ref().map_or(
+                        // A click on an inlay lands on its offset.
+                        return f.text.as_ref().filter(|_| !f.range.is_empty()).map_or(
                             if x - f.x < f.width / 2. {
                                 f.range.start
                             } else {
@@ -122,22 +107,34 @@ impl InputLine {
             }
         }
     }
+    /// The left and right edges of the characters in `range`, which lie in one fragment.
+    /// Unlike [`Self::x_for_index`], an inlay at either end is outside them.
+    pub(crate) fn x_range_for_chars(&self, range: Range<usize>) -> (Pixels, Pixels) {
+        match &self.content {
+            Content::Text(line) => (line.x_for_index(range.start), line.x_for_index(range.end)),
+            Content::Inline(fragments) => fragments
+                .iter()
+                .find(|f| f.range.start <= range.start && range.start < f.range.end)
+                .map_or((self.width, self.width), |f| {
+                    (f.x_for_index(range.start), f.x_for_index(range.end))
+                }),
+        }
+    }
+    /// ideae patch (inlays-styled): the id of the clickable inlay at `x`.
+    pub(crate) fn inlay_id_at_x(&self, x: Pixels) -> Option<&SharedString> {
+        let Content::Inline(fragments) = &self.content else { return None };
+        fragments
+            .iter()
+            .find(|f| f.range.is_empty() && x >= f.x && x < f.x + f.width)
+            .and_then(|f| f.id.as_ref())
+    }
     pub(crate) fn index_for_x(&self, x: Pixels) -> Option<usize> {
         match &self.content {
             Content::Text(line) => line.index_for_x(x),
-            Content::Inline(_) => (x >= px(0.) && x <= self.width && self.inlay_at_x(x).is_none())
-                .then(|| self.closest_index_for_x(x)),
+            Content::Inline(_) => {
+                (x >= px(0.) && x <= self.width).then(|| self.closest_index_for_x(x))
+            }
         }
-    }
-    /// ideae patch: the inlay drawn at `x`, if any.
-    pub(crate) fn inlay_at_x(&self, x: Pixels) -> Option<&InlayFragment> {
-        let Content::Inline(fragments) = &self.content else {
-            return None;
-        };
-        fragments
-            .iter()
-            .find(|f| f.inlay.is_some() && x >= f.x && x < f.x + f.width)
-            .and_then(|f| f.inlay.as_deref())
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn paint(
@@ -191,34 +188,10 @@ impl InputLine {
                     _ => px(0.),
                 };
                 for f in fragments {
-                    // ideae patch (inlays)
-                    let mut x = offset + f.x;
-                    if let Some(inlay) = &f.inlay {
-                        if background {
-                            continue;
-                        }
-                        if let Some(color) = inlay.background {
-                            let inset = (height * 0.1).round();
-                            window.paint_quad(
-                                gpui::fill(
-                                    Bounds::new(
-                                        pos + point(x + inlay.box_x.start, inset),
-                                        size(
-                                            inlay.box_x.end - inlay.box_x.start,
-                                            height - inset * 2.,
-                                        ),
-                                    ),
-                                    color,
-                                )
-                                .corner_radii(px(3.)),
-                            );
-                        }
-                        x += inlay.text_x;
-                    }
                     if let Some(line) = &f.text {
                         paint(
                             line,
-                            pos + point(x, px(0.)),
+                            pos + point(offset + f.x, px(0.)),
                             TextAlign::Left,
                             None,
                             window,

@@ -61,10 +61,10 @@ fn agents_start_subagents(cx: &mut gpui_kit::TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), None, None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), None, None, window, cx)))
     });
     let step = |cx: &mut gpui_kit::TestAppContext, act: &mut dyn FnMut(&mut Workspace, &mut gpui_kit::Window, &mut gpui_kit::Context<Workspace>)| {
         cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| act(w, window, cx))).unwrap();

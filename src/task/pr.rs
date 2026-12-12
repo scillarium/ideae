@@ -504,7 +504,7 @@ impl FileView {
         let editor = self.editor.read(cx);
         let want = format!("{PR_THREAD_ID}{id}");
         // Where its inlay is now: it went with the edits.
-        let offset = editor.inlays().find(|inlay| inlay.id.as_deref() == Some(want.as_str()))?.offset;
+        let offset = editor.inlay_offset(&want)?;
         let line = editor.range_to_bounds(&(offset..offset))?;
         let at = point(editor.input_bounds().origin.x, line.bottom());
         let close = Button::new("pr-thread-close").xsmall().ghost().label("×").tooltip("Close (Esc)").on_click(cx.listener(|this, _, _, cx| this.close_thread_popup(cx)));

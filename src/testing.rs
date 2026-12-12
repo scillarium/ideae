@@ -25,3 +25,18 @@ pub fn sh(dir: &Path, script: &str) {
 pub fn new_repo(dir: &Path, then: &str) {
     sh(dir, &format!("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t\n{then}"));
 }
+
+/// A test's window opened and waited for: `open` starts it (`gpui_kit::open_window`), which is
+/// done on one of the app's next turns. Only those run: what the window starts has not yet.
+pub fn open_window<T: 'static>(
+    cx: &mut gpui_kit::TestAppContext,
+    open: impl FnOnce(&mut gpui_kit::App) -> gpui_kit::Task<anyhow::Result<T>>,
+) -> T {
+    let mut opening = std::pin::pin!(cx.update(open));
+    loop {
+        if let Some(opened) = futures::FutureExt::now_or_never(opening.as_mut()) {
+            return opened.expect("a test window");
+        }
+        assert!(cx.executor().tick(), "the window is opened by a task that runs");
+    }
+}

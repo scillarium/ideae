@@ -35,10 +35,10 @@ fn many_tasks_scroll_and_are_not_squeezed(cx: &mut gpui_kit::TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(400.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     // The agents' own worktrees, folded after the tasks: a line that truncates.
     // None of the tasks has run: they are under Paused, opened.
@@ -105,10 +105,10 @@ fn questions_are_under_their_task_and_closed_ones_are_found(cx: &mut gpui_kit::T
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     let row = |n: u32| gpui_kit::SharedString::from(format!("question-{}-{n}", repo.display()));
     // The style, the search, a frame and what it shows at once: other tests change the settings meanwhile.
@@ -172,10 +172,10 @@ fn grouping_is_a_setting_of_its_own(cx: &mut gpui_kit::TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     let row = gpui_kit::SharedString::from(format!("question-{}-1", dir.join("t1").display()));
     // The style and the setting, and whether the question shows: other tests change the settings meanwhile.
@@ -246,10 +246,10 @@ fn paused_tasks_wait_folded_latest_first(cx: &mut gpui_kit::TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(600.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     let paused = gpui_kit::SharedString::from(format!("paused-{}", dir.join("repo").display()));
     let row = |i: usize| gpui_kit::SharedString::from(format!("task-{}", dir.join(format!("t{i}")).display()));

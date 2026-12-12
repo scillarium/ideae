@@ -2,26 +2,24 @@
 ///
 /// This module implements a layered display mapping architecture:
 /// - **WrapMap**: Handles soft-wrapping (buffer → wrap rows)
-/// - **FoldMap**: Handles folding (wrap rows → display rows)
+/// - **FoldMap**: Handles folding (wrap rows → fold rows)
+/// - **SpacerMap**: Handles spacers (fold rows → display rows)
 /// - **DisplayMap**: Public facade for Editor/Input
 ///
 /// The goal is to provide a clean, unified API where Editor only needs to know
 /// about `BufferPoint ↔ DisplayPoint` mapping, without worrying about internal wrap/fold complexity.
 mod display_map;
-// ideae patch: text shown between the buffer's characters.
-mod inlay_map;
-pub use inlay_map::{Inlay, InlayBias, InlayStyle};
-pub(crate) use inlay_map::{InlayEntry, on_row as inlay_on_row};
 mod inline_line;
-pub(crate) use inline_line::{InlayFragment, InlineFragment, InputLine};
+pub(crate) use inline_line::{InlineFragment, InputLine};
 mod fold_map;
 mod folding;
+mod spacer_map;
 mod text_wrapper;
 mod wrap_map;
 
 // Re-export public API
 pub use self::display_map::{DisplayMap, WrappingIndent};
-pub(crate) use self::text_wrapper::LineLayout;
+pub(crate) use self::text_wrapper::{FontSpan, LineLayout};
 
 // Re-export FoldRange and extract_fold_ranges
 pub use folding::FoldRange;

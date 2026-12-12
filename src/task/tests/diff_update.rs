@@ -123,7 +123,7 @@ fn the_next_file_s_header_shows_and_fits_the_view(cx: &mut TestAppContext) {
     for _ in 0..3 {
         draw(cx);
     }
-    let stuck = |cx: &mut VisualTestContext| cx.update(|window, _| window.try_find("diff-sticky").is_some());
+    let stuck = |cx: &mut VisualTestContext| cx.update(|window, _| (0..3usize).any(|file| window.try_find(("diff-pinned-header", file)).is_some()));
     cx.update(|_, cx| {
         state.update(cx, |state, cx| {
             state.set_file_collapsed("a.txt", true, cx);

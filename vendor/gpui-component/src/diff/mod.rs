@@ -2,6 +2,7 @@
 //! Parse an externally supplied patch into [`DiffFile`]s, retain one
 //! [`DiffState`] for all of them in the owner, and build [`Diff`] during rendering.
 mod conflict;
+mod decoration;
 mod document;
 mod parser;
 #[cfg(test)]
@@ -11,7 +12,10 @@ mod selection;
 mod state;
 
 pub use conflict::{DiffConflict, DiffConflictResolution};
-pub use document::{DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffSide};
+pub use decoration::{DiffDecoration, DiffGutterMarker, DiffSpanHighlight};
+pub use document::{
+    DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffSide, DiffTextPosition,
+};
 pub use parser::{DiffParseError, DiffParseOptions};
 // ideae patch (diff-review)
 pub use presentation::{DiffDeclaration, DiffInlineUnit, DiffStructureSource};
@@ -20,11 +24,11 @@ pub use state::{DiffEvent, DiffExpansionLines, DiffState, FileMark, MoreContext}
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, App, Axis, ClickEvent, ClipboardItem, Context, ElementId, Entity, Focusable as _,
-    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, KeyBinding, ListOffset,
-    MouseButton, ParentElement as _, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, TextRun, Window, div, list, point,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, Axis, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity,
+    Focusable as _, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
+    ListOffset, ListState, MouseButton, ParentElement as _, Pixels, RenderOnce, SharedString,
+    Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, TextRun, Window, div, list,
+    point, prelude::FluentBuilder as _, px,
 };
 use gpui_base::TestSupportExt as _;
 use rust_i18n::t;
@@ -34,11 +38,12 @@ use crate::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Copy, SelectAll},
-    scroll::{ScrollableMask, Scrollbar},
+    scroll::{ScrollableMask, Scrollbar, ScrollbarMode},
     v_flex,
 };
 use actions::*;
 use conflict::ConflictPart;
+use decoration::{Decorations, GutterMarkers, SpanHighlights};
 use presentation::FilePresentation;
 use selection::{CodeText, SelectionLayer};
 // ideae patch (diff-review)
@@ -191,13 +196,17 @@ impl DiffAnnotation {
 
 type FileRenderer = Rc<dyn Fn(&DiffFile, &mut Window, &mut App) -> AnyElement>;
 type AnnotationRenderer = Rc<dyn Fn(&DiffAnnotation, &mut Window, &mut App) -> AnyElement>;
+type MarkerRenderer = Rc<dyn Fn(&DiffGutterMarker, &mut Window, &mut App) -> AnyElement>;
+type RangeHandler = Rc<dyn Fn(&DiffLineRange, &mut Window, &mut App)>;
+type ClickHandler = Rc<dyn Fn(&DiffLinePosition, &ClickEvent, &mut Window, &mut App)>;
+type HoverHandler = Rc<dyn Fn(Option<&DiffLinePosition>, &mut Window, &mut App)>;
+type TextHoverHandler =
+    Rc<dyn Fn(Option<&DiffTextPosition>, gpui::Modifiers, &mut Window, &mut App)>;
+type TextClickHandler = Rc<dyn Fn(&DiffTextPosition, &ClickEvent, &mut Window, &mut App) -> bool>;
 /// ideae patch: what a binary file shows in place of the notice, told whether
 /// the diff is side by side; None keeps the notice. Asked of a text file too,
 /// for what is shown under its header.
 type BinaryRenderer = Rc<dyn Fn(&DiffFile, bool, &mut Window, &mut App) -> Option<AnyElement>>;
-type RangeHandler = Rc<dyn Fn(&DiffLineRange, &mut Window, &mut App)>;
-type ClickHandler = Rc<dyn Fn(&DiffLinePosition, &ClickEvent, &mut Window, &mut App)>;
-type HoverHandler = Rc<dyn Fn(Option<&DiffLinePosition>, &mut Window, &mut App)>;
 type StatusRenderer = Rc<dyn Fn(&DiffFile, &mut Window, &mut App) -> Option<SharedString>>;
 type HunkRenderer = Rc<
     dyn Fn(&DiffFile, std::ops::Range<usize>, std::ops::Range<usize>, &mut Window, &mut App) -> Option<AnyElement>,
@@ -236,6 +245,7 @@ pub struct Diff {
     line_number: bool,
     syntax_highlight: bool,
     header_visible: bool,
+    sticky_header: bool,
     hover_highlight: DiffHoverHighlight,
     hunk_separator: DiffHunkSeparator,
     change_indicator: DiffChangeIndicator,
@@ -245,14 +255,24 @@ pub struct Diff {
     change_colors: Option<(Hsla, Hsla)>,
     change_fills: Option<(Hsla, Hsla)>,
     soft_wrap: bool,
-    code_font_size: Option<Pixels>,
+    horizontal_scrollbar_mode: Option<ScrollbarMode>,
+    split_ratio: f32,
     header: HeaderSlots,
     annotations: Rc<Annotations>,
     annotation_content: Option<AnnotationRenderer>,
+    decorations: Rc<Decorations>,
+    span_highlights: Rc<SpanHighlights>,
+    gutter_markers: Rc<GutterMarkers>,
+    gutter_marker_content: Option<MarkerRenderer>,
+    // ideae patch (diff-review)
+    code_font_size: Option<Pixels>,
     binary_content: Option<BinaryRenderer>,
     on_add_annotation: Option<RangeHandler>,
     on_line_click: Option<ClickHandler>,
     on_line_hover: Option<HoverHandler>,
+    on_text_hover: Option<TextHoverHandler>,
+    on_text_click: Option<TextClickHandler>,
+    text_cursor: Option<gpui::CursorStyle>,
 }
 
 fn file_renderer<F, E>(render: F) -> FileRenderer
@@ -271,6 +291,7 @@ impl Diff {
             line_number: true,
             syntax_highlight: true,
             header_visible: true,
+            sticky_header: true,
             hover_highlight: DiffHoverHighlight::default(),
             hunk_separator: DiffHunkSeparator::default(),
             change_indicator: DiffChangeIndicator::default(),
@@ -280,14 +301,23 @@ impl Diff {
             change_colors: None,
             change_fills: None,
             soft_wrap: false,
-            code_font_size: None,
+            horizontal_scrollbar_mode: None,
+            split_ratio: 0.5,
             header: HeaderSlots::default(),
             annotations: Rc::default(),
             annotation_content: None,
+            decorations: Rc::default(),
+            span_highlights: Rc::default(),
+            gutter_markers: Rc::default(),
+            gutter_marker_content: None,
+            code_font_size: None,
             binary_content: None,
             on_add_annotation: None,
             on_line_click: None,
             on_line_hover: None,
+            on_text_hover: None,
+            on_text_click: None,
+            text_cursor: None,
         }
     }
     /// Shows the original and modified line-number lanes. Default is true.
@@ -303,6 +333,12 @@ impl Diff {
     /// Shows a header above each file. Default is true.
     pub fn header_visible(mut self, visible: bool) -> Self {
         self.header_visible = visible;
+        self
+    }
+    /// Keeps the top file's header pinned over the list while its content
+    /// scrolls; the next file's header pushes it out. Default is true.
+    pub fn sticky_header(mut self, sticky: bool) -> Self {
+        self.sticky_header = sticky;
         self
     }
     /// Emphasizes the line, its number, or both under the pointer. Default is none.
@@ -355,6 +391,24 @@ impl Diff {
         self.code_font_size = Some(size);
         self
     }
+
+    /// When the horizontal scrollbar shows. Default follows the theme.
+    pub fn horizontal_scrollbar_mode(mut self, mode: ScrollbarMode) -> Self {
+        self.horizontal_scrollbar_mode = Some(mode);
+        self
+    }
+    /// Gives the original column this share of the width in split mode,
+    /// clamped to 0.1..=0.9. Default is 0.5. Without soft wrap, each column
+    /// keeps its share and clips its long lines, and the code of both columns
+    /// scrolls horizontally together.
+    pub fn split_ratio(mut self, ratio: f32) -> Self {
+        self.split_ratio = if ratio.is_finite() {
+            ratio.clamp(0.1, 0.9)
+        } else {
+            0.5
+        };
+        self
+    }
     /// Supplies annotations with stable identities and targets.
     ///
     /// Rows re-measure when annotations are added, removed or replaced, and
@@ -385,6 +439,45 @@ impl Diff {
     {
         self.annotation_content = Some(Rc::new(move |annotation, window, cx| {
             render(annotation, window, cx).into_any_element()
+        }));
+        self
+    }
+    /// Supplies line backgrounds that mark source ranges, such as diagnostics or
+    /// references, without changing the selection.
+    pub fn decorations(mut self, decorations: impl IntoIterator<Item = DiffDecoration>) -> Self {
+        self.decorations = Rc::new(Decorations::new(decorations));
+        self
+    }
+    /// Emphasizes character spans inside lines, such as search matches, over
+    /// decorations and inline emphasis.
+    pub fn span_highlights(
+        mut self,
+        highlights: impl IntoIterator<Item = DiffSpanHighlight>,
+    ) -> Self {
+        self.span_highlights = Rc::new(SpanHighlights::new(highlights));
+        self
+    }
+    /// Supplies markers for the marker lane, shown once both markers and
+    /// [`Self::render_gutter_marker`] are set.
+    ///
+    /// The lane holds one marker per line; when several target the same line,
+    /// the first supplied is shown.
+    pub fn gutter_markers(mut self, markers: impl IntoIterator<Item = DiffGutterMarker>) -> Self {
+        self.gutter_markers = Rc::new(GutterMarkers::new(markers));
+        self
+    }
+    /// Renders each gutter marker within a lane one row high and wide.
+    ///
+    /// Return a focusable control such as a small ghost button labeled with
+    /// [`DiffGutterMarker::label`], so the marker works with the pointer and
+    /// keyboard. Presses inside the lane do not start a selection.
+    pub fn render_gutter_marker<F, E>(mut self, render: F) -> Self
+    where
+        F: Fn(&DiffGutterMarker, &mut Window, &mut App) -> E + 'static,
+        E: IntoElement,
+    {
+        self.gutter_marker_content = Some(Rc::new(move |marker, window, cx| {
+            render(marker, window, cx).into_any_element()
         }));
         self
     }
@@ -514,6 +607,8 @@ impl Diff {
         self
     }
     /// Handles a click on a line's code, outside a text-selection drag.
+    /// A click that [`Self::on_text_click`] claims does not reach this
+    /// handler.
     pub fn on_line_click<F>(mut self, handler: F) -> Self
     where
         F: Fn(&DiffLinePosition, &ClickEvent, &mut Window, &mut App) + 'static,
@@ -527,6 +622,36 @@ impl Diff {
         F: Fn(Option<&DiffLinePosition>, &mut Window, &mut App) + 'static,
     {
         self.on_line_hover = Some(Rc::new(handler));
+        self
+    }
+    /// Reports the character under the pointer and the held modifiers, or
+    /// `None` when the pointer is over no source text. Fires as the pointer
+    /// moves and, while the diff has focus, when a modifier goes down or up
+    /// with the pointer at rest - so a link can light up on the key alone.
+    pub fn on_text_hover<F>(mut self, handler: F) -> Self
+    where
+        F: Fn(Option<&DiffTextPosition>, gpui::Modifiers, &mut Window, &mut App) + 'static,
+    {
+        self.on_text_hover = Some(Rc::new(handler));
+        self
+    }
+    /// Handles a click on a character of source text, outside a
+    /// text-selection drag. The text handler runs first and its return
+    /// value decides who wins: true claims the click and
+    /// [`Self::on_line_click`] is not called for it; false lets the click
+    /// fall through to the line handler. A click that lands on no
+    /// character goes to the line handler directly.
+    pub fn on_text_click<F>(mut self, handler: F) -> Self
+    where
+        F: Fn(&DiffTextPosition, &ClickEvent, &mut Window, &mut App) -> bool + 'static,
+    {
+        self.on_text_click = Some(Rc::new(handler));
+        self
+    }
+    /// The pointer shown over source text, such as a pointing hand while
+    /// the hovered span is a link.
+    pub fn text_cursor(mut self, cursor: gpui::CursorStyle) -> Self {
+        self.text_cursor = Some(cursor);
         self
     }
 }
@@ -570,13 +695,18 @@ fn render_diff(
     };
     let mode = state.mode();
     let soft_wrap = props.soft_wrap;
+    let horizontal_scrollbar_mode = props.horizontal_scrollbar_mode;
+    let marker_lane = !props.gutter_markers.is_empty() && props.gutter_marker_content.is_some();
+    let lane_width = if marker_lane { row_height } else { px(0.) };
     let layout = LayoutKey::new(
         rem,
         font_size,
         font_family.clone(),
         mode,
         props.line_number,
+        marker_lane,
         soft_wrap,
+        props.split_ratio,
     );
     if state.update_layout(layout, row_height) {
         // Wrapped rows take the viewport width instead of their longest line.
@@ -588,6 +718,7 @@ fn render_diff(
                 font_size,
                 &font_family,
                 gutter_width,
+                lane_width,
                 mode,
                 window,
                 cx,
@@ -596,11 +727,20 @@ fn render_diff(
         state.set_content_width(width);
     }
     state.sync_annotations(&props.annotations.items);
-    let content_width = state.content_width().max(state.viewport().width);
-    let column_width = if mode == DiffMode::Split {
-        content_width / 2.
+    let viewport_width = state.viewport().width;
+    let (content_width, column_width, modified_width, split_offset) = if mode == DiffMode::Split {
+        let original = viewport_width * props.split_ratio;
+        let modified = viewport_width * (1. - props.split_ratio);
+        let overflow = (state.content_width() / 2. - original.min(modified)).max(px(0.));
+        let offset = (!soft_wrap).then(|| {
+            (-state.horizontal_scroll().offset().x)
+                .max(px(0.))
+                .min(overflow)
+        });
+        (original + modified + overflow, original, modified, offset)
     } else {
-        content_width
+        let width = state.content_width().max(viewport_width);
+        (width, width, width, None)
     };
     let code = Rc::new(CodePresentation {
         files: state.files().to_vec(),
@@ -610,6 +750,8 @@ fn render_diff(
         column_width,
         // ideae patch (diff-review)
         viewport_width: state.viewport().width,
+        modified_width,
+        split_offset,
         font_size,
         row_height,
         gutter_width,
@@ -630,10 +772,17 @@ fn render_diff(
         header: props.header,
         annotations: props.annotations.clone(),
         annotation_content: props.annotation_content,
-        binary_content: props.binary_content,
+        binary_content: props.binary_content, // ideae patch (diff-review)
+        decorations: props.decorations,
+        span_highlights: props.span_highlights,
+        gutter_markers: props.gutter_markers,
+        gutter_marker_content: props.gutter_marker_content.filter(|_| marker_lane),
+        lane_width,
         on_add_annotation: props.on_add_annotation,
         on_line_click: props.on_line_click,
         on_line_hover: props.on_line_hover,
+        on_text_click: props.on_text_click,
+        text_cursor: props.text_cursor,
         selection: state.selection().clone(),
         selected_lines: state.selected_lines(),
         selected: state.selected_span(),
@@ -654,44 +803,55 @@ fn render_diff(
     let tail = (state.viewport().height - px(48.)).max(px(0.));
     let horizontal = state.horizontal_scroll().clone();
     let has_rows = !rows.is_empty();
-    // ideae patch: the header of the file under the top edge stays there
-    // while its changes scroll past.
-    let top = scrollbar.logical_scroll_top();
-    // ideae patch: once the next file's header has come up under it, that
-    // header shows itself instead: a file going out of view, a folded one
-    // above all, no longer hides the next one's.
-    let next_header_under = |file: usize| {
-        let next = state.header_row(file + 1)?;
-        Some(match (scrollbar.bounds_for_item(next), scrollbar.bounds_for_item(top.item_ix)) {
-            // A header's own height: its row may hold a picture too.
-            (Some(header), Some(first)) => header.top() - (first.top() + top.offset_in_item) < header.size.height.min(window.rem_size() * 2.5),
-            // Not measured yet, a file just folded: the next header right
-            // after the row at the top is that close.
-            _ => next == top.item_ix + 1,
+    // The header of the file whose content meets the viewport top stays
+    // pinned over the list, so a long file keeps its name and controls in
+    // view; the next file's header pushes it out.
+    let sticky_file = (props.sticky_header && props.header_visible && has_rows)
+        .then(|| {
+            pinned_file(
+                rows.as_slice(),
+                state.header_rows(),
+                scrollbar.logical_scroll_top(),
+            )
         })
-    };
-    // ideae patch: the room in a header's row above its band (the room between
-    // files): the header sticks once its band has reached the top, not while
-    // that band still shows under the one that sticks, the two overlapping.
-    let above_band = |file: usize| match state.file_frames() {
-        true => state.frames().get(file).map_or(px(0.), |frame| frame.gap),
-        false if file > 0 => window.rem_size(),
-        false => px(0.),
-    };
-    let sticky_file = rows
-        .get(top.item_ix)
-        .filter(|row| {
-            props.header_visible
-                && !(matches!(row, DisplayRow::File(_)) && top.offset_in_item <= above_band(row.file()))
-                && next_header_under(row.file()) != Some(true)
-        })
-        .map(|row| row.file());
-    let sticky = sticky_file.map(|file| {
-        // This runs inside the state's own update, where the header
-        // cannot read the state for itself.
-        let collapsed = state.is_file_collapsed(state.files()[file].path());
-        render_file_header(file, Some(collapsed), &code, window, cx)
-    });
+        .flatten()
+        // ideae patch (diff-review): framed, a folded file is its header alone and pins
+        // nothing, and the room above a header goes up before the header does.
+        .filter(|&file| {
+            let top = scrollbar.logical_scroll_top();
+            state.frames().get(file).filter(|_| state.file_frames()).is_none_or(|frame| {
+                !frame.collapsed && (top.item_ix != frame.header || top.offset_in_item > frame.gap)
+            })
+        });
+    let pinned = sticky_file.map(|file| {
+            let next_header = state.header_rows().get(file + 1).copied();
+            let slide = pinned_slide(next_header, state.pinned_bar_height(), &scrollbar);
+            let placement = HeaderPlacement { pinned: true, ..HeaderPlacement::resolve(state, code.files[file].path()) };
+            // The bar must be opaque over the rows it covers, with whatever
+            // background the application gave the Diff itself.
+            let background = if state.file_frames() {
+                // ideae patch (diff-review): framed, on the frames' ground.
+                cx.theme().muted.into()
+            } else {
+                props
+                    .style
+                    .background
+                    .clone()
+                    .unwrap_or_else(|| cx.theme().background.into())
+            };
+            let entity = cx.entity();
+            render_pinned_header(
+                file,
+                content_width,
+                slide,
+                placement,
+                background,
+                entity,
+                &code,
+                window,
+                cx,
+            )
+        });
     // ideae patch: the files' frames, drawn over the list where its rows are.
     let framed = state.file_frames() && has_rows;
     let frames = state.frames().clone();
@@ -727,46 +887,44 @@ fn render_diff(
                 // single-axis wheel remapping. The sibling mask owns X input.
                 .when(!soft_wrap, |this| this.overflow_x_hidden())
                 .track_scroll(&horizontal)
-                .child(gpui_base::ScrollBounce::new(
-                    "diff-bounce",
-                    &scrollbar,
-                    list(scrollbar.clone(), move |ix, window, cx| {
-                        let row = &rows[ix];
-                        div()
-                            .id(("diff-file", row.file()))
-                            .w_full()
-                            .child(render_row(row, code.clone(), window, cx))
-                            .into_any_element()
+                .child({
+                    // The bounce wrapper owns the wheel input for the list
+                    // (it claims the gesture in the capture phase and moves
+                    // the offset itself), so a wheel scroll reaches the owner
+                    // only as the render the wrapper asks for. Observers of
+                    // the state are told here, with [`DiffEvent::Scrolled`].
+                    let entity = cx.entity();
+                    gpui_base::ScrollBounce::new(
+                        "diff-bounce",
+                        &scrollbar,
+                        list(scrollbar.clone(), move |ix, window, cx| {
+                            let row = &rows[ix];
+                            div()
+                                .id(("diff-file", row.file()))
+                                .w_full()
+                                .child(render_row(row, code.clone(), window, cx))
+                                .into_any_element()
+                        })
+                        .w(content_width)
+                        .h_full()
+                        // ideae patch (diff-review): room past the end
+                        .pb(tail),
+                    )
+                    .on_scroll(move |_, cx| {
+                        entity.update(cx, |_, cx| cx.emit(DiffEvent::Scrolled));
                     })
-                    .w(content_width)
-                    // ideae patch (diff-review): room past the end
-                    .h_full()
-                    .pb(tail),
-                ))
+                })
+                .children(pinned)
                 .into_any_element(),
             scrollbar.clone(),
             horizontal.clone(),
             state.selection().clone(),
             state.geometry().clone(),
+            props.on_text_hover.clone(),
         ))
         .when(has_rows && !soft_wrap, |this| {
             this.child(
                 ScrollableMask::new(Axis::Horizontal, &horizontal).id("diff-horizontal-wheel"),
-            )
-        })
-        .when_some(sticky, |this, header| {
-            this.child(
-                div()
-                    .id("diff-sticky")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    // ideae patch: in a frame, short of the scrollbar's lane.
-                    .map(|this| if framed { this.right(SCROLLBAR_LANE) } else { this.right_0() })
-                    .bg(if framed { cx.theme().muted } else { cx.theme().background })
-                    .block_mouse_except_scroll()
-                    .child(header)
-                    .test_support(),
             )
         })
         // ideae patch: each file in a frame of its own, its sides where the
@@ -806,19 +964,20 @@ fn render_diff(
             )
         })
         .when(has_rows, |this| {
+            // ideae patch (diff-review): the thumb always shown over the files' marks
             let mode = (!file_marks.is_empty()).then_some(crate::scroll::ScrollbarMode::Always);
-            // ideae patch: at the view's right edge, in a layer as large as
-            // the view. The list is as wide as the longest line when lines do
-            // not wrap, and the scrollbar, at the list's edge, was out of sight.
             this.child(
                 div()
                     .absolute()
                     .inset_0()
                     .child(Scrollbar::vertical(&scrollbar).viewport_from_layout().when_some(mode, |bar, mode| bar.mode(mode))),
             )
-                .when(!soft_wrap, |this| {
-                    this.child(Scrollbar::horizontal(&horizontal))
-                })
+            .when(!soft_wrap, |this| {
+                this.child(
+                    Scrollbar::horizontal(&horizontal)
+                        .when_some(horizontal_scrollbar_mode, Scrollbar::mode),
+                )
+            })
         })
         // A line-number drag may finish anywhere, including outside the body.
         .on_mouse_up(
@@ -921,7 +1080,8 @@ fn render_diff(
             gpui::canvas(
                 {
                     let state = cx.entity();
-                    // ideae patch (diff-review)
+                    let sticky = props.sticky_header && props.header_visible;
+                    // ideae patch (diff-review): the relayout on the next frame
                     move |bounds, window, cx| {
                         let relayout = state.update(cx, |state, _| {
                             // Runs after the list's prepaint, which drops
@@ -933,9 +1093,9 @@ fn render_diff(
                                 px(0.)
                             } else {
                                 let painted = state.geometry().borrow().painted_width();
-                                code_width(painted, gutter_width, rem, mode)
+                                code_width(painted, gutter_width, lane_width, rem, mode)
                             };
-                            state.record_paint(bounds.size, painted) || rehinted
+                            state.record_paint(bounds.size, painted, sticky) || rehinted
                         });
                         // ideae patch: asked for during a draw, a redraw is
                         // dropped, and the new width waited for whatever drew
@@ -954,6 +1114,21 @@ fn render_diff(
         .test_support()
         .track_focus(&state.focus_handle(cx))
         .key_context("Diff")
+        // A key alone changes what the pointer is over: with it held, the
+        // word beneath may be a link. Heard only while the diff has focus.
+        .when_some(props.on_text_hover, |this, handler| {
+            let geometry = state.geometry().clone();
+            this.on_modifiers_changed(move |event, window, cx| {
+                // The borrow ends before the handler runs: it may repaint,
+                // which rebuilds the geometry.
+                let hover = geometry
+                    .borrow()
+                    .text_hover_after(window.mouse_position(), event.modifiers);
+                if let Some(hit) = hover {
+                    handler(hit.as_ref(), event.modifiers, window, cx);
+                }
+            })
+        })
         .role(gpui::accesskit::Role::Document)
         .aria_label(label);
     v_flex()
@@ -991,8 +1166,12 @@ struct CodePresentation {
     scrolled: Pixels,
     mode: DiffMode,
     content_width: Pixels,
+    /// The original column in split mode; the whole width in unified mode.
     column_width: Pixels,
     viewport_width: Pixels,
+    /// The modified column in split mode.
+    modified_width: Pixels,
+    split_offset: Option<Pixels>,
     font_size: Pixels,
     row_height: Pixels,
     gutter_width: Pixels,
@@ -1016,9 +1195,17 @@ struct CodePresentation {
     annotations: Rc<Annotations>,
     annotation_content: Option<AnnotationRenderer>,
     binary_content: Option<BinaryRenderer>,
+    decorations: Rc<Decorations>,
+    span_highlights: Rc<SpanHighlights>,
+    gutter_markers: Rc<GutterMarkers>,
+    /// Set only while the marker lane is shown.
+    gutter_marker_content: Option<MarkerRenderer>,
+    lane_width: Pixels,
     on_add_annotation: Option<RangeHandler>,
     on_line_click: Option<ClickHandler>,
     on_line_hover: Option<HoverHandler>,
+    on_text_click: Option<TextClickHandler>,
+    text_cursor: Option<gpui::CursorStyle>,
     selection: gpui_base::TextSelectionHandle,
     selected_lines: Option<DiffLineRange>,
     selected: Option<SelectedLines>,
@@ -1052,21 +1239,29 @@ impl CodePresentation {
 }
 
 /// Total row width for code of `width` in the current mode.
-fn code_width(width: Pixels, gutter_width: Pixels, rem: Pixels, mode: DiffMode) -> Pixels {
+fn code_width(
+    width: Pixels,
+    gutter_width: Pixels,
+    lane_width: Pixels,
+    rem: Pixels,
+    mode: DiffMode,
+) -> Pixels {
     if mode == DiffMode::Split {
-        (width + gutter_width + rem * 2.) * 2.
+        (width + gutter_width + lane_width + rem * 2.) * 2.
     } else {
-        width + gutter_width * 2. + rem * 2.
+        width + gutter_width * 2. + lane_width + rem * 2.
     }
 }
 
 /// Estimates content width from the lines widest in display cells, then
 /// shapes those candidates with the code font for resolved geometry.
+#[allow(clippy::too_many_arguments)]
 fn measure_code_width(
     files: &[DiffFile],
     font_size: Pixels,
     family: &SharedString,
     gutter_width: Pixels,
+    lane_width: Pixels,
     mode: DiffMode,
     window: &mut Window,
     cx: &App,
@@ -1117,7 +1312,7 @@ fn measure_code_width(
                 .width
         })
         .fold(px(0.), Pixels::max);
-    code_width(width, gutter_width, window.rem_size(), mode)
+    code_width(width, gutter_width, lane_width, window.rem_size(), mode)
 }
 
 fn render_row(
@@ -1127,7 +1322,7 @@ fn render_row(
     cx: &mut App,
 ) -> AnyElement {
     match row {
-        DisplayRow::File(file) => render_file_header(*file, None, &code, window, cx),
+        DisplayRow::File(file) => render_file_header(*file, &code, window, cx),
         DisplayRow::Notice(file) => {
             // ideae patch: a binary file the application can show.
             // As wide as the view, not as the widest line: unified rows are wider, and a picture centred in one goes off the right edge.
@@ -1153,6 +1348,9 @@ fn render_row(
                 h_flex()
                     .items_stretch()
                     .w_full()
+                    .when_some(code.split_offset, |this, offset| {
+                        this.relative().left(offset)
+                    })
                     .child(render_cell(
                         *file,
                         DiffSide::Original,
@@ -1662,9 +1860,6 @@ fn conflict_tint(part: Option<ConflictPart>, cx: &App) -> Hsla {
 
 fn render_file_header(
     file: usize,
-    // ideae patch: for the header that sticks to the top, whether its file
-    // is collapsed.
-    sticky: Option<bool>,
     code: &CodePresentation,
     window: &mut Window,
     cx: &mut App,
@@ -1674,13 +1869,128 @@ fn render_file_header(
             .children(file_annotations(file, code, window, cx))
             .into_any_element();
     }
+    let placement = HeaderPlacement::resolve(code.state.read(cx), code.files[file].path());
+    let document = &code.files[file];
+    // ideae patch (diff-review): a text file the application also shows drawn (an SVG's two versions), while it is open.
+    let shown = (!placement.collapsed && !document.is_binary())
+        .then(|| code.binary_content.clone())
+        .flatten()
+        .and_then(|render| render(document, code.mode == DiffMode::Split, window, cx));
+    // Only the row is observed; the pinned copy shares its id and would
+    // make the header ambiguous to test queries.
+    file_header_bar(file, code, placement, window, cx)
+        .children(file_annotations(file, code, window, cx))
+        .children(shown.map(|shown| div().w(code.viewport_width).child(shown)))
+        .test_support()
+        .into_any_element()
+}
+
+/// What the header bar reads from the diff state, resolved by the caller: the
+/// bar renders both inside the list, where the state entity is readable, and
+/// inside the state's own render pass, where reading the entity would panic.
+#[derive(Clone, Copy)]
+struct HeaderPlacement {
+    /// Cancels the horizontal strip's offset so the bar stays in the viewport.
+    pin: Pixels,
+    viewport: Pixels,
+    collapsed: bool,
+    /// ideae patch (diff-review): the copy pinned over the list, not the row.
+    pinned: bool,
+}
+
+impl HeaderPlacement {
+    fn resolve(state: &DiffState, path: &str) -> Self {
+        Self {
+            pin: -state.horizontal_scroll().offset().x,
+            viewport: state.viewport().width,
+            collapsed: state.is_file_collapsed(path),
+            pinned: false,
+        }
+    }
+}
+
+/// The file whose header is pinned over the viewport: the owner of the row at
+/// the viewport top, once its own header row has scrolled out above it.
+fn pinned_file(rows: &[DisplayRow], header_rows: &[usize], top: ListOffset) -> Option<usize> {
+    let file = rows.get(top.item_ix)?.file();
+    let header_ix = *header_rows.get(file)?;
+    (top.item_ix > header_ix || top.offset_in_item > px(0.)).then_some(file)
+}
+
+/// How far the next file's header has pushed the pinned bar up and out. The
+/// push spans the bar's own painted height, not the header row's, which the
+/// file's annotation cards can stretch far below the bar; until a bar has
+/// been painted the pinned bar swaps without the slide.
+fn pinned_slide(next_header: Option<usize>, bar: Option<Pixels>, list: &ListState) -> Pixels {
+    let (Some(bounds), Some(bar)) = (next_header.and_then(|ix| list.bounds_for_item(ix)), bar)
+    else {
+        return px(0.);
+    };
+    let gap = bounds.top() - list.viewport_bounds().top();
+    if gap < bar { gap - bar } else { px(0.) }
+}
+
+/// The pinned copy of `file`'s header bar, without the file's annotation
+/// cards.
+#[allow(clippy::too_many_arguments)]
+fn render_pinned_header(
+    file: usize,
+    strip_width: Pixels,
+    slide: Pixels,
+    placement: HeaderPlacement,
+    background: gpui::Fill,
+    state: Entity<DiffState>,
+    code: &Rc<CodePresentation>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    // The clip box spans the strip and hides the part the slide pushes above
+    // the viewport; without it the bar would paint over whatever sits there.
+    div()
+        .id(("diff-pinned-header", file))
+        .absolute()
+        .top_0()
+        .left_0()
+        .w(strip_width)
+        .overflow_hidden()
+        .child(
+            file_header_bar(file, code, placement, window, cx)
+                .mt(slide)
+                .bg(background)
+                .child(
+                    // The slide and the scroll clearance span the bar's
+                    // painted height, which only the frame knows.
+                    gpui::canvas(
+                        move |bounds, _, cx| {
+                            state.update(cx, |state, _| {
+                                state.record_pinned_bar(bounds.size.height);
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                ),
+        )
+        // ideae patch (diff-review): found by tests, by its own id.
+        .test_support()
+        .into_any_element()
+}
+
+/// The header strip shared between a file's header row and its pinned copy;
+/// the row appends the file's annotation cards, the pinned copy must not
+/// repeat them.
+fn file_header_bar(
+    file: usize,
+    code: &CodePresentation,
+    placement: HeaderPlacement,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
     let document = &code.files[file];
     let foreground = cx.theme().muted_foreground;
     let border = cx.theme().border;
-    let (sticky, collapsed) = match sticky {
-        Some(collapsed) => (true, collapsed),
-        None => (false, code.state.read(cx).is_file_collapsed(document.path())),
-    };
+    let collapsed = placement.collapsed;
     let content = if let Some(render) = &code.header.content {
         render(document, window, cx)
     } else {
@@ -1752,17 +2062,31 @@ fn render_file_header(
     };
     let state = code.state.clone();
     let name = document.path().clone();
+    // The row lives inside the horizontally scrolled strip, but the header
+    // and the file's annotations must never leave the viewport: they take
+    // the viewport's width and cancel the strip's offset. Before the first
+    // paint the viewport is unknown; the row's own width stands in.
+    let pin = placement.pin;
+    let viewport = placement.viewport;
     v_flex()
         .id("file-header")
-        // ideae patch: in the list, as wide as the view, not as the widest
-        // line: its counts, status and the application's buttons stay in it.
-        .w_full()
-        .when(!sticky && code.viewport_width > px(0.), |this| this.max_w(code.viewport_width - if code.framed { SCROLLBAR_LANE } else { px(0.) }))
-        // ideae patch: framed, the room its frame says above it (a folded file's lower), its header on a band of
+        // ideae patch (diff-review): framed, short of the scrollbar's lane.
+        .map(|this| {
+            let lane = if code.framed { SCROLLBAR_LANE } else { px(0.) };
+            if viewport > px(0.) {
+                this.w(viewport - lane).ml(pin)
+            } else {
+                this.w_full()
+            }
+        })
+        // ideae patch (diff-review): framed, the room its frame says above it (a folded file's lower), its header on a band of
         // its own, the step of every head of Air: a project's, a card's; the line under it as faint as the frame's.
         .map(|this| match code.frames.get(file).filter(|_| code.framed) {
-            Some(frame) => this.when(!sticky, |this| this.pt(frame.gap).ml(code.scrolled)),
-            None => this.when(file > 0 && !sticky, |this| this.border_t_1()).border_b_1().border_color(border),
+            Some(frame) => this.when(!placement.pinned, |this| this.pt(frame.gap)),
+            None => this
+                .when(file > 0 && !placement.pinned, |this| this.border_t_1())
+                .border_b_1()
+                .border_color(border),
         })
         .child(
             h_flex()
@@ -1802,14 +2126,6 @@ fn render_file_header(
                 )
                 .child(div().flex_1().min_w_0().child(content)),
         )
-        .when(!sticky, |this| this.children(file_annotations(file, code, window, cx)))
-        // ideae patch: a text file the application also shows drawn (an SVG's two versions), while it is open.
-        .when(!sticky && !collapsed && !document.is_binary(), |this| {
-            let shown = code.binary_content.clone().and_then(|render| render(document, code.mode == DiffMode::Split, window, cx));
-            this.children(shown.map(|shown| div().w(code.viewport_width).child(shown)))
-        })
-        .test_support()
-        .into_any_element()
 }
 
 fn file_annotations(
@@ -1825,7 +2141,9 @@ fn file_annotations(
         .get(path)
         .cloned()
         .unwrap_or_default();
-    annotation_elements(&ixs, code, window, cx)
+    // No placement: file cards already sit inside the pinned header bar,
+    // which takes the viewport's width and cancels the offset itself.
+    annotation_elements(&ixs, code, None, window, cx)
 }
 
 /// Summarizes a file without source rows: binary, metadata-only or empty.
@@ -1950,7 +2268,11 @@ fn render_cell(
     cx: &mut App,
 ) -> AnyElement {
     let cell = v_flex()
-        .w(code.column_width)
+        .w(if side == DiffSide::Original {
+            code.column_width
+        } else {
+            code.modified_width
+        })
         .min_w_0()
         .flex_shrink_0()
         .when(side == DiffSide::Original, |this| {
@@ -1978,6 +2300,7 @@ fn render_cell(
         changed,
         code.clone(),
         [Some((side, Some(ix))), None],
+        window,
         cx,
     ))
     .children(line_extras(
@@ -2051,6 +2374,7 @@ fn render_unified_cell(
             changed,
             code.clone(),
             gutters,
+            window,
             cx,
         ))
         .children(extras)
@@ -2098,6 +2422,33 @@ fn line_highlights(
                 ..Default::default()
             },
         ));
+    }
+    // Supplied last so a span's fill and text color win over syntax, inline
+    // emphasis and the selected-line fill; a live text selection is layered
+    // later still, in CodeText.
+    if let Some(spans) = code.span_highlights.at(&code.position(file, side, ix)) {
+        for span in spans {
+            let range = line.display_range(span.span());
+            if range.is_empty() {
+                continue;
+            }
+            highlights.push((
+                range,
+                HighlightStyle {
+                    background_color: Some(
+                        span.background()
+                            .unwrap_or_else(|| cx.theme().warning.opacity(0.5)),
+                    ),
+                    color: span.foreground(),
+                    underline: span.is_underlined().then(|| gpui::UnderlineStyle {
+                        thickness: px(1.),
+                        color: span.foreground(),
+                        wavy: false,
+                    }),
+                    ..Default::default()
+                },
+            ));
+        }
     }
     highlights
 }
@@ -2156,6 +2507,7 @@ fn add_annotation_button(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn code_line(
     file: usize,
     side: DiffSide,
@@ -2163,6 +2515,7 @@ fn code_line(
     changed: bool,
     code: Rc<CodePresentation>,
     gutters: [Option<(DiffSide, Option<usize>)>; 2],
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let document = &code.files[file];
@@ -2221,6 +2574,9 @@ fn code_line(
     } else {
         source_line.chunk_ranges().collect()
     };
+    let split_offset = code
+        .split_offset
+        .filter(|_| code.mode == DiffMode::Split && !document.is_single_column());
     // A block container gives wrapped text a definite width to break at.
     let text = div()
         .map(|this| {
@@ -2271,8 +2627,107 @@ fn code_line(
         code.hover_highlight,
         DiffHoverHighlight::Line | DiffHoverHighlight::Both
     );
-    let add_button =
-        add_annotation_button(file, side, ix, gutters_width + code.rem / 2., &code, cx);
+    let add_button = add_annotation_button(
+        file,
+        side,
+        ix,
+        gutters_width + code.lane_width + code.rem / 2.,
+        &code,
+        cx,
+    );
+    // Unified rows of unchanged lines carry both sides; either may be targeted.
+    let positions: Vec<_> = gutters
+        .iter()
+        .flatten()
+        .filter_map(|(side, ix)| ix.map(|ix| code.position(file, *side, ix)))
+        .collect();
+    let decoration = positions
+        .iter()
+        .find_map(|position| code.decorations.at(position))
+        .filter(|_| !selected)
+        .map(|decoration| {
+            decoration
+                .background()
+                .unwrap_or_else(|| cx.theme().warning.opacity(0.2))
+        });
+    let marker_lane = code.gutter_marker_content.clone().map(|render| {
+        let marker = positions
+            .iter()
+            .find_map(|position| code.gutter_markers.at(position));
+        div()
+            .id("marker-lane")
+            .flex_shrink_0()
+            .size(code.row_height)
+            .flex()
+            .items_center()
+            .justify_center()
+            // Keep presses on a marker from starting a text or line selection.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when_some(marker, |this, marker| {
+                this.child(render(marker, window, cx))
+            })
+    });
+    let source = div()
+        .id("source")
+        .test_support()
+        .map(|this| {
+            if code.soft_wrap {
+                this.flex_1().min_w_0()
+            } else {
+                this.flex_shrink_0()
+            }
+        })
+        .when_some(split_offset, |this, offset| this.relative().left(-offset))
+        // A `Label` node is named by its value, not its label.
+        .role(gpui::accesskit::Role::Label)
+        .aria_value(source_line.text().clone())
+        .aria_description(
+            t!(
+                if changed {
+                    if side == DiffSide::Original {
+                        "Diff.RemovedLine"
+                    } else {
+                        "Diff.AddedLine"
+                    }
+                } else {
+                    "Diff.SourceLine"
+                },
+                side = side_label(text_side),
+                line = position.line()
+            )
+            .to_string(),
+        )
+        .when_some(code.text_cursor, |this, cursor| this.cursor(cursor))
+        .when(
+            code.on_line_click.is_some() || code.on_text_click.is_some(),
+            |this| {
+                let position = position.clone();
+                let line_click = code.on_line_click.clone();
+                let text_click = code.on_text_click.clone();
+                let geometry = code.geometry.clone();
+                this.on_click(move |event, window, cx| {
+                    // A drag selects text; only a stationary press is a click.
+                    if let ClickEvent::Mouse(mouse) = event {
+                        let moved = mouse.up.position - mouse.down.position;
+                        if moved.x.abs() > px(3.) || moved.y.abs() > px(3.) {
+                            return;
+                        }
+                        // The borrow ends before the handler runs: it
+                        // may repaint, which rebuilds the geometry.
+                        let hit = geometry.borrow().text_at(mouse.up.position);
+                        if let (Some(handler), Some(hit)) = (&text_click, hit)
+                            && handler(&hit, event, window, cx)
+                        {
+                            return;
+                        }
+                    }
+                    if let Some(handler) = &line_click {
+                        handler(&position, event, window, cx)
+                    }
+                })
+            },
+        )
+        .child(text);
     h_flex()
         .id("line-row")
         .group("diff-line")
@@ -2307,6 +2762,10 @@ fn code_line(
                     .bg(fill.opacity(code.change_tint)),
             )
         })
+        // An overlay, so the change background shows through a translucent fill.
+        .when_some(decoration, |this, background| {
+            this.child(div().absolute().inset_0().bg(background))
+        })
         .when(selected, |this| this.bg(cx.theme().selection))
         // ideae patch: the change at hand, a bar at the row's left edge.
         .when(code.is_current(file, side, ix), |this| {
@@ -2337,51 +2796,22 @@ fn code_line(
                     .map(|(side, ix)| render_gutter(file, side, ix, &code, cx)),
             )
         })
+        .children(marker_lane)
         .child(indicator)
-        .child(
-            div()
-                .id("source")
-                .test_support()
-                .map(|this| {
-                    if code.soft_wrap {
-                        this.flex_1().min_w_0()
-                    } else {
-                        this.flex_shrink_0()
-                    }
-                })
-                .role(gpui::accesskit::Role::Label)
-                .aria_label(source_line.text().clone())
-                .aria_description(
-                    t!(
-                        if changed {
-                            if side == DiffSide::Original {
-                                "Diff.RemovedLine"
-                            } else {
-                                "Diff.AddedLine"
-                            }
-                        } else {
-                            "Diff.SourceLine"
-                        },
-                        side = side_label(text_side),
-                        line = position.line()
-                    )
-                    .to_string(),
+        .map(|this| {
+            if split_offset.is_some() {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(source),
                 )
-                .when_some(code.on_line_click.clone(), |this, handler| {
-                    let position = position.clone();
-                    this.on_click(move |event, window, cx| {
-                        // A drag selects text; only a stationary press is a click.
-                        if let ClickEvent::Mouse(mouse) = event {
-                            let moved = mouse.up.position - mouse.down.position;
-                            if moved.x.abs() > px(3.) || moved.y.abs() > px(3.) {
-                                return;
-                            }
-                        }
-                        handler(&position, event, window, cx)
-                    })
-                })
-                .child(text),
-        )
+            } else {
+                this.child(source)
+            }
+        })
         .children(add_button)
         .into_any_element()
 }
@@ -2437,12 +2867,39 @@ fn line_annotations(
         .get(&position)
         .cloned()
         .unwrap_or_default();
-    annotation_elements(&ixs, code, window, cx)
+    annotation_elements(&ixs, code, CardPlacement::resolve(code, cx), window, cx)
+}
+
+/// Keeps a line's annotation cards in the viewport, as [`HeaderPlacement`]
+/// does for the header bar: in unified mode the row strip is as wide as the
+/// longest line, and a full-width card would stretch with it and scroll
+/// sideways. `None` while nothing scrolls sideways, or before the viewport
+/// is measured; the card then fills its container.
+#[derive(Clone, Copy)]
+struct CardPlacement {
+    /// Cancels the horizontal strip's offset so the card stays in the viewport.
+    pin: Pixels,
+    viewport: Pixels,
+}
+
+impl CardPlacement {
+    fn resolve(code: &CodePresentation, cx: &App) -> Option<Self> {
+        if code.mode != DiffMode::Unified || code.soft_wrap {
+            return None;
+        }
+        let state = code.state.read(cx);
+        let viewport = state.viewport().width;
+        (viewport > px(0.)).then(|| Self {
+            pin: -state.horizontal_scroll().offset().x,
+            viewport,
+        })
+    }
 }
 
 fn annotation_elements(
     ixs: &[usize],
     code: &CodePresentation,
+    placement: Option<CardPlacement>,
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<AnyElement> {
@@ -2460,8 +2917,11 @@ fn annotation_elements(
             let in_view = code.viewport_width / if code.mode == DiffMode::Split { 2. } else { 1. };
             div()
                 .id(annotation.id.clone())
-                .w_full()
-                .when(slim && in_view > px(0.), |row| row.max_w(in_view))
+                .map(|this| match placement {
+                    Some(placement) => this.w(placement.viewport).ml(placement.pin),
+                    // ideae patch (diff-review): a change's row of buttons as wide as its column's share of the view
+                    None => this.w_full().when(slim && in_view > px(0.), |row| row.max_w(in_view)),
+                })
                 .px_3()
                 .when(!slim, |row| {
                     row.py_3()
@@ -2495,9 +2955,13 @@ fn has_line_ending_change(
 #[cfg(test)]
 mod copy_tests;
 #[cfg(test)]
+mod decoration_tests;
+#[cfg(test)]
 mod header_tests;
 #[cfg(test)]
 mod newline_tests;
+#[cfg(test)]
+mod pointer_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]

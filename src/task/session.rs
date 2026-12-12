@@ -379,7 +379,7 @@ impl TaskView {
                 lsp.completion_provider = predict;
                 lsp.code_action_providers.clear();
                 lsp.semantic_tokens_provider = None;
-                lsp.inlay_hints_provider = None;
+                lsp.inlay_hint_provider = None;
             }
             if lsp.definition_provider.is_none() {
                 lsp.definition_provider = Some(search);

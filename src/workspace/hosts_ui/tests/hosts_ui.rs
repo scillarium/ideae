@@ -224,10 +224,13 @@ exec cat >> '{pwds}.told'
     // Only a link beyond a first host leaves a socket of its own on that host (the window's, reached through it).
     let ssh_dir = home.join(".ssh");
     let through = || std::fs::read_dir(&ssh_dir).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().ends_with("-mcp-via.sock"));
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(vec![PathBuf::from(&url)], Some(Some(agent.clone())), None, window, cx))).expect("a test window")
+        {
+            let (url, agent) = (url.clone(), agent.clone());
+            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Workspace::new(vec![PathBuf::from(&url)], Some(Some(agent)), None, window, cx)))
+        }
     });
     let main = crate::hosts::join(host, &repo);
     // Its commands allowed, as the trust dialog would.
@@ -667,10 +670,11 @@ exec cat >> '{pwds}.told'
     workspace.update(cx, |w, cx| w.save(cx));
     cx.update_window(handle.into(), |_, window, _| window.remove_window()).unwrap();
     cx.run_until_parked();
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = gpui_kit::Bounds { origin: gpui_kit::Point::default(), size: gpui_kit::size(gpui_kit::px(1300.), gpui_kit::px(800.)) };
         let options = gpui_kit::WindowOptions { window_bounds: Some(gpui_kit::WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(Some(agent.clone())), None, window, cx))).expect("a test window")
+        let agent = agent.clone();
+        gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(Some(agent)), None, window, cx)))
     });
     let _ = handle;
     until(cx, "the machine's own name of its main thread, after a start again", &|cx| workspace.update(cx, |w, _| w.entry_mut(&main).is_some_and(|t| t.title == "Main at the desk")));

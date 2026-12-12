@@ -8,10 +8,10 @@ use gpui_kit::{AppContext as _, Bounds, Entity, Keystroke, Point, TestAppContext
 fn chat(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<ChatView>) {
     cx.update(gpui_kit::init);
     // In the app's root, its key bindings and all (Tab moves the focus).
-    cx.update(|cx| {
+    crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(900.), px(700.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| ChatView::unlinked("t".into(), HostSpec::default(), WeakEntity::new_invalid(), window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| ChatView::unlinked("t".into(), HostSpec::default(), WeakEntity::new_invalid(), window, cx)))
     })
 }
 

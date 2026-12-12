@@ -940,7 +940,7 @@ fn main() {
                         WindowBounds::Windowed(bounds)
                     }
                 })
-                .unwrap_or_else(|| WindowBounds::centered(size(px(1500.), px(920.)), cx));
+                .unwrap_or_else(|| WindowBounds::centered(None, size(px(1500.), px(920.)), cx));
             let requested = match window_bounds {
                 WindowBounds::Windowed(b) => Some(b.origin),
                 _ => None,
@@ -956,7 +956,7 @@ fn main() {
             };
             // Before the window, which tells the shell where its menus are.
             global_menu::start(cx);
-            gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| {
                     let mut workspace = Workspace::with_state(saved, repos, agent, appearance, window, cx);
                     workspace.placed_at(requested);
@@ -969,7 +969,7 @@ fn main() {
                     workspace
                 })
             })
-            .expect("failed to open window");
+            .detach_and_log_err(cx);
             menu::make_bar(cx);
             if !behind {
                 cx.activate(true);

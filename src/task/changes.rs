@@ -510,7 +510,7 @@ impl ChangesView {
         });
         let folds = [("fold-all", "Collapse all", super::FOLD_MARKS[0], true, "Every file to its header"), ("unfold-all", "Expand all", super::FOLD_MARKS[1], false, "Every file open, those viewed too")].map(|(id, label, mark, folded, tip)| {
             super::marked_button(Button::new(id).small().ghost(), label, mark, tip, cx).on_click(cx.listener(move |this, _, _, cx| {
-                this.diff.update(cx, |d, cx| d.set_all_collapsed(folded, cx));
+                this.diff.update(cx, |d, cx| d.set_all_files_collapsed(folded, cx));
             }))
         });
         let all_viewed = {

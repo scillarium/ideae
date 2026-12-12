@@ -28,26 +28,23 @@ type Sent = Rc<RefCell<Vec<TaskCommand>>>;
 fn open(cx: &mut TestAppContext, shown: Shown, collapsed: bool) -> (gpui_kit::AnyWindowHandle, Entity<AppMenuBar>, Sent) {
     cx.update(gpui_kit::init);
     let sent: Sent = Rc::default();
-    cx.update(|cx| {
+    let (window, root) = crate::testing::open_window(cx, |cx| {
         let kept = sent.clone();
         cx.on_action(move |a: &OnTask, _| kept.borrow_mut().push(a.0));
         let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        let mut bar = None;
-        let window = gpui_kit::open_window(options, cx, |window, cx| {
+        gpui_kit::open_window(options, cx, move |window, cx| {
             let made = AppMenuBar::with_source(Rc::new(move |_, _| super::menus(shown.clone()).into_iter().map(Menu::owned).collect()), window, cx);
             made.update(cx, |b, cx| b.set_collapsed(collapsed, cx));
-            bar = Some(made.clone());
             cx.new(|cx| {
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
                 Root { bar: made, focus }
             })
         })
-        .expect("a test window")
-        .0;
-        (window, bar.unwrap(), sent)
-    })
+    });
+    let bar = cx.read(|cx| root.read(cx).bar.clone());
+    (window, bar, sent)
 }
 
 fn task() -> InHand {

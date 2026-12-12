@@ -401,7 +401,7 @@ impl Platform for Scaled {
     fn show_system_notification(&self, notification: SystemNotification) {
         self.0.show_system_notification(notification)
     }
-    fn dismiss_system_notification(&self, tag: &str) {
+    fn dismiss_system_notification(&self, tag: &str) -> Task<()> {
         self.0.dismiss_system_notification(tag)
     }
     fn on_system_notification_response(&self, callback: Box<dyn FnMut(SystemNotificationResponse)>) {

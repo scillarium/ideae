@@ -59,10 +59,10 @@ fn a_group_draws_in_the_sidebar_and_on_its_screen(cx: &mut TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     cx.update(|cx| {
         workspace.update(cx, |w, _| {
@@ -234,11 +234,11 @@ fn two_variants_from_the_prompt_to_the_one_kept(cx: &mut TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
         // No agent in the tasks: their terminals are plain shells.
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     let step = |cx: &mut TestAppContext, act: &mut dyn FnMut(&mut Workspace, &mut gpui_kit::Window, &mut gpui_kit::Context<Workspace>)| {
         cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| act(w, window, cx))).unwrap();
@@ -614,18 +614,21 @@ fn the_tasks_of_the_last_run_come_back_after_the_one_in_view(cx: &mut TestAppCon
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        let opened = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window");
-        // Before anything else runs: as the first frame finds it.
-        opened.1.update(cx, |w, cx| {
-            assert_eq!(w.active.as_deref(), Some(other.as_path()));
-            let loaded: Vec<bool> = w.projects[0].tasks.iter().map(|t| t.live.view.is_some()).collect();
-            assert_eq!((loaded, w.restoring.clone()), (vec![false, true], vec![repo.clone()]), "the one in view, the other to come");
-            assert!(w.snapshot(cx).projects[0].tasks.iter().all(|t| t.open), "a save now keeps both open");
-        });
-        opened
+        let (other, repo) = (other.clone(), repo.clone());
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx));
+            // Before anything else runs: as the first frame finds it.
+            workspace.update(cx, |w, cx| {
+                assert_eq!(w.active.as_deref(), Some(other.as_path()));
+                let loaded: Vec<bool> = w.projects[0].tasks.iter().map(|t| t.live.view.is_some()).collect();
+                assert_eq!((loaded, w.restoring.clone()), (vec![false, true], vec![repo.clone()]), "the one in view, the other to come");
+                assert!(w.snapshot(cx).projects[0].tasks.iter().all(|t| t.open), "a save now keeps both open");
+            });
+            workspace
+        })
     });
     cx.run_until_parked();
     workspace.update(cx, |w, _| {

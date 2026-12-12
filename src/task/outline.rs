@@ -179,8 +179,8 @@ fn declarations(language: &'static str, text: &str) -> Vec<Entry> {
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(&query, tree.root_node(), text.as_bytes());
     while let Some(found_match) = matches.next() {
-        let mut parts: Vec<Node> = found_match.captures.iter().filter(|c| Some(c.index) == name_ix).map(|c| c.node).collect();
-        let Some(item) = found_match.captures.iter().find(|c| Some(c.index) != name_ix && !names[c.index as usize].starts_with('_')) else { continue };
+        let mut parts: Vec<Node> = found_match.captures().iter().filter(|c| Some(c.index) == name_ix).map(|c| c.node).collect();
+        let Some(item) = found_match.captures().iter().find(|c| Some(c.index) != name_ix && !names[c.index as usize].starts_with('_')) else { continue };
         parts.sort_by_key(Node::start_byte);
         parts.dedup_by_key(|n| n.id());
         let mut name = parts.iter().filter_map(|n| text.get(n.byte_range())).map(clean_name).collect::<Vec<_>>().join(" ");

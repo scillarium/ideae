@@ -10,7 +10,7 @@ use gpui::{App, Font, Pixels};
 use ropey::Rope;
 
 use super::fold_map::FoldMap;
-use super::text_wrapper::{LineItem, TextWrapper, WrapDisplayPoint, WrappingIndent};
+use super::text_wrapper::{FontSpan, LineItem, TextWrapper, WrapDisplayPoint, WrappingIndent};
 use super::{BufferPoint, WrapPoint};
 use crate::input::RopeExt;
 
@@ -108,8 +108,12 @@ impl WrapMap {
         cx: &mut App,
     ) {
         self.wrapper.adjust_inline_metrics(range, new_text.len());
-        // ideae patch (inlays)
-        self.wrapper.inlays.edit(range, new_text.len());
+        self.wrapper.adjust_font_spans(range, new_text.len());
+        // Before the first layout the font is still the window default; layout shapes it all.
+        if !self.wrapper.is_prepared() {
+            self.wrapper.set_default_text(changed_text);
+            return;
+        }
         self.wrapper.update(changed_text, range, new_text, cx);
     }
 
@@ -120,6 +124,10 @@ impl WrapMap {
         cx: &mut App,
     ) {
         self.wrapper.set_inline_metrics(metrics, cx);
+    }
+
+    pub(super) fn set_font_spans(&mut self, spans: std::rc::Rc<[FontSpan]>, cx: &mut App) {
+        self.wrapper.set_font_spans(spans, cx);
     }
 
     pub(super) fn on_layout_changed(&mut self, wrap_width: Option<Pixels>, cx: &mut App) {
@@ -136,6 +144,11 @@ impl WrapMap {
         self.wrapper.set_tab_size(tab_size, cx)
     }
 
+    /// See [`super::DisplayMap::prepare_wrap_width`].
+    pub(super) fn prepare_wrap_width(&mut self, wrap_width: Pixels) {
+        self.wrapper.prepare_wrap_width(wrap_width);
+    }
+
     /// Set font parameters
     pub(super) fn set_font(&mut self, font: Font, font_size: Pixels, cx: &mut App) {
         self.wrapper.set_font(font, font_size, cx);
@@ -150,21 +163,6 @@ impl WrapMap {
     pub(super) fn set_text(&mut self, text: &Rope, cx: &mut App) {
         self.wrapper.set_default_text(text);
         self.wrapper.prepare_if_need(text, cx);
-    }
-
-    pub(super) fn clear_inlays(&mut self) {
-        self.wrapper.inlays = Default::default();
-    }
-
-    /// ideae patch: see [`TextWrapper::set_inlays`].
-    pub(super) fn set_inlays(
-        &mut self,
-        key: &gpui::SharedString,
-        range: Option<Range<usize>>,
-        inlays: Vec<super::Inlay>,
-        cx: &mut App,
-    ) -> bool {
-        self.wrapper.set_inlays(key, range, inlays, cx)
     }
 
     /// Get access to the underlying wrapper (for rendering/hit-testing)

@@ -48,6 +48,7 @@ fn retained_highlight_ranges(
     merged
 }
 
+use crate::beyond_window::{ExtendBeyondWindow as _, beyond_window_area};
 use crate::{
     ActiveTheme, IndexPath, Selectable, ThemeStyled as _, actions, h_flex,
     input::{
@@ -455,12 +456,12 @@ impl Render for CompletionMenu {
             self.editor.clone(),
             move |anchor, window, cx| {
                 // `anchor` is in window coordinates, from the current frame.
-                // ideae patch: the window's size where things in it are laid out, as its pointer's places are, at any interface text (ideae's src/ui_scale.rs); its bounds are the system's.
-                let max_width = configured_max.min(window.viewport_size().width - anchor.x);
+                // ideae patch (viewport-size): the window's size where things in it are laid out, as its pointer's places are, at any interface text (ideae's src/ui_scale.rs).
+                let right = beyond_window_area(window)
+                    .map_or(window.viewport_size().width, |area| area.right());
+                let max_width = configured_max.min(right - anchor.x);
                 let vertical_layout =
-                    anchor.x + configured_max + POPOVER_GAP + configured_max + POPOVER_GAP
-                        // ideae patch: the window's size where things in it are laid out, as its pointer's places are, at any interface text (ideae's src/ui_scale.rs); its bounds are the system's.
-                        > window.viewport_size().width;
+                    anchor.x + configured_max + POPOVER_GAP + configured_max + POPOVER_GAP > right;
 
                 let selected_documentation = list
                     .read(cx)
@@ -487,8 +488,8 @@ impl Render for CompletionMenu {
                     )
                     .when_some(selected_documentation, |this, documentation| {
                         let mut doc = match documentation {
-                            lsp_types::Documentation::String(s) => s.clone(),
-                            lsp_types::Documentation::MarkupContent(mc) => mc.value.clone(),
+                            lsp_types::Documentation::String(s) => s,
+                            lsp_types::Documentation::MarkupContent(mc) => mc.value,
                         };
                         if vertical_layout {
                             doc = doc.split("\n").next().unwrap_or_default().to_string();
@@ -516,6 +517,8 @@ impl Render for CompletionMenu {
                     .into_any_element()
             },
         ))
+        .with_priority(gpui_base::POPUP_PRIORITY)
+        .extend_beyond_window()
         .into_any_element()
     }
 }

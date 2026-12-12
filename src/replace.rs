@@ -884,11 +884,12 @@ mod tests {
             fs::create_dir_all(&root).unwrap();
             fs::write(root.join("a.txt"), "old one\nold two\n").unwrap();
             fs::write(root.join("b.txt"), "the old\n").unwrap();
-            let handle = cx.update(|cx| {
+            let handle = crate::testing::open_window(cx, |cx| {
                 let bounds = Bounds { origin: Point::default(), size: size(px(1200.), px(800.)) };
                 let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-                gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Empty)).expect("a test window").0
-            });
+                gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Empty))
+            })
+            .0;
             let view = cx
                 .update_window(handle, |_, window, cx| {
                     let view = cx.new(|cx| ReplaceView::new(root.clone(), WeakEntity::new_invalid(), window, cx));

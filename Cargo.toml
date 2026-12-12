@@ -20,14 +20,15 @@ flate2 = "1"
 gpui-cn = { version = "0.9.0", features = ["ghostty", "jetbrains-mono"] }
 # The pty and its shell's setup without a window: what the daemon runs.
 cn-pty = { path = "vendor/cn-pty" }
-gpui-kit = { version = "0.8.1", features = ["tree-sitter-languages"] }
+# GPUI Fast alone: gpui-kit's default engine, gpui-pre (upstream GPUI), is not built.
+gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "tree-sitter-languages"] }
 grep-matcher = "0.1.9"
 grep-regex = "0.1.14"
 grep-searcher = "0.1.17"
 ignore = "0.4.34"
 globset = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "ico", "gif", "webp", "bmp"] }
-resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 lsp-types = { version = "0.97", features = ["proposed"] }
 mysql = { version = "28", default-features = false, features = ["minimal-rust", "rustls-tls-ring"] }
@@ -58,7 +59,7 @@ tar = { version = "0.4", default-features = false }
 zstd = { version = "0.13", default-features = false }
 toml = "0.8"
 toml_edit = "0.22"
-tree-sitter = "0.26"
+tree-sitter = "0.27"
 tree-sitter-batch = "0.11"
 tree-sitter-c = "0.24"
 tree-sitter-containerfile = "0.9"
@@ -96,7 +97,7 @@ futures = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The global menu (src/global_menu.rs): where a window's menus are, told to the shell.
-gpui-fast-linux = "0.1.12"
+gpui-fast-linux = "0.1.22"
 zbus = "5"
 async-io = "2"
 futures-lite = "2"
@@ -111,7 +112,7 @@ libc = "0.2.191"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The menu bar's items are told their state when a menu opens (vendored, see [patch]).
-gpui-fast-macos = "0.1.12"
+gpui-fast-macos = "0.1.22"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSMenu", "NSMenuItem", "NSImage", "NSWindow", "NSPanel"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDictionary", "NSString", "NSData", "NSUserDefaults", "NSValue", "NSBundle", "NSError"] }
@@ -155,15 +156,16 @@ opt-level = 1
 # differs from it says `ideae patch` (most with the patch's name in parentheses); the
 # patches are listed here by name above their crate.
 [patch.crates-io]
-# gpui-component 0.8.1
+# gpui-component 0.13.0
 #   diff-review: the diff view for review: file frames, marks on the scrollbar, viewed files,
 #     more context above and below, the tail past the last change, declarations, a binary
 #     renderer, change tints, code_font_size, header status, test files, the current change,
-#     the file at the top, files updated by key, collapse all, scroll_to_line_in_view (a third
-#     down), scroll_by, the sticky header, room past the end (diff/*).
-#   highlight-cache: one compiled query per language for every editor, a bounded style cache
-#     per range (highlighter/highlighter.rs).
-#   more-languages: C#, CMake, GraphQL and Proto highlights (languages.rs, languages/*/).
+#     the file at the top, files updated by key, scroll_to_line_in_view (a third down),
+#     scroll_by, room past the end; 0.13's pinned header framed: a folded file pins nothing,
+#     the room above a header goes up first (diff/*).
+#   highlight-cache: one compiled query per language for every editor and injection, kept
+#     across highlighters (highlighter/highlighter.rs).
+#   more-languages: GraphQL highlights, Swift's locals (languages.rs, languages/*/).
 #   legacy-captures: older capture names (@conditional, @field…) take the themes' colors
 #     (registry.rs).
 #   text-folds: folds of region markers, comment runs, and indentation where no grammar reads
@@ -174,7 +176,6 @@ opt-level = 1
 #     selection does not dismiss it (notification.rs).
 #   viewport-size: popovers, menus and the window border measure viewport_size(), which the
 #     interface scale makes smaller than bounds() (src/ui_scale.rs).
-#   hover-ctrl-click: Ctrl/Cmd+click goes to the definition while a hover shows.
 #   completion-menu, code-action-menu: names keep their room, label_details shown; a menu as
 #     wide as its longest title.
 #   inspector-utf8: the inspector's lookup at a char boundary (panicked on non-ASCII).
@@ -182,24 +183,25 @@ opt-level = 1
 #   input-color: a field's text is not muted with its row (input/input.rs).
 #   re-exports: gpui-base's patched APIs, re-exported (input/mod.rs, lib.rs).
 #   root: dialogs_watch (a dialog up, told while an action dispatches), WindowFontFeatures for
-#     the whole window, focus not taken back from what took it (root.rs, lib.rs).
+#     the whole window (root.rs, lib.rs).
 #   app-menu-bar: menus asked of a source as each opens, behind a ☰ while collapsed, not
-#     refocusing away from a dialog (menu/app_menu_bar.rs, menu/mod.rs).
-#   context-menu-open: any_open, whether a context menu is up (menu/context_menu.rs).
-#   popup-menu: on_action_chosen, 16px icons (menu/popup_menu.rs).
+#     refocusing away from a dialog, a window without the root (menu/app_menu_bar.rs, menu/mod.rs).
+#   context-menu-open: any_open, whether a context menu is up, counted by each menu's set_open
+#     (menu/context_menu.rs).
+#   popup-menu: on_action_chosen, 16px icons where none is given (menu/popup_menu.rs).
 #   native-menu-off: context menus drawn by us, not as NSMenu or Win32 popups (native_menu/).
 #   resizable-grip: a grip for resize handles (resizable.rs).
-#   settings: ↺ beside a field, after_set, Page::titles, group titles, a page starts at its top
-#     (setting/*).
+#   settings: ↺ beside a field, after_set, Page::titles, group titles, a page starts at its top,
+#     opened at a group scrolled to it (setting/*).
 #   tabs: tab heights, chip insets, TabBar::line(color), gaps (tab/*).
 #   table-cells: cell ranges selected and copied, row headers, a cell's context menu (table/*).
 #   title-bar: 24px high, traffic lights at y=5, 34px buttons, a row that shrinks.
-#   tree-menu: a tree's context menu built in Context<PopupMenu>, for submenus (tree.rs).
 #   window-border: no 20px client-side shadow inset, no 1px border (window_border.rs).
 #   locales: editor menu labels in sentence case (locales/ui.yml).
-#   resvg: Windows' resvg 0.46, as everything else here, not a second 0.45 tree (Cargo.toml).
 gpui-component = { path = "vendor/gpui-component" }
-# gpui-cn 0.9.0
+# gpui-cn 0.9.0, on gpui-kit 0.13 (no release of it is)
+#   kit-0.13: the theme's tokens set field by field (non-exhaustive in 0.13), a glyph's place
+#     rebuilt (ShapedGlyphs), no IntoElement of its own (theme/*, terminal/element.rs).
 #   trim: only the terminal, its theme and gpui-cn's layer of each window's root; the other
 #     components, their tests and the webview left out (lib.rs, Cargo.toml).
 #   cn-pty: the pty, process table and shell setup moved to vendor/cn-pty, which builds
@@ -214,19 +216,20 @@ gpui-component = { path = "vendor/gpui-component" }
 #   trackpad: mouse reports per whole line scrolled; a wheel's notch is one.
 #   stream: back-pressure and the foreground program of a daemon's stream (terminal/stream.rs).
 gpui-cn = { path = "vendor/gpui-cn" }
-# gpui-base 0.8.1
+# gpui-base 0.13.0
 #   gutter-notes: notes left of the numbers (blame) with hover and click, bookmarked lines
-#     that follow edits (input/base/gutter.rs, state.rs, element.rs, layout.rs).
-#   line-marks: change bars at the gutter's edge and on the scrollbar, their tooltip and click.
+#     that follow edits, drawn as 0.13's gutter icons (input/base/gutter.rs, state.rs, element.rs).
+#   change-marks: 0.13's gutter decorations (what changed since the commit) take the pointer:
+#     a hand, a tooltip, a click told as GutterEvent::Change (input/base/element.rs).
 #   jump-to-position: a jump lands a third down unless already in view (reveal_at).
-#   hover-hit-test: the hover and Ctrl+click hit-test with the scroll offset.
 #   searchable-actions: Search/Replace handled only by a searchable input, so the menu bar's
 #     Find items are grey in a plain field.
 #   sticky-scopes: the declarations the top line is in, drawn over the text, clickable.
 #   numbers-hidden: line numbers hidden, the gutter kept.
-#   inlays: text between characters: keyed sets, style, background, click, wrapping, tab stops
-#     (input/base/inlays.rs, display_map/inlay_map.rs and the wrapping code).
-#   lsp-inlay-hints: a language server's inlay hints shown as inlays (editor/lsp/inlay_hints.rs).
+#   inlays-styled: 0.13's inlays set by key beside the server's, with a color, background and
+#     margin, an id told when clicked, found again after edits (editor/lsp/inlay_hints.rs,
+#     input/base/inlays.rs, inline_line.rs).
+#   inlay-refresh: the server's hints asked again at the next draw (refresh_inlay_hints).
 #   edit-prediction: a prediction that edits elsewhere than the cursor, in place of
 #     inline_completion (editor/lsp/edit_prediction.rs, completions.rs).
 #   completion-fixes: Tab takes the item, a snippet as text, the typed word replaced, a stale
@@ -244,9 +247,8 @@ gpui-cn = { path = "vendor/gpui-cn" }
 #   streamed-text: a streamed text's selection and marks cut with str::get (text/node.rs).
 #   data-urls: a data: image decoded also when a resolver is set (text/node.rs).
 #   scroll-sync: scroll_to_source / source_at_top for a preview beside its editor (text/state.rs).
-#   link-buttons: a link follows only the left or middle button (text/*).
 gpui-base = { path = "vendor/gpui-base" }
-# gpui-fast-linux 0.1.12
+# gpui-fast-linux 0.1.22
 #   first-commit: the first Wayland commit waits for maximize/fullscreen, so a window opened
 #     maximized is placed by the compositor and restores to that place (wayland/window.rs).
 #   global-menu: gtk_shell1 and the _GTK_* properties tell GNOME Shell where the app's D-Bus
@@ -260,14 +262,13 @@ gpui-fast-linux = { path = "vendor/gpui-fast-linux" }
 #     system with no X11 starts the app without it (x11/ffi.rs, Cargo.toml).
 #   quiet: #![allow(warnings)]. trim: examples, CI files and evdev left out.
 xkbcommon = { path = "vendor/xkbcommon" }
-# gpui-fast-macos 0.1.12
+# gpui-fast-macos 0.1.22
 #   menu-tags: set_menus keeps an action's tag when it is listed already (the list grew at every
-#     call); a tag is its action's index plus one, so AppKit's own items (tag 0) are no action's.
+#     call); a tag is its action's index plus one, so AppKit's own items (tag 0) are no action's
+#     (platform.rs, fast/menu.rs and its tests).
 #   menu-hooks: set_menu_hooks, each item's state, title and check mark told when its menu
 #     opens (menuNeedsUpdate, validateMenuItem), so menus are made once.
 #   menu-chosen: on_menu_item_chosen, an item chosen with the pointer, not by its keys.
-#   menu-lock: handle_menu_item and validate_menu_item hold the platform lock one field access
-#     at a time (0.1.22's fix of gpui-kit#3938: an item not in the action table hung the app).
 #   no-untitled: no Open panel at a reopen (applicationShouldOpenUntitledFile).
 #   ime-scale: the IME's rects by the interface scale (src/ui_scale.rs).
 gpui-fast-macos = { path = "vendor/gpui-fast-macos" }
@@ -278,7 +279,7 @@ mermaid-rs-renderer = { path = "vendor/mermaid-rs-renderer" }
 
 [dev-dependencies]
 ctor = "1"
-gpui-kit = { version = "0.8.1", features = ["test-support"] }
+gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "test-support"] }
 
 [build-dependencies]
 cc = "1"

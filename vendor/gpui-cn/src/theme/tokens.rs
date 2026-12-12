@@ -741,25 +741,27 @@ impl ThemeTokens {
             config.accent
         };
 
-        let colors = ColorTokens {
-            background: surface,
-            foreground,
-            surface: card,
-            surface_foreground: foreground,
-            primary,
-            primary_foreground,
-            secondary: soft,
-            secondary_foreground: foreground,
-            muted: soft,
-            muted_foreground,
-            accent: soft,
-            accent_foreground: foreground,
-            destructive: config.semantic.destructive,
-            destructive_foreground,
-            border,
-            input,
-            ring: config.accent,
-            selection: config.accent.alpha(0.3),
+        let colors = {
+            let mut made = ColorTokens::default();
+            made.background = surface;
+            made.foreground = foreground;
+            made.surface = card;
+            made.surface_foreground = foreground;
+            made.primary = primary;
+            made.primary_foreground = primary_foreground;
+            made.secondary = soft;
+            made.secondary_foreground = foreground;
+            made.muted = soft;
+            made.muted_foreground = muted_foreground;
+            made.accent = soft;
+            made.accent_foreground = foreground;
+            made.destructive = config.semantic.destructive;
+            made.destructive_foreground = destructive_foreground;
+            made.border = border;
+            made.input = input;
+            made.ring = config.accent;
+            made.selection = config.accent.alpha(0.3);
+            made
         };
 
         let typography = typography(config, metrics);
@@ -767,28 +769,35 @@ impl ThemeTokens {
         // On touch the text takes the sizes of Apple's Human Interface
         // Guidelines: body 17pt for controls and rows, headline 17pt
         // semibold, and title 1 at 28pt.
-        let text_control = TextStyleToken {
-            size: px(if metrics.touch { 17. } else { 13. } * factor),
-            line_height: px(if metrics.touch { 22. } else { 16. } * factor),
-            weight: FontWeight::NORMAL,
+        let text_control = {
+            let mut made = TextStyleToken::default();
+            made.size = px(if metrics.touch { 17. } else { 13. } * factor);
+            made.line_height = px(if metrics.touch { 22. } else { 16. } * factor);
+            made.weight = FontWeight::NORMAL;
+            made
         };
-        let text_textarea = TextStyleToken {
-            line_height: px(if metrics.touch { 22. } else { 18.5 } * factor),
-            ..text_control
+        let text_textarea = {
+            let mut made = text_control;
+            made.line_height = px(if metrics.touch { 22. } else { 18.5 } * factor);
+            made
         };
-        let text_heading = TextStyleToken {
-            size: px(if metrics.touch { 17. } else { 15. } * factor),
-            line_height: px(22. * factor),
-            weight: if metrics.touch {
+        let text_heading = {
+            let mut made = TextStyleToken::default();
+            made.size = px(if metrics.touch { 17. } else { 15. } * factor);
+            made.line_height = px(22. * factor);
+            made.weight = if metrics.touch {
                 FontWeight::SEMIBOLD
             } else {
                 FontWeight::MEDIUM
-            },
+            };
+            made
         };
-        let text_title = TextStyleToken {
-            size: px(if metrics.touch { 28. } else { 24. } * factor),
-            line_height: px(if metrics.touch { 34. } else { 32. } * factor),
-            weight: FontWeight::SEMIBOLD,
+        let text_title = {
+            let mut made = TextStyleToken::default();
+            made.size = px(if metrics.touch { 28. } else { 24. } * factor);
+            made.line_height = px(if metrics.touch { 34. } else { 32. } * factor);
+            made.weight = FontWeight::SEMIBOLD;
+            made
         };
         let shadow = ShadowTokens::elevations(if dark {
             gpui_kit::black().alpha(0.4)
@@ -799,12 +808,14 @@ impl ThemeTokens {
         Self {
             appearance,
             touch: metrics.touch,
-            base: SemanticThemeTokens {
-                colors,
-                radius: radius_scale(metrics.radius),
-                spacing: SpacingTokens::default(),
-                typography,
-                shadow,
+            base: {
+                let mut made = SemanticThemeTokens::default();
+                made.colors = colors;
+                made.radius = radius_scale(metrics.radius);
+                made.spacing = SpacingTokens::default();
+                made.typography = typography;
+                made.shadow = shadow;
+                made
             },
             selected,
             link,
@@ -994,13 +1005,15 @@ impl ThemeTokens {
 
 /// The shadcn radius scale from one base value.
 fn radius_scale(radius: Pixels) -> RadiusTokens {
-    RadiusTokens {
-        none: px(0.),
-        sm: radius * 0.6,
-        md: radius * 0.8,
-        lg: radius,
-        xl: radius * 1.4,
-        full: px(9999.),
+    {
+        let mut made = RadiusTokens::default();
+        made.none = px(0.);
+        made.sm = radius * 0.6;
+        made.md = radius * 0.8;
+        made.lg = radius;
+        made.xl = radius * 1.4;
+        made.full = px(9999.);
+        made
     }
 }
 
@@ -1008,25 +1021,31 @@ fn radius_scale(radius: Pixels) -> RadiusTokens {
 fn typography(config: &ThemeConfig, metrics: Metrics) -> TypographyTokens {
     let defaults = TypographyTokens::default();
     let factor = f32::from(metrics.ui_font_size) / BASE_FONT_SIZE;
-    let scale = |token: TextStyleToken| TextStyleToken {
-        size: token.size * factor,
-        line_height: token.line_height * factor,
-        weight: token.weight,
+    let scale = |token: TextStyleToken| {
+        let mut made = TextStyleToken::default();
+        made.size = token.size * factor;
+        made.line_height = token.line_height * factor;
+        made.weight = token.weight;
+        made
     };
     let code_factor = f32::from(metrics.code_font_size) / f32::from(defaults.mono_md.size);
-    TypographyTokens {
-        sans: config.fonts.ui.clone().unwrap_or(defaults.sans),
-        mono: config.fonts.code.clone().unwrap_or(defaults.mono),
-        xs: scale(defaults.xs),
-        sm: scale(defaults.sm),
-        md: scale(defaults.md),
-        lg: scale(defaults.lg),
-        xl: scale(defaults.xl),
-        mono_md: TextStyleToken {
-            size: metrics.code_font_size,
-            line_height: defaults.mono_md.line_height * code_factor,
-            weight: defaults.mono_md.weight,
-        },
+    {
+        let mut made = TypographyTokens::default();
+        made.sans = config.fonts.ui.clone().unwrap_or(defaults.sans);
+        made.mono = config.fonts.code.clone().unwrap_or(defaults.mono);
+        made.xs = scale(defaults.xs);
+        made.sm = scale(defaults.sm);
+        made.md = scale(defaults.md);
+        made.lg = scale(defaults.lg);
+        made.xl = scale(defaults.xl);
+        made.mono_md = {
+            let mut made = TextStyleToken::default();
+            made.size = metrics.code_font_size;
+            made.line_height = defaults.mono_md.line_height * code_factor;
+            made.weight = defaults.mono_md.weight;
+            made
+        };
+        made
     }
 }
 

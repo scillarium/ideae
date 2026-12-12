@@ -286,6 +286,7 @@ impl TaskView {
             _theme,
             blame_due: false,
             _marks: Task::ready(()),
+            change_marks: None,
             change_runs: Rc::default(),
             change_popup: None,
             pr_threads: self.pr_threads.shown.clone(),
@@ -628,7 +629,7 @@ impl TaskView {
             lsp.completion_provider = Some(completions);
             lsp.code_action_providers = vec![bridge.clone()];
             lsp.semantic_tokens_provider = Some(bridge.clone());
-            lsp.inlay_hints_provider = Some(bridge.clone());
+            lsp.inlay_hint_provider = Some(bridge.clone());
             lsp.definition_provider = Some(UsagesAtDeclaration::wrap(bridge, &this_path));
             lsp.show_document = Some(show_document_handler(task, this_path));
             cx.notify();

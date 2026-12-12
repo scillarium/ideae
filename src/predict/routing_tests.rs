@@ -69,19 +69,15 @@ struct Test {
 impl Test {
     fn new(cx: &mut TestAppContext, text: &str) -> Self {
         cx.update(gpui_kit::init);
-        let mut editor = None;
-        let handle = cx.update(|cx| {
+        let (handle, host) = crate::testing::open_window(cx, |cx| {
             let bounds = Bounds { origin: Point::default(), size: size(px(800.), px(400.)) };
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 let state = cx.new(|cx| EditorState::new(window, cx).language("rust"));
-                editor = Some(state.clone());
                 cx.new(|_| Host(state))
             })
-            .expect("a test window")
-            .0
         });
-        let editor = editor.unwrap();
+        let editor = cx.read(|cx| host.read(cx).0.clone());
         let fake = Rc::new(Fake::default());
         let test = Test { handle, editor: editor.clone(), fake: fake.clone() };
         test.with(cx, |window, cx| {
@@ -173,7 +169,7 @@ impl Test {
 
     /// The prediction's inlays: offset and text.
     fn marks(&self, cx: &mut TestAppContext) -> Vec<(usize, String)> {
-        cx.read(|cx| self.editor.read(cx).inlays().map(|i| (i.offset, i.text.to_string())).collect())
+        cx.read(|cx| self.editor.read(cx).inlays().map(|i| (i.offset(), i.label().to_string())).collect())
     }
 
     fn text(&self, cx: &mut TestAppContext) -> String {
