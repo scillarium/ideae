@@ -1,3 +1,5 @@
+use instant::{Duration, Instant};
+
 use super::auto_close::AutoClosedPairs;
 use crate::input::change::Change;
 
@@ -85,6 +87,8 @@ pub(crate) struct UndoManager {
     coalescing_boundary: bool,
     /// ideae patch: the text of every transaction, undo and redo.
     bytes: usize,
+    last_changed_at: Option<Instant>,
+    group_interval: Option<Duration>,
 }
 
 impl UndoManager {
@@ -99,7 +103,13 @@ impl UndoManager {
             coalescing_boundary: false,
             // ideae patch (undo-bytes)
             bytes: 0,
+            last_changed_at: None,
+            group_interval: None,
         }
+    }
+
+    pub(super) fn set_group_interval(&mut self, interval: Duration) {
+        self.group_interval = Some(interval);
     }
 
     /// The intent requested for the next recorded change, taken by the edit
@@ -204,7 +214,12 @@ impl UndoManager {
         // ideae patch (undo-bytes)
         self.bytes -= self.redo_transactions.iter().map(|t| t.bytes).sum::<usize>();
         self.redo_transactions.clear();
+        let group_interval_elapsed = self.group_interval.is_some_and(|interval| {
+            self.last_changed_at
+                .is_some_and(|last_changed_at| last_changed_at.elapsed() > interval)
+        });
         let can_coalesce = !self.coalescing_boundary
+            && !group_interval_elapsed
             && intent != EditIntent::Atomic
             && self.undo_transactions.last().is_some_and(|previous| {
                 previous.intent == intent
@@ -212,6 +227,7 @@ impl UndoManager {
                     && previous.recorded_changes + changes.len() <= MAX_CHANGES_PER_TRANSACTION
                     && is_adjacent_batch(intent, previous.trailing_batch(), &changes)
             });
+        self.last_changed_at = Some(Instant::now());
 
         if can_coalesce {
             let previous = self
@@ -378,6 +394,7 @@ impl UndoManager {
         self.pending = None;
         self.pending_intent = None;
         self.coalescing_boundary = false;
+        self.last_changed_at = None;
     }
 
     pub(super) fn undo(&mut self) -> Option<Replay> {
@@ -390,6 +407,7 @@ impl UndoManager {
         };
         self.redo_transactions.push(transaction);
         self.coalescing_boundary = true;
+        self.last_changed_at = None;
         Some(replay)
     }
 
@@ -403,6 +421,7 @@ impl UndoManager {
         };
         self.undo_transactions.push(transaction);
         self.coalescing_boundary = true;
+        self.last_changed_at = None;
         Some(replay)
     }
 
@@ -521,6 +540,30 @@ mod tests {
 
         // The run is kept as one insertion, so undo replays a single change.
         assert_eq!(manager.undo().unwrap().changes, [typing_change(0, "ab")]);
+        assert!(manager.undo().is_none());
+    }
+
+    #[test]
+    fn group_interval_coalesces_typing_within_the_interval() {
+        let mut manager = UndoManager::new();
+        manager.set_group_interval(Duration::from_secs(60));
+        manager.record_transaction(typing_change(0, "a"), EditIntent::Typing);
+        manager.record_transaction(typing_change(1, "b"), EditIntent::Typing);
+
+        assert_eq!(manager.undo().unwrap().changes, [typing_change(0, "ab")]);
+        assert!(manager.undo().is_none());
+    }
+
+    #[test]
+    fn typing_after_the_group_interval_starts_a_new_transaction() {
+        let mut manager = UndoManager::new();
+        manager.set_group_interval(Duration::from_secs(1));
+        manager.record_transaction(typing_change(0, "a"), EditIntent::Typing);
+        manager.last_changed_at = Some(Instant::now() - Duration::from_secs(2));
+        manager.record_transaction(typing_change(1, "b"), EditIntent::Typing);
+
+        assert_eq!(manager.undo().unwrap().changes, [typing_change(1, "b")]);
+        assert_eq!(manager.undo().unwrap().changes, [typing_change(0, "a")]);
         assert!(manager.undo().is_none());
     }
 

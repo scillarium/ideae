@@ -356,7 +356,7 @@ pub fn fold_buttons(diff: &Entity<DiffState>, prefix: &'static str, cx: &App) ->
     [("collapse-all", "Collapse all", FOLD_MARKS[0], true, "Every file to its header"), ("expand-all", "Expand all", FOLD_MARKS[1], false, "Every file open")].map(|(id, label, mark, folded, tip)| {
         let diff = diff.clone();
         marked_button(Button::new(SharedString::from(format!("{prefix}-{id}"))).small().ghost(), label, mark, tip, cx).on_click(move |_, _, cx| {
-            diff.update(cx, |d, cx| d.set_all_collapsed(folded, cx));
+            diff.update(cx, |d, cx| d.set_all_files_collapsed(folded, cx));
         })
     })
 }

@@ -28,10 +28,10 @@ fn a_start_that_finds_both_changed_opens_and_tells(cx: &mut gpui_kit::TestAppCon
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (_handle, workspace) = cx.update(|cx| {
+    let (_handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     cx.run_until_parked();
     workspace.update(cx, |w, _| assert_eq!(w.projects[0].tasks[0].title, "Another window's", "the store's"));
@@ -66,10 +66,10 @@ fn what_another_window_changed_shows_here(cx: &mut gpui_kit::TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     cx.run_until_parked();
     let at = |name: &str| dir.join(name);

@@ -940,7 +940,7 @@ fn main() {
                         WindowBounds::Windowed(bounds)
                     }
                 })
-                .unwrap_or_else(|| WindowBounds::centered(size(px(1500.), px(920.)), cx));
+                .unwrap_or_else(|| WindowBounds::centered(None, size(px(1500.), px(920.)), cx));
             let requested = match window_bounds {
                 WindowBounds::Windowed(b) => Some(b.origin),
                 _ => None,
@@ -956,7 +956,7 @@ fn main() {
             };
             // Before the window, which tells the shell where its menus are.
             global_menu::start(cx);
-            gpui_kit::open_window(options, cx, |window, cx| {
+            let opening = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| {
                     let mut workspace = Workspace::with_state(saved, repos, agent, appearance, window, cx);
                     workspace.placed_at(requested);
@@ -968,12 +968,21 @@ fn main() {
                     }
                     workspace
                 })
+            });
+            // The window opens on the app's next turn: its menu bar is made for it then.
+            cx.spawn(async move |cx| match opening.await {
+                Ok(_) => cx.update(|cx| {
+                    menu::make_bar(cx);
+                    if !behind {
+                        cx.activate(true);
+                    }
+                }),
+                Err(error) => {
+                    eprintln!("ideae: the window did not open: {error:#}");
+                    cx.update(|cx| cx.quit())
+                }
             })
-            .expect("failed to open window");
-            menu::make_bar(cx);
-            if !behind {
-                cx.activate(true);
-            }
+            .detach();
             // A quit signal (logout, kill) goes the same way as Exit.
             let signalled = procs::quit_signalled();
             cx.spawn(async move |cx| {

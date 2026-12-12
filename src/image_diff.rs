@@ -402,16 +402,15 @@ mod tests {
         assert_eq!(files[0].is_binary(), !svg, "{patch}");
         cx.update(gpui_kit::init);
         let root = dir.clone();
-        let handle = cx.update(|cx| {
+        let handle = crate::testing::open_window(cx, |cx| {
             let bounds = Bounds { origin: Point::default(), size: size(px(900.), px(600.)) };
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-            gpui_kit::open_window(options, cx, |_, cx| {
+            gpui_kit::open_window(options, cx, move |_, cx| {
                 let state = cx.new(|cx| gpui_kit::component::diff::DiffState::new(files, cx).with_mode(mode));
                 cx.new(|_| Host(state, root))
             })
-            .expect("a test window")
-            .0
-        });
+        })
+        .0;
         let frame = |cx: &mut gpui_kit::TestAppContext| cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
         frame(cx);
         for _ in 0..50 {

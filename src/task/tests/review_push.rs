@@ -28,10 +28,10 @@ fn a_push_from_a_review_asks_first(cx: &mut TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
     cx.run_until_parked();
@@ -78,10 +78,10 @@ fn a_rebase_ends_a_discard_s_undo(cx: &mut TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
     cx.run_until_parked();
@@ -134,10 +134,10 @@ fn a_review_comment_is_added_from_the_keyboard(cx: &mut TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
     cx.run_until_parked();
@@ -219,10 +219,10 @@ fn more_lines_above_a_change_are_shown_when_asked(cx: &mut TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
     cx.run_until_parked();
@@ -301,10 +301,10 @@ fn show_in_files_brings_the_files_panel(cx: &mut TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1700.), px(1000.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
     cx.run_until_parked();
@@ -352,10 +352,10 @@ fn a_viewed_file_s_mark_is_of_its_own_color(cx: &mut TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
     cx.run_until_parked();
@@ -422,10 +422,10 @@ fn a_file_link_opens_in_the_editor(cx: &mut TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
     cx.run_until_parked();
@@ -485,10 +485,10 @@ fn a_review_s_language_servers_start_before_a_file(cx: &mut TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
     let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
@@ -552,10 +552,10 @@ fn an_agent_s_change_is_shown_from_the_branch_s_diff(cx: &mut TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
     cx.run_until_parked();
@@ -610,10 +610,10 @@ fn what_came_since_a_review_is_shown_apart(cx: &mut TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
     cx.run_until_parked();
@@ -699,10 +699,10 @@ fn a_review_opens_with_its_changes(cx: &mut TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
     cx.run_until_parked();
@@ -759,10 +759,10 @@ fn air_draws_the_changes_tab_in_front(cx: &mut TestAppContext) {
         gpui_cn::init(cx);
         crate::theme::init(cx);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
     cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
     cx.run_until_parked();

@@ -20,18 +20,10 @@ impl gpui_kit::Render for Tab {
 }
 
 fn let_go(cx: &mut TestAppContext, strong: bool) -> bool {
-    let (handle, tab) = cx.update(|cx| {
+    let (handle, tab) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1200.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        let mut tab = None;
-        let handle = gpui_kit::open_window(options, cx, |_, cx| {
-            let t = cx.new(|_| Tab(None, strong));
-            tab = Some(t.clone());
-            t
-        })
-        .expect("a test window")
-        .0;
-        (handle, tab.unwrap())
+        gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| Tab(None, strong)))
     });
     let weak = cx
         .update_window(handle, |_, window, cx| {
@@ -68,18 +60,10 @@ fn a_closed_file_s_editor_is_let_go_of(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn an_unseen_editor_s_tree_is_parsed_again_when_drawn(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (handle, tab) = cx.update(|cx| {
+    let (handle, tab) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1200.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        let mut tab = None;
-        let handle = gpui_kit::open_window(options, cx, |_, cx| {
-            let t = cx.new(|_| Tab(None, false));
-            tab = Some(t.clone());
-            t
-        })
-        .expect("a test window")
-        .0;
-        (handle, tab.unwrap())
+        gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| Tab(None, false)))
     });
     let draw = |cx: &mut TestAppContext| {
         cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();

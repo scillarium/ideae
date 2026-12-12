@@ -129,6 +129,8 @@ pub struct FileView {
     pub(super) _theme: gpui_kit::Subscription,
     pub(super) blame_due: bool,
     pub(super) _marks: Task<()>,
+    /// The gutter's strip of changes and their marks on the scrollbar, made with the first changes.
+    pub(super) change_marks: Option<(GutterDecorationCollection, OverviewRulerDecorationCollection)>,
     /// The changes the gutter marks, and the one opened from its mark.
     pub(super) change_runs: Rc<Vec<crate::edit::ChangeRun>>,
     pub(super) change_popup: Option<super::change_popup::ChangePopup>,
@@ -327,10 +329,12 @@ impl FileView {
     /// the lines added, blue by those changed, red where some are gone.
     /// After `typing`, once it pauses.
     pub(super) fn mark_changes(&mut self, typing: bool, cx: &mut Context<Self>) {
-        use gpui_kit::base::input::LineMarks;
         let Some(committed) = self.committed.clone() else {
             // Nothing to compare with: git ignores it, or there is no repository.
-            self.editor.update(cx, |state, cx| state.set_line_marks(LineMarks::default(), cx));
+            if let Some((strip, ruler)) = self.change_marks.take() {
+                strip.dispose(cx);
+                ruler.dispose(cx);
+            }
             self.change_runs = Rc::default();
             return;
         };
@@ -342,14 +346,23 @@ impl FileView {
             let Ok(text) = this.update(cx, |this, cx| this.editor.read(cx).value()) else { return };
             let runs = cx.background_spawn(async move { crate::edit::change_runs(&committed, &text) }).await;
             let _ = this.update(cx, |this, cx| {
-                let changes = crate::edit::LineChanges::of(&runs);
+                let (strip, ruler) = change_decorations(this.editor.read(cx).text(), &runs);
                 this.change_runs = Rc::new(runs);
-                let (added, changed, gone) = (CHANGE_ADDED, CHANGE_CHANGED, CHANGE_REMOVED);
-                let mut marks = LineMarks::default();
-                marks.rows.extend(changes.added.into_iter().map(|row| (row, added)));
-                marks.rows.extend(changes.changed.into_iter().map(|row| (row, changed)));
-                marks.gone_before.extend(changes.gone_before.into_iter().map(|row| (row, gone)));
-                this.editor.update(cx, |state, cx| state.set_line_marks(marks, cx));
+                match &this.change_marks {
+                    Some((strip_marks, ruler_marks)) => {
+                        strip_marks.set(strip, cx);
+                        ruler_marks.set(ruler, cx);
+                    }
+                    None => {
+                        let made = this.editor.update(cx, |state, cx| {
+                            (
+                                state.create_gutter_decorations_collection(strip, cx),
+                                state.create_overview_ruler_decorations_collection(ruler, cx),
+                            )
+                        });
+                        this.change_marks = Some(made);
+                    }
+                }
             });
         });
     }
@@ -1850,7 +1863,7 @@ impl DocumentRangeSemanticTokensProvider for LspBridge {
     }
 }
 
-impl InlayHintsProvider for LspBridge {
+impl InlayHintProvider for LspBridge {
     /// The server has the text already: it is told of each edit before the
     /// editor asks, after a longer pause.
     fn inlay_hints(&self, text: &Rope, range: std::ops::Range<usize>, _: &mut Window, cx: &mut App) -> Task<anyhow::Result<Vec<lsp_types::InlayHint>>> {
@@ -2014,3 +2027,33 @@ mod sticky_tests;
 #[cfg(test)]
 #[path = "file/tests/release.rs"]
 mod release_tests;
+
+#[cfg(test)]
+#[path = "file/tests/change_marks.rs"]
+mod change_marks_tests;
+
+/// The gutter's mark and the scrollbar's of each run of changed lines: green by the lines added,
+/// blue by those changed, red between two lines where some are gone.
+pub(super) fn change_decorations(
+    text: &Rope,
+    runs: &[crate::edit::ChangeRun],
+) -> (Vec<GutterDecoration>, Vec<OverviewRulerDecoration>) {
+    let rows = text.lines_len();
+    let start = |row: usize| if row < rows { text.line_start_offset(row) } else { text.len() };
+    runs.iter()
+        .map(|run| {
+            let (range, color) = match (run.old.is_empty(), run.new.is_empty()) {
+                (_, true) => (start(run.new.start)..start(run.new.start), CHANGE_REMOVED),
+                (added, false) => {
+                    let last = (run.new.end - 1).min(rows.saturating_sub(1));
+                    let range = start(run.new.start)..text.line_end_offset(last).max(start(run.new.start));
+                    (range, if added { CHANGE_ADDED } else { CHANGE_CHANGED })
+                }
+            };
+            (
+                GutterDecoration::new(range.clone()).with_color(color),
+                OverviewRulerDecoration::new(range).with_lane(OverviewRulerLane::Left).with_color(color),
+            )
+        })
+        .unzip()
+}

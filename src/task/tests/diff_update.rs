@@ -64,6 +64,8 @@ fn the_scrollbar_stays_in_view_beside_a_long_line(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         gpui_cn::init(cx);
         crate::theme::init(cx);
+        // As the app has them on every system (visible_scrollbars), not as the platform's default.
+        gpui_kit::component::Theme::set_scrollbar_mode(gpui_kit::base::ScrollbarMode::Always, cx);
     });
     let state = cx.new(|cx| DiffState::new([], cx).with_file_marks(true));
     let (_, cx) = cx.add_window_view({
@@ -78,7 +80,7 @@ fn the_scrollbar_stays_in_view_beside_a_long_line(cx: &mut TestAppContext) {
     };
     let top = |cx: &mut VisualTestContext| cx.update(|_, cx| state.read(cx).top_file().map(|path| path.to_string()));
     let click_low_on_the_track = |cx: &mut VisualTestContext| {
-        cx.simulate_click(gpui_kit::point(px(394.), px(190.)), gpui_kit::Modifiers::default());
+        cx.simulate_click(gpui_kit::point(px(394.), px(160.)), gpui_kit::Modifiers::default());
         draw(cx);
     };
     cx.update(|_, cx| state.update(cx, |state, cx| state.update_files([file("a.txt", "one"), file("b.txt", "one"), file("c.txt", "one")], cx)));
@@ -123,7 +125,7 @@ fn the_next_file_s_header_shows_and_fits_the_view(cx: &mut TestAppContext) {
     for _ in 0..3 {
         draw(cx);
     }
-    let stuck = |cx: &mut VisualTestContext| cx.update(|window, _| window.try_find("diff-sticky").is_some());
+    let stuck = |cx: &mut VisualTestContext| cx.update(|window, _| (0..3usize).any(|file| window.try_find(("diff-pinned-header", file)).is_some()));
     cx.update(|_, cx| {
         state.update(cx, |state, cx| {
             state.set_file_collapsed("a.txt", true, cx);

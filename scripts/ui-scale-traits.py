@@ -6,7 +6,8 @@ import json, re, subprocess, sys
 from pathlib import Path
 
 # Only in gpui's own tests, or behind a feature of gpui's that ideae does not turn on.
-LEFT_OUT = {"as_test", "render_to_image", "set_exclusive_edge"}
+# popup_host: its popups are scenes drawn at gpui's scale beside the window; without it they stay in the window.
+LEFT_OUT = {"as_test", "render_to_image", "set_exclusive_edge", "popup_host"}
 
 root = Path(__file__).resolve().parent.parent
 meta = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1"], cwd=root, capture_output=True, check=True).stdout)

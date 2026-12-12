@@ -172,19 +172,15 @@ mod tests {
             }
         }
         cx.update(gpui_kit::init);
-        let mut editor = None;
-        let handle = cx.update(|cx| {
+        let (handle, host) = crate::testing::open_window(cx, |cx| {
             let bounds = Bounds { origin: Point::default(), size: size(px(800.), px(400.)) };
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 let state = cx.new(|cx| EditorState::new(window, cx).line_number(true));
-                editor = Some(state.clone());
                 cx.new(|_| Host(state))
             })
-            .expect("a test window")
-            .0
         });
-        let editor = editor.unwrap();
+        let editor = cx.read(|cx| host.read(cx).0.clone());
         cx.update_window(handle, |_, window, cx| {
             let edit = |range: std::ops::Range<usize>, text: &str, window: &mut Window, cx: &mut gpui_kit::App| {
                 editor.update(cx, |state, cx| {

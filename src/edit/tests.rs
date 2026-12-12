@@ -167,19 +167,15 @@ fn edits_and_hump_words_in_an_editor(cx: &mut gpui_kit::TestAppContext) {
         }
     }
     cx.update(gpui_kit::init);
-    let mut editor = None;
-    let handle = cx.update(|cx| {
+    let (handle, host) = crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(800.), px(400.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |window, cx| {
+        gpui_kit::open_window(options, cx, move |window, cx| {
             let state = cx.new(|cx| EditorState::new(window, cx).language("rust").line_number(true));
-            editor = Some(state.clone());
             cx.new(|_| Host(state))
         })
-        .expect("a test window")
-        .0
     });
-    let editor = editor.unwrap();
+    let editor = cx.read(|cx| host.read(cx).0.clone());
     cx.update_window(handle, |_, window, cx| {
         editor.update(cx, |state, cx| state.set_value("let fooBarBaz = my_var;\nsecond\n", window, cx));
         // Duplicate the first line, as the editor's key does.
@@ -216,13 +212,43 @@ fn edits_and_hump_words_in_an_editor(cx: &mut gpui_kit::TestAppContext) {
         gpui_kit::base::input::HUMP_WORDS.store(false, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(humps, [7, 10, 13], "foo, Bar, Baz");
 
-        // The gutter draws with marks on rows that are there and on one that is not.
-        let mut marks = gpui_kit::base::input::LineMarks::default();
-        marks.rows.extend([(0, gpui_kit::green()), (1, gpui_kit::blue())]);
-        marks.gone_before.extend([(2, gpui_kit::red()), (99, gpui_kit::red())]);
-        editor.update(cx, |state, cx| state.set_line_marks(marks, cx));
+        // The gutter and the scrollbar draw with marks on lines, between two and past the end.
+        use gpui_kit::base::input::{GutterDecoration, OverviewRulerDecoration};
+        let len = editor.read(cx).text().len();
+        let marks = [(0..5, gpui_kit::green()), (24..30, gpui_kit::blue()), (48..48, gpui_kit::red()), (len..len, gpui_kit::red())];
+        editor.update(cx, |state, cx| {
+            state.create_gutter_decorations_collection(marks.iter().map(|(range, color)| GutterDecoration::new(range.clone()).with_color(*color)).collect(), cx);
+            state.create_overview_ruler_decorations_collection(marks.iter().map(|(range, color)| OverviewRulerDecoration::new(range.clone()).with_color(*color)).collect(), cx);
+        });
         window.render_frame(cx);
     })
     .unwrap();
 }
 
+/// How the lines of `now` differ from those of `committed`: by row, the
+/// added ones, the changed ones, and the rows before which lines are gone
+/// (the row after the last, when the end is gone).
+#[derive(Debug, Default, PartialEq)]
+struct LineChanges {
+    added: Vec<usize>,
+    changed: Vec<usize>,
+    gone_before: Vec<usize>,
+}
+
+fn line_changes(committed: &str, now: &str) -> LineChanges {
+    LineChanges::of(&change_runs(committed, now))
+}
+
+impl LineChanges {
+    fn of(runs: &[ChangeRun]) -> Self {
+        let mut found = LineChanges::default();
+        for run in runs {
+            match (run.old.is_empty(), run.new.is_empty()) {
+                (true, _) => found.added.extend(run.new.clone()),
+                (false, false) => found.changed.extend(run.new.clone()),
+                (false, true) => found.gone_before.push(run.new.start),
+            }
+        }
+        found
+    }
+}

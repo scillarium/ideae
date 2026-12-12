@@ -10,8 +10,6 @@ use super::{InputBaseState, RopeExt as _, kind::InputModeKind};
 
 /// Room between the notes and the line numbers.
 pub(super) const NOTE_GAP: Pixels = px(10.);
-/// Room for a bookmark's mark, left of the line numbers.
-pub(super) const MARK_WIDTH: Pixels = px(12.);
 
 /// A note by each buffer row, in a column `chars` wide.
 pub struct GutterNotes {
@@ -54,8 +52,35 @@ pub(super) struct Gutter {
     /// move; None leaves no room for them.
     pub(super) bookmarks: Option<Vec<usize>>,
     pub(super) bookmark_color: Hsla,
+    /// Their rows, drawn as gutter icons by a line decorations collection.
+    pub(super) bookmark_icons: Option<(Rc<BookmarkIcons>, crate::input::LineDecorationCollection)>,
     /// Shown over a change's mark.
     pub(super) change_tooltip: Option<ChangeTooltip>,
+}
+
+/// The bookmarked rows as line decorations: an icon in the gutter's icons column.
+#[derive(Default)]
+pub(super) struct BookmarkIcons {
+    rows: std::cell::RefCell<Vec<usize>>,
+    color: std::cell::Cell<Hsla>,
+}
+
+const BOOKMARK_ICON: &str = "icons/bookmark.svg";
+
+impl crate::input::LineDecorationProvider for BookmarkIcons {
+    fn line_decorations(&self, rows: Range<usize>, _: &App) -> Vec<crate::input::LineDecoration> {
+        let color = self.color.get();
+        self.rows
+            .borrow()
+            .iter()
+            .filter(|row| rows.contains(row))
+            .map(|&row| crate::input::LineDecoration::new(row).with_gutter_icon(BOOKMARK_ICON, color))
+            .collect()
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        true
+    }
 }
 
 /// Where an offset is after `range` was replaced by `new_len` bytes. Text
@@ -100,26 +125,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.gutter.pressed
     }
 
-    /// Bookmarks these rows, and keeps room for marks in the gutter.
-    pub fn set_bookmarks(&mut self, rows: &[usize], color: Hsla, cx: &mut Context<Self>) {
-        let lines = self.text.lines_len();
-        let mut offsets: Vec<usize> =
-            rows.iter().filter(|&&row| row < lines).map(|&row| self.text.line_start_offset(row)).collect();
-        offsets.sort_unstable();
-        offsets.dedup();
-        self.gutter.bookmarks = Some(offsets);
-        self.gutter.bookmark_color = color;
-        cx.notify();
-    }
-
-    /// ideae patch: the bookmarks' color, as a new theme has it, the rows kept.
-    pub fn set_bookmark_color(&mut self, color: Hsla, cx: &mut Context<Self>) {
-        if self.gutter.bookmark_color != color {
-            self.gutter.bookmark_color = color;
-            cx.notify();
-        }
-    }
-
     /// The bookmarked rows, in order.
     pub fn bookmark_rows(&self) -> Vec<usize> {
         let Some(offsets) = &self.gutter.bookmarks else { return Vec::new() };
@@ -129,45 +134,20 @@ impl<M: InputModeKind> InputBaseState<M> {
         rows
     }
 
-    /// Bookmarks the row, or takes its bookmark away.
-    pub fn toggle_bookmark(&mut self, row: usize, cx: &mut Context<Self>) {
-        let mut rows = self.bookmark_rows();
-        match rows.binary_search(&row) {
-            Ok(ix) => {
-                rows.remove(ix);
-            }
-            Err(ix) => rows.insert(ix, row),
-        }
-        let color = self.gutter.bookmark_color;
-        self.set_bookmarks(&rows, color, cx);
-    }
-
     pub(super) fn move_bookmarks(&mut self, range: &Range<usize>, new_len: usize) {
         if let Some(offsets) = self.gutter.bookmarks.as_mut() {
             for offset in offsets.iter_mut() {
                 *offset = moved_offset(*offset, range, new_len);
             }
+            self.bookmark_icons_follow();
         }
     }
 
-    /// Whether a change's mark is on the row: a strip, or the bar of lines
-    /// gone before it.
-    pub(super) fn has_change_mark(&self, row: usize) -> bool {
-        self.line_marks.rows.contains_key(&row) || self.line_marks.gone_before.contains_key(&row)
-    }
-
-    /// How far left of the gutter's right edge the row's change mark takes
-    /// a click: all the room right of the line numbers, short of a fold
-    /// arrow where the row has one.
-    pub(super) fn change_reach(&self, row: usize) -> Pixels {
-        use super::element::{FOLD_ICON_HITBOX_WIDTH, FOLD_ICON_WIDTH, LINE_NUMBER_RIGHT_MARGIN};
-        if !self.mode.is_folding() {
-            LINE_NUMBER_RIGHT_MARGIN
-        } else if self.display_map.is_fold_candidate(row) {
-            // The arrow is centered in its column, which ends this margin short of the edge.
-            LINE_NUMBER_RIGHT_MARGIN + (FOLD_ICON_HITBOX_WIDTH - FOLD_ICON_WIDTH) / 2.
-        } else {
-            LINE_NUMBER_RIGHT_MARGIN + FOLD_ICON_HITBOX_WIDTH - px(2.)
+    /// The icons' rows, from where the bookmarks are now.
+    fn bookmark_icons_follow(&self) {
+        if let Some((icons, _)) = &self.gutter.bookmark_icons {
+            *icons.rows.borrow_mut() = self.bookmark_rows();
+            icons.color.set(self.gutter.bookmark_color);
         }
     }
 
@@ -176,12 +156,14 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub(super) fn gutter_row_at(&self, position: Point<Pixels>) -> Option<(usize, bool)> {
         let layout = self.last_layout.as_ref()?;
         let x = position.x - self.input_bounds.origin.x;
-        if x >= layout.line_number_width || !self.input_bounds.contains(&position) {
+        let in_gutter = x >= layout.gutter_origin_x && x < layout.gutter_origin_x + layout.line_number_width;
+        if !in_gutter || !self.input_bounds.contains(&position) {
             return None;
         }
         let (offset, _, _) = self.resolve_mouse_position(position);
         let row = self.text.offset_to_point(offset).row;
-        Some((row, x < layout.notes_width))
+        let notes = super::element::notes_x(layout);
+        Some((row, x >= notes && x < notes + layout.notes_width))
     }
 
     /// The pointer moved: tells when it comes onto a note or leaves one.
@@ -203,9 +185,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
-    /// A press in the gutter: a left one on a change's mark or on a note is
-    /// theirs; a right one is remembered for the menu. True when the press
-    /// is taken.
+    /// A press in the gutter: a left one on a note is theirs (one on a
+    /// change's mark is its target's); a right one is remembered for the
+    /// menu. True when the press is taken.
     pub(super) fn gutter_press_at(
         &mut self,
         position: Point<Pixels>,
@@ -218,20 +200,53 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.gutter.pressed = at.map(|(row, _)| row);
             return false;
         }
-        if let Some((row, _)) = at
-            && let Some(layout) = self.last_layout.as_ref()
-            && position.x - self.input_bounds.origin.x >= layout.line_number_width - self.change_reach(row)
-            && self.has_change_mark(row)
-            && let Some(listener) = self.gutter.listener.clone()
-        {
-            window.defer(cx, move |window, cx| listener(&GutterEvent::Change(row), window, cx));
-            return true;
-        }
         let Some((row, true)) = at else { return false };
         let has_note = self.gutter.notes.as_ref().is_some_and(|notes| notes.rows.get(row).is_some_and(Option::is_some));
         let Some(listener) = self.gutter.listener.clone().filter(|_| has_note) else { return false };
         window.defer(cx, move |window, cx| listener(&GutterEvent::Click(row), window, cx));
         true
+    }
+}
+
+impl crate::input::EditorState {
+    /// Bookmarks these rows, and keeps room for their icons in the gutter.
+    pub fn set_bookmarks(&mut self, rows: &[usize], color: Hsla, cx: &mut Context<Self>) {
+        let lines = self.text.lines_len();
+        let mut offsets: Vec<usize> =
+            rows.iter().filter(|&&row| row < lines).map(|&row| self.text.line_start_offset(row)).collect();
+        offsets.sort_unstable();
+        offsets.dedup();
+        self.gutter.bookmarks = Some(offsets);
+        self.gutter.bookmark_color = color;
+        if self.gutter.bookmark_icons.is_none() {
+            let icons = Rc::new(BookmarkIcons::default());
+            let collection = self.create_line_decorations_collection(icons.clone(), cx);
+            self.gutter.bookmark_icons = Some((icons, collection));
+        }
+        self.bookmark_icons_follow();
+        cx.notify();
+    }
+
+    /// ideae patch: the bookmarks' color, as a new theme has it, the rows kept.
+    pub fn set_bookmark_color(&mut self, color: Hsla, cx: &mut Context<Self>) {
+        if self.gutter.bookmark_color != color {
+            self.gutter.bookmark_color = color;
+            self.bookmark_icons_follow();
+            cx.notify();
+        }
+    }
+
+    /// Bookmarks the row, or takes its bookmark away.
+    pub fn toggle_bookmark(&mut self, row: usize, cx: &mut Context<Self>) {
+        let mut rows = self.bookmark_rows();
+        match rows.binary_search(&row) {
+            Ok(ix) => {
+                rows.remove(ix);
+            }
+            Err(ix) => rows.insert(ix, row),
+        }
+        let color = self.gutter.bookmark_color;
+        self.set_bookmarks(&rows, color, cx);
     }
 }
 

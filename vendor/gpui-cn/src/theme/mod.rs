@@ -319,9 +319,11 @@ impl Theme {
         base_theme.appearance = self.tokens.appearance;
         base_theme.tokens = self.tokens.base.clone();
         base_theme.scrollbar = scrollbar;
-        base_theme.resizable = base::ResizableTheme {
-            handle: Some(self.tokens.border()),
-            active_handle: Some(self.tokens.ring()),
+        base_theme.resizable = {
+            let mut made = base::ResizableTheme::default();
+            made.handle = Some(self.tokens.border());
+            made.active_handle = Some(self.tokens.ring());
+            made
         };
     }
 

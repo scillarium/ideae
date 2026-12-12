@@ -18,8 +18,9 @@ use std::{
 };
 
 use anyhow::Context as _;
-use collections::{FxHashMap, FxHashSet, HashMap};
+use gpui_util::collections::{FxHashMap, FxHashSet};
 use raw_window_handle as rwh;
+use std::collections::HashMap;
 use wayland_backend::client::ObjectId;
 use wayland_client::{
     Proxy, delegate_noop,
@@ -36,6 +37,8 @@ use gpui::{
 };
 use gpui_wgpu::{WgpuRenderer, WgpuSurfaceConfig, wgpu};
 
+use super::whole_scene_layer;
+
 delegate_noop!(WaylandClientStatePtr: ignore wl_subcompositor::WlSubcompositor);
 delegate_noop!(WaylandClientStatePtr: ignore wl_subsurface::WlSubsurface);
 
@@ -49,6 +52,37 @@ pub(crate) struct InputSurfaces {
 struct InputSurface {
     window: WaylandWindowStatePtr,
     native: Option<Weak<RefCell<WaylandNativeSurfaceState>>>,
+    /// Where a popup's surface is in the window's coordinates.
+    origin: Point<Pixels>,
+}
+
+/// Routes the pointer input of popup surface `surface_id`, whose content
+/// starts at `origin` in `window`'s coordinates, to `window`
+/// (`fast::popup_host::wayland`).
+pub(crate) fn route_popup(
+    client: &WaylandClientStatePtr,
+    surface_id: ObjectId,
+    window: &WaylandWindowStatePtr,
+    origin: Point<Pixels>,
+) {
+    client
+        .get_client()
+        .borrow_mut()
+        .fast_composition_input_surfaces
+        .surfaces
+        .insert(
+            surface_id,
+            InputSurface {
+                window: window.clone(),
+                native: None,
+                origin,
+            },
+        );
+}
+
+/// Stops routing the pointer input of popup surface `surface_id`.
+pub(crate) fn unroute_popup(client: &WaylandClientStatePtr, surface_id: &ObjectId) {
+    client.unregister_composition_input_surface(surface_id);
 }
 
 /// Resolves the window receiving pointer input on `surface_id`, including GPUI
@@ -96,12 +130,14 @@ pub(crate) fn pointer_position(
     if let Some(surface) = surface {
         input.focused = Some(surface.clone());
     }
-    input
-        .focused
+    let Some(surface) = input.focused.as_ref().and_then(|id| input.surfaces.get(id)) else {
+        return position;
+    };
+    surface
+        .native
         .as_ref()
-        .and_then(|id| input.surfaces.get(id))
-        .and_then(|surface| surface.native.as_ref()?.upgrade())
-        .map_or(position, |native| {
+        .and_then(Weak::upgrade)
+        .map_or(position + surface.origin, |native| {
             let native = native.borrow();
             position + native.bounds.to_pixels(native.scale.get()).origin
         })
@@ -112,6 +148,7 @@ pub(crate) fn forget_input_surfaces(
     state: &mut WaylandClientState,
     closed_window: &WaylandWindowStatePtr,
 ) {
+    crate::fast::popup_host::wayland::window_closed(closed_window);
     state
         .fast_composition_input_surfaces
         .surfaces
@@ -129,7 +166,14 @@ impl WaylandClientStatePtr {
             .borrow_mut()
             .fast_composition_input_surfaces
             .surfaces
-            .insert(surface_id, InputSurface { window, native });
+            .insert(
+                surface_id,
+                InputSurface {
+                    window,
+                    native,
+                    origin: Point::default(),
+                },
+            );
     }
 
     fn unregister_composition_input_surface(&self, surface_id: &ObjectId) {
@@ -236,7 +280,7 @@ fn logical_point(point: Point<DevicePixels>, scale: f32) -> Point<i32> {
     point.map(|value| (value.0 as f32 / scale).round() as i32)
 }
 
-fn raw_window(surface: &wl_surface::WlSurface) -> anyhow::Result<RawWindow> {
+pub(crate) fn raw_window(surface: &wl_surface::WlSurface) -> anyhow::Result<RawWindow> {
     Ok(RawWindow {
         window: surface.id().as_ptr().cast::<c_void>(),
         display: surface
@@ -608,6 +652,22 @@ impl WaylandComposition {
     }
 }
 
+// The base scene must survive auxiliary draws and release of the composition
+// borrow before the parent surface is drawn and committed.
+enum SurfaceScene<'a> {
+    Borrowed(&'a Scene),
+    Replayed(Scene),
+}
+
+impl SurfaceScene<'_> {
+    fn as_scene(&self) -> &Scene {
+        match self {
+            Self::Borrowed(scene) => scene,
+            Self::Replayed(scene) => scene,
+        }
+    }
+}
+
 /// `PlatformWindow::draw_composed`: draws each GPUI overlay on its
 /// subsurface, then the base content on the window surface, whose commit
 /// makes the synchronized overlays' frames appear with it.
@@ -653,14 +713,20 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
     }
     drop(state);
 
-    let mut base_scene = Scene::default();
-    for layer in scene.layers() {
-        let surface_scene = match scene.layer_scene(layer) {
-            Ok(surface_scene) => surface_scene,
-            Err(error) => {
-                log::error!("replaying Wayland composition scene: {error:#}");
-                return;
+    let whole_scene = whole_scene_layer(scene.scene(), scene.layers());
+    let mut base_scene = SurfaceScene::Replayed(Scene::default());
+    for (layer_index, layer) in scene.layers().iter().enumerate() {
+        let surface_scene = match whole_scene {
+            Some((target_index, whole_scene)) if target_index == layer_index => {
+                SurfaceScene::Borrowed(whole_scene)
             }
+            _ => match scene.layer_scene(layer) {
+                Ok(surface_scene) => SurfaceScene::Replayed(surface_scene),
+                Err(error) => {
+                    log::error!("replaying Wayland composition scene: {error:#}");
+                    return;
+                }
+            },
         };
         if layer.surface == base_surface {
             base_scene = surface_scene;
@@ -692,7 +758,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
             }
             // Synchronized subsurfaces cache this commit until the window
             // surface commits the base frame below.
-            surface.renderer.draw(&surface_scene);
+            surface.renderer.draw(surface_scene.as_scene());
         } else {
             log::error!(
                 "missing Wayland GPUI composition surface {:?}",
@@ -701,7 +767,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
         }
     }
     drop(composition_ref);
-    window.draw(&base_scene);
+    window.draw(base_scene.as_scene());
 }
 
 /// `PlatformWindow::enable_window_composition`: composition needs

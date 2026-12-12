@@ -790,13 +790,19 @@ fn align_to_cells(line: &mut ShapedLine, columns: &[u16], cell_width: Pixels, wi
         }
     }
     for run in &mut runs {
-        for glyph in &mut run.glyphs {
-            if let Some(column) = columns.get(glyph.index)
-                && let Some(anchor) = anchors.get(column)
-            {
-                glyph.position.x = cell_width * f32::from(*column) + glyph.position.x - *anchor;
-            }
-        }
+        run.glyphs = run
+            .glyphs
+            .iter()
+            .map(|glyph| {
+                let mut glyph = glyph.clone();
+                if let Some(column) = columns.get(glyph.index)
+                    && let Some(anchor) = anchors.get(column)
+                {
+                    glyph.position.x = cell_width * f32::from(*column) + glyph.position.x - *anchor;
+                }
+                glyph
+            })
+            .collect();
     }
     **line = Arc::new(LineLayout {
         font_size: line.font_size,

@@ -13,35 +13,6 @@ pub struct Edit {
     pub select: Range<usize>,
 }
 
-/// How the lines of `now` differ from those of `committed`: by row, the
-/// added ones, the changed ones, and the rows before which lines are gone
-/// (the row after the last, when the end is gone).
-#[derive(Debug, Default, PartialEq)]
-pub struct LineChanges {
-    pub added: Vec<usize>,
-    pub changed: Vec<usize>,
-    pub gone_before: Vec<usize>,
-}
-
-#[cfg(test)]
-pub fn line_changes(committed: &str, now: &str) -> LineChanges {
-    LineChanges::of(&change_runs(committed, now))
-}
-
-impl LineChanges {
-    pub fn of(runs: &[ChangeRun]) -> Self {
-        let mut found = LineChanges::default();
-        for run in runs {
-            match (run.old.is_empty(), run.new.is_empty()) {
-                (true, _) => found.added.extend(run.new.clone()),
-                (false, false) => found.changed.extend(run.new.clone()),
-                (false, true) => found.gone_before.push(run.new.start),
-            }
-        }
-        found
-    }
-}
-
 /// One change of the text: the rows it had and the rows it has now, either
 /// empty when lines were only added or only taken away.
 #[derive(Clone, Debug, PartialEq)]

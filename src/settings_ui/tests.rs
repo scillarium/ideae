@@ -37,11 +37,12 @@ use gpui_kit::{AppContext as _, Bounds, Empty, Point, ScrollDelta, TestAppContex
 use super::{Rc, RefCell, open, state};
 
 fn window(cx: &mut TestAppContext) -> gpui_kit::AnyWindowHandle {
-    cx.update(|cx| {
+    crate::testing::open_window(cx, |cx| {
         let bounds = Bounds { origin: Point::default(), size: size(px(1200.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Empty)).expect("a test window").0
+        gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Empty))
     })
+    .0
 }
 
 #[gpui_kit::test]

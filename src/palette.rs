@@ -650,7 +650,7 @@ mod tests {
     use gpui_kit::component::command::{Command, CommandItem, CommandState};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Bounds, Entity, IntoElement, Point, Render, TestAppContext, Window, WindowBounds, WindowOptions, px, size,
+        AppContext as _, Bounds, Entity, IntoElement, Point, Render, TestAppContext, Window, WindowBounds, WindowOptions, px, size,
     };
 
     use super::{Entry, Palette};
@@ -673,20 +673,16 @@ mod tests {
     fn page_keys_go_by_what_the_list_shows(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let confirmed: Rc<Cell<Option<usize>>> = Rc::default();
-        let mut command = None;
-        let handle: AnyWindowHandle = cx.update(|cx| {
+        let (handle, host) = crate::testing::open_window(cx, |cx| {
             let bounds = Bounds { origin: Point::default(), size: size(px(800.), px(600.)) };
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
             let confirmed = confirmed.clone();
-            gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 let state = cx.new(|cx| CommandState::new(window, cx));
-                command = Some(state.clone());
                 cx.new(|_| Host(state, confirmed))
             })
-            .expect("a test window")
-            .0
         });
-        let command = command.unwrap();
+        let command = cx.read(|cx| host.read(cx).0.clone());
         let row_after = |keys: &[&str], cx: &mut TestAppContext| {
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
@@ -711,8 +707,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_query_put_in_is_replaced_by_typing(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let mut command = None;
-        let handle: AnyWindowHandle = cx.update(|cx| {
+        let (handle, host) = crate::testing::open_window(cx, |cx| {
             let bounds = Bounds { origin: Point::default(), size: size(px(800.), px(600.)) };
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
             gpui_kit::open_window(options, cx, |window, cx| {
@@ -721,13 +716,10 @@ mod tests {
                     c.set_query("needle", window, cx);
                     c.select_query(window, cx);
                 });
-                command = Some(state.clone());
                 cx.new(|_| Host(state, Rc::default()))
             })
-            .expect("a test window")
-            .0
         });
-        let command = command.unwrap();
+        let command = cx.read(|cx| host.read(cx).0.clone());
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             command.update(cx, |state, cx| state.focus(window, cx));
