@@ -69,7 +69,7 @@ fn cargo_s_fingerprints_are_where_they_are_looked_for() {
     let main = repo(&root, FILES);
     build(&main);
     let profile = main.join("target/debug");
-    let (units, runs) = fingerprints(&profile, &watched_roots(&main)).unwrap();
+    let (units, runs) = fingerprints(&profile, &watched_roots(&main, &crate::clone::Here)).unwrap();
     assert!(units >= 4, "dep, app, app's build script and its run: {units}");
     assert_eq!(runs.len(), 1, "app's build script ran once: {runs:?}");
     assert!(runs[0].watches_roots, "it watches the checkout's HEAD");
@@ -100,9 +100,9 @@ fn a_copied_target_with_times_and_scripts_set_right_builds_only_what_watched_the
     build(&main);
     let task = worktree(&main, &root);
     copy_tree(&main.join("target/debug"), &task.join("target/debug"));
-    let scripts = scrub(&task.join("target/debug"), &watched_roots(&main)).unwrap();
+    let scripts = scrub(&task.join("target/debug"), &watched_roots(&main, &crate::clone::Here)).unwrap();
     assert_eq!(scripts, 1);
-    assert!(super::super::match_mtimes(&main, &task).unwrap() >= 7);
+    assert!(super::super::match_mtimes(&main, &task, &crate::clone::Here).unwrap() >= 7);
     let log = build(&task);
     assert!(built_fresh(&log, "dep"), "{log}");
     assert!(!built_fresh(&log, "app"), "its build script ran again: {log}");
@@ -140,7 +140,7 @@ fn a_cloned_target_is_fresh_in_the_task() {
     let main = repo(&root, FILES);
     build(&main);
     let task = worktree(&main, &root);
-    let cloned = match clone_target(&main, &task) {
+    let cloned = match clone_target(&main, &task, &crate::clone::Here) {
         Err(why @ (NoClone::Filesystem(_) | NoClone::OtherVolume)) => {
             eprintln!("not tried: {why}");
             return;
@@ -151,6 +151,6 @@ fn a_cloned_target_is_fresh_in_the_task() {
     assert_eq!(cloned.scripts, 1);
     assert!(task.join("target/CACHEDIR.TAG").is_file());
     assert!(built_fresh(&build(&task), "dep"));
-    assert!(matches!(clone_target(&main, &task), Err(NoClone::Present)));
+    assert!(matches!(clone_target(&main, &task, &crate::clone::Here), Err(NoClone::Present)));
     let _ = std::fs::remove_dir_all(&root);
 }

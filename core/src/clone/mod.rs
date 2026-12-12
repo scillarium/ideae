@@ -30,6 +30,9 @@ pub enum NoClone {
     /// A build folder laid out as this version does not know: cloning it
     /// could reuse what must be built again.
     UnknownLayout(String),
+    /// A folder that does not work at another path (a virtualenv, a CMake
+    /// build), or not a folder of the checkout.
+    Unsafe(String),
     Failed(io::Error),
 }
 
@@ -41,8 +44,17 @@ impl fmt::Display for NoClone {
             NoClone::NothingBuilt => f.write_str("no checkout of the project has been built yet"),
             NoClone::Present => f.write_str("the task has it already"),
             NoClone::UnknownLayout(what) => write!(f, "the build folder is not laid out as expected: {what}"),
+            NoClone::Unsafe(why) => f.write_str(why),
             NoClone::Failed(err) => write!(f, "cloning failed: {err}"),
         }
+    }
+}
+
+impl NoClone {
+    /// Worth telling the user: what they asked for does not happen and will
+    /// not by itself.
+    pub fn worth_telling(&self) -> bool {
+        !matches!(self, NoClone::NothingBuilt | NoClone::Present)
     }
 }
 
@@ -171,13 +183,15 @@ fn copy_link(source: &Path, dest: &Path) -> io::Result<()> {
     }
 }
 
-/// Sets a file's modification time, also of a file that is read-only.
+/// Sets a file's or a folder's modification time, also of one that is read-only.
 pub(crate) fn set_mtime(path: &Path, time: SystemTime) -> io::Result<()> {
     #[cfg(windows)]
     let file = {
         use std::os::windows::fs::OpenOptionsExt as _;
         const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
-        std::fs::File::options().access_mode(FILE_WRITE_ATTRIBUTES).open(path)?
+        // Without it a folder does not open.
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::File::options().access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)?
     };
     // The owner may set a file's times through a descriptor opened to read.
     #[cfg(not(windows))]
@@ -193,12 +207,12 @@ pub(crate) fn set_mtime(path: &Path, time: SystemTime) -> io::Result<()> {
 /// A file that differs keeps its time and is built again. Ends with the
 /// index refreshed, as git would otherwise hash every file again at its next
 /// status. Gives how many files were given a time.
-pub fn match_mtimes(source: &Path, dest: &Path) -> io::Result<usize> {
-    let theirs = index(source)?;
+pub fn match_mtimes(source: &Path, dest: &Path, git: &dyn Git) -> io::Result<usize> {
+    let theirs = index(source, git)?;
     let dirty: std::collections::HashSet<Vec<u8>> =
-        changed(source)?.into_iter().chain(changed(dest)?).collect();
+        changed(source, git)?.into_iter().chain(changed(dest, git)?).collect();
     let mut given = 0;
-    for (path, blob) in index(dest)? {
+    for (path, blob) in index(dest, git)? {
         if dirty.contains(&path) || theirs.get(&path) != Some(&blob) {
             continue;
         }
@@ -211,13 +225,13 @@ pub fn match_mtimes(source: &Path, dest: &Path) -> io::Result<usize> {
             given += 1;
         }
     }
-    let _ = git(dest, &["update-index", "-q", "--refresh"]);
+    let _ = git.run(dest, &["update-index", "-q", "--refresh"]);
     Ok(given)
 }
 
 /// The regular files of a checkout's index, at stage 0: path → blob id.
-fn index(root: &Path) -> io::Result<HashMap<Vec<u8>, Vec<u8>>> {
-    let out = git(root, &["ls-files", "-s", "-z"])?;
+fn index(root: &Path, git: &dyn Git) -> io::Result<HashMap<Vec<u8>, Vec<u8>>> {
+    let out = git.look(root, &["ls-files", "-s", "-z"])?;
     let mut files = HashMap::new();
     for record in out.split(|&b| b == 0).filter(|r| !r.is_empty()) {
         let Some(tab) = record.iter().position(|&b| b == b'\t') else { continue };
@@ -234,8 +248,8 @@ fn index(root: &Path) -> io::Result<HashMap<Vec<u8>, Vec<u8>>> {
 /// Tracked files whose content may differ from the index (git's view by
 /// their stat, which may also list files that are the same: those only lose
 /// the fix-up).
-fn changed(root: &Path) -> io::Result<Vec<Vec<u8>>> {
-    let out = git(root, &["diff-files", "--name-only", "-z"])?;
+fn changed(root: &Path, git: &dyn Git) -> io::Result<Vec<Vec<u8>>> {
+    let out = git.look(root, &["diff-files", "--name-only", "-z"])?;
     Ok(out.split(|&b| b == 0).filter(|p| !p.is_empty()).map(<[u8]>::to_vec).collect())
 }
 
@@ -252,19 +266,42 @@ fn path_of(bytes: &[u8]) -> Option<PathBuf> {
     }
 }
 
-fn git(dir: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
-    let out = crate::procs::command("git")
-        .args(args)
-        .current_dir(dir)
-        // Reads leave the other checkout's index as it is.
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(std::process::Stdio::null())
-        .output()?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(io::Error::other(format!("git {}: {}", args.join(" "), err.trim())));
+/// git as the caller runs it: the app under its own policy, a server
+/// plainly ([`Here`]).
+pub trait Git {
+    /// What git printed; a look that leaves the index as it is.
+    fn look(&self, dir: &Path, args: &[&str]) -> io::Result<Vec<u8>>;
+    /// A run that may write the index.
+    fn run(&self, dir: &Path, args: &[&str]) -> io::Result<()>;
+}
+
+/// git started here, with nothing else around it.
+pub struct Here;
+
+impl Here {
+    fn output(dir: &Path, args: &[&str], look: bool) -> io::Result<Vec<u8>> {
+        let mut command = crate::procs::command("git");
+        command.args(args).current_dir(dir).stdin(std::process::Stdio::null());
+        if look {
+            command.env("GIT_OPTIONAL_LOCKS", "0");
+        }
+        let out = command.output()?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(io::Error::other(format!("git {}: {}", args.join(" "), err.trim())));
+        }
+        Ok(out.stdout)
     }
-    Ok(out.stdout)
+}
+
+impl Git for Here {
+    fn look(&self, dir: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
+        Self::output(dir, args, true)
+    }
+
+    fn run(&self, dir: &Path, args: &[&str]) -> io::Result<()> {
+        Self::output(dir, args, false).map(drop)
+    }
 }
 
 /// A checkout of the project: its main one or a worktree.
@@ -277,8 +314,8 @@ pub struct Checkout {
 }
 
 /// The checkouts of the repository `repo` is in.
-pub fn checkouts(repo: &Path) -> io::Result<Vec<Checkout>> {
-    let out = git(repo, &["worktree", "list", "--porcelain", "-z"])?;
+pub fn checkouts(repo: &Path, git: &dyn Git) -> io::Result<Vec<Checkout>> {
+    let out = git.look(repo, &["worktree", "list", "--porcelain", "-z"])?;
     let mut list = Vec::new();
     let mut current: Option<Checkout> = None;
     // The first is the main one, or the bare repository that has none.
@@ -337,6 +374,87 @@ pub fn last_written(dir: &Path) -> Option<SystemTime> {
             .filter_map(|e| e.metadata().ok()?.modified().ok())
             .fold(own, SystemTime::max),
     )
+}
+
+/// What became of one folder named to clone.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Told {
+    pub folder: String,
+    /// The checkout it came from.
+    pub from: Option<PathBuf>,
+    /// What was done, for the log.
+    pub done: Option<String>,
+    /// Why nothing was, when nothing was.
+    pub skipped: Option<String>,
+    /// The user should hear of it ([`NoClone::worth_telling`]).
+    pub tell: bool,
+}
+
+/// Clones each of `folders` (relative to the checkout) into the new
+/// checkout `dest` from the best other checkout of its repository: of those
+/// at `dest`'s commit the one built last, else the main checkout. Cargo's
+/// `target/` of a Cargo project is cloned as [`cargo::clone_target`] does;
+/// another folder whole.
+pub fn clone_into(dest: &Path, folders: &[String], git: &dyn Git) -> Vec<Told> {
+    let base = git.look(dest, &["rev-parse", "HEAD"]).map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or_default();
+    let own = dest.canonicalize().unwrap_or_else(|_| dest.to_path_buf());
+    let list: Vec<Checkout> = checkouts(dest, git)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| c.path.canonicalize().unwrap_or_else(|_| c.path.clone()) != own)
+        .collect();
+    folders
+        .iter()
+        .map(|folder| {
+            let (from, done) = match clone_one(dest, folder, &list, &base, git) {
+                Ok((from, done)) => (Some(from), Ok(done)),
+                Err((from, why)) => (from, Err(why)),
+            };
+            Told {
+                folder: folder.clone(),
+                from,
+                tell: done.as_ref().is_err_and(NoClone::worth_telling),
+                skipped: done.as_ref().err().map(ToString::to_string),
+                done: done.ok(),
+            }
+        })
+        .collect()
+}
+
+/// Folders that hold the path they were made at: a virtualenv's scripts
+/// and `pip` install into the source's, Next.js keys its caches by it.
+const NEVER: &[&str] = &[".venv", "venv", ".next"];
+
+fn clone_one(dest: &Path, folder: &str, list: &[Checkout], base: &str, git: &dyn Git) -> Result<(PathBuf, String), (Option<PathBuf>, NoClone)> {
+    let relative = Path::new(folder);
+    let plain = relative.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !plain || folder.is_empty() {
+        return Err((None, NoClone::Unsafe(format!("{folder} is not a folder of the checkout"))));
+    }
+    if relative.file_name().and_then(OsStr::to_str).is_some_and(|name| NEVER.contains(&name)) {
+        return Err((None, NoClone::Unsafe(format!("{folder} keeps the path it was made at: it is never cloned"))));
+    }
+    let cargo = folder == "target" && dest.join("Cargo.toml").is_file();
+    let built = |root: &Path| last_written(&if cargo { root.join("target/debug") } else { root.join(folder) });
+    let source = choose_source(list, base, Path::new(""), built).ok_or((None, NoClone::NothingBuilt))?.path.clone();
+    let fail = |why| (Some(source.clone()), why);
+    if cargo {
+        let c = cargo::clone_target(&source, dest, git).map_err(fail)?;
+        let done = format!("{}: {} sources given the source's times, {} build scripts to run again", c.profiles.join(", "), c.times, c.scripts);
+        return Ok((source, done));
+    }
+    let (from, to) = (source.join(folder), dest.join(folder));
+    if from.join("CMakeCache.txt").exists() {
+        return Err(fail(NoClone::Unsafe(format!("{folder} is a CMake build, which holds its source's path: it is never cloned"))));
+    }
+    if std::fs::symlink_metadata(&to).is_ok() {
+        return Err(fail(NoClone::Present));
+    }
+    let parent = to.parent().unwrap_or(dest);
+    std::fs::create_dir_all(parent).map_err(|e| fail(e.into()))?;
+    probe(&from, parent).map_err(fail)?;
+    let files = clone_tree(&from, &to, &[]).map_err(|e| fail(e.into()))?;
+    Ok((source, format!("{files} entries")))
 }
 
 #[cfg(test)]

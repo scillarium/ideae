@@ -38,7 +38,7 @@ const LEFT_OUT: &[&str] = &["incremental"];
 
 /// Clones `source`'s `target/<profile>` folders into the checkout `dest`,
 /// which has none.
-pub fn clone_target(source: &Path, dest: &Path) -> Result<Cloned, NoClone> {
+pub fn clone_target(source: &Path, dest: &Path, git: &dyn super::Git) -> Result<Cloned, NoClone> {
     let from = source.join("target");
     let to = dest.join("target");
     let profiles: Vec<&str> = PROFILES.iter().copied().filter(|p| from.join(p).is_dir()).collect();
@@ -54,7 +54,7 @@ pub fn clone_target(source: &Path, dest: &Path) -> Result<Cloned, NoClone> {
         make_target_dir(&from, &to)?;
     }
     let mut cloned = Cloned::default();
-    let watched = watched_roots(source);
+    let watched = watched_roots(source, git);
     for profile in profiles {
         let into = to.join(profile);
         cloned.files += super::clone_tree(&from.join(profile), &into, LEFT_OUT)?;
@@ -70,7 +70,7 @@ pub fn clone_target(source: &Path, dest: &Path) -> Result<Cloned, NoClone> {
         }
         cloned.profiles.push(profile.to_string());
     }
-    cloned.times = super::match_mtimes(source, dest)?;
+    cloned.times = super::match_mtimes(source, dest, git)?;
     Ok(cloned)
 }
 
@@ -106,9 +106,9 @@ fn copy_backup_exclusion(from: &Path, to: &Path) {
 /// The folders a build script of `source` may watch that belong to that
 /// checkout alone: the checkout and its own git folder, also as the system
 /// names them (macOS's /tmp is /private/tmp).
-fn watched_roots(source: &Path) -> Vec<PathBuf> {
+fn watched_roots(source: &Path, git: &dyn super::Git) -> Vec<PathBuf> {
     let mut roots = vec![source.to_path_buf()];
-    if let Ok(out) = super::git(source, &["rev-parse", "--absolute-git-dir"])
+    if let Ok(out) = git.look(source, &["rev-parse", "--absolute-git-dir"])
         && let Some(dir) = super::path_of(String::from_utf8_lossy(&out).trim().as_bytes())
     {
         roots.push(dir);
