@@ -170,6 +170,7 @@ fn a_new_task_s_build_is_cloned(cx: &mut TestAppContext) {
     let cargo = |at: &std::path::Path| {
         let out = std::process::Command::new(std::env::var_os("CARGO").unwrap_or("cargo".into()))
             .args(["build", "-v", "--offline"])
+            .env("CARGO_TERM_COLOR", "never")
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("CARGO_BUILD_TARGET_DIR")
             .current_dir(at)
