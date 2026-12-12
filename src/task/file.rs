@@ -2028,6 +2028,10 @@ mod sticky_tests;
 #[path = "file/tests/release.rs"]
 mod release_tests;
 
+#[cfg(test)]
+#[path = "file/tests/change_marks.rs"]
+mod change_marks_tests;
+
 /// The gutter's mark and the scrollbar's of each run of changed lines: green by the lines added,
 /// blue by those changed, red between two lines where some are gone.
 pub(super) fn change_decorations(

@@ -383,3 +383,22 @@ fn a_place_s_range_counted_in_utf16() {
         }
     }
 }
+
+/// The gutter's marks of what changed: a line of any text changed, added or
+/// taken away at every place, each mark over whole characters.
+#[test]
+fn change_marks_over_whole_characters() {
+    for at in places(TEXT) {
+        let now = format!("{}\nновая 🎉\n{}", &TEXT[..at], &TEXT[at..]);
+        let (strip, ruler) = super::file::change_decorations(&Rope::from(now.as_str()), &edit::change_runs(TEXT, &now));
+        assert!(!strip.is_empty());
+        for mark in strip.iter().map(|m| m.range()).chain(ruler.iter().map(|m| m.range())) {
+            whole(&now, mark);
+        }
+        let gone = format!("{}{}", &TEXT[..at], TEXT[at..].split_once('\n').map_or("", |(_, rest)| rest));
+        let (strip, _) = super::file::change_decorations(&Rope::from(gone.as_str()), &edit::change_runs(TEXT, &gone));
+        for mark in strip.iter().map(|m| m.range()) {
+            whole(&gone, mark);
+        }
+    }
+}
