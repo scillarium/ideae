@@ -64,6 +64,8 @@ fn the_scrollbar_stays_in_view_beside_a_long_line(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         gpui_cn::init(cx);
         crate::theme::init(cx);
+        // As the app has them on every system (visible_scrollbars), not as the platform's default.
+        gpui_kit::component::Theme::set_scrollbar_mode(gpui_kit::base::ScrollbarMode::Always, cx);
     });
     let state = cx.new(|cx| DiffState::new([], cx).with_file_marks(true));
     let (_, cx) = cx.add_window_view({
@@ -78,7 +80,7 @@ fn the_scrollbar_stays_in_view_beside_a_long_line(cx: &mut TestAppContext) {
     };
     let top = |cx: &mut VisualTestContext| cx.update(|_, cx| state.read(cx).top_file().map(|path| path.to_string()));
     let click_low_on_the_track = |cx: &mut VisualTestContext| {
-        cx.simulate_click(gpui_kit::point(px(394.), px(190.)), gpui_kit::Modifiers::default());
+        cx.simulate_click(gpui_kit::point(px(394.), px(160.)), gpui_kit::Modifiers::default());
         draw(cx);
     };
     cx.update(|_, cx| state.update(cx, |state, cx| state.update_files([file("a.txt", "one"), file("b.txt", "one"), file("c.txt", "one")], cx)));
