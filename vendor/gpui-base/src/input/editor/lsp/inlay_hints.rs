@@ -249,10 +249,11 @@ impl Lsp {
         let range = 0..text.len();
         let input_state = cx.entity();
 
-        // debounce timer 100ms
+        // ideae patch (inlay-refresh): after typing pauses longer than a host waits before it
+        // tells the server of the edit, so the server answers for the text it is asked about.
         self._inlay_hint_task = cx.spawn_in(window, async move |_, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(100))
+                .timer(Duration::from_millis(600))
                 .await;
 
             let task_result = cx

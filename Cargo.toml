@@ -231,7 +231,8 @@ gpui-cn = { path = "vendor/gpui-cn" }
 #   inlays-styled: 0.13's inlays set by key beside the server's, with a color, background and
 #     margin, an id told when clicked, found again after edits (editor/lsp/inlay_hints.rs,
 #     input/base/inlays.rs, inline_line.rs).
-#   inlay-refresh: the server's hints asked again at the next draw (refresh_inlay_hints).
+#   inlay-refresh: the server's hints asked again at the next draw (refresh_inlay_hints), and
+#     600 ms after typing, once the server has been told of the edit.
 #   edit-prediction: a prediction that edits elsewhere than the cursor, in place of
 #     inline_completion (editor/lsp/edit_prediction.rs, completions.rs).
 #   completion-fixes: Tab takes the item, a snippet as text, the typed word replaced, a stale
