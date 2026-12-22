@@ -160,7 +160,14 @@ impl ChatView {
         let (muted, held) = (theme.muted_foreground, self.thread.held);
         let working = matches!(self.thread.status, Status::Working | Status::Asking);
         let n = self.thread.queued.len();
-        let said = if held { "Not sent: waiting for you" } else { "Sent when the agent is done" };
+        let going = self.thread.going;
+        let said = match going {
+            _ if !held => "Sent when the agent is done".to_string(),
+            0 => "Not sent: waiting for you".to_string(),
+            _ if going >= n => "Sent when the agent is ready".to_string(),
+            1 => "The first is sent when the agent is ready, the rest wait for you".to_string(),
+            _ => format!("The first {going} are sent when the agent is ready, the rest wait for you"),
+        };
         let head = h_flex()
             .gap_2()
             .child(div().flex_1().text_color(if held { theme.warning } else { muted }).child(said))

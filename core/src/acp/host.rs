@@ -175,6 +175,15 @@ impl Host {
                 child.transcript = super::children_dir(journal).join(name).display().to_string();
             }
         }
+        // Your pictures too: a journal carried over or restored has them beside it.
+        if let Some(journal) = &spec.journal {
+            let kept = super::children_dir(journal);
+            for picture in thread.turns.values_mut().flat_map(|t| &mut t.images).chain(thread.queued.iter_mut().flat_map(|p| &mut p.images)) {
+                if let Some(here) = Path::new(&picture.path).file_name().map(|name| kept.join(name)).filter(|here| here.is_file()) {
+                    picture.path = here.display().to_string();
+                }
+            }
+        }
         let children = thread.children.iter().map(|c| (c.id.clone(), PathBuf::from(&c.transcript))).collect();
         let mut host = Self {
             spec,
@@ -364,7 +373,9 @@ impl Host {
                     let mut queued = self.thread.queued.clone();
                     let first = queued.remove(at);
                     queued.insert(0, first);
+                    let going = self.thread.going + usize::from(at >= self.thread.going);
                     self.queue(queued);
+                    self.held(self.thread.held, going);
                     self.send_first = true;
                     self.stop_turn();
                     self.next_queued();
@@ -378,7 +389,9 @@ impl Host {
                 if at < self.thread.queued.len() {
                     let mut queued = self.thread.queued.clone();
                     queued.remove(at);
+                    let going = self.thread.going - usize::from(at < self.thread.going);
                     self.queue(queued);
+                    self.held(self.thread.held, going);
                 }
             }
             ToHost::Policy { policy } => {
@@ -431,9 +444,15 @@ impl Host {
 
     /// What waits, waits for you: not sent on its own.
     fn hold(&mut self, held: bool) {
+        self.held(held, 0);
+    }
+
+    /// `going`: so many of the first go all the same.
+    fn held(&mut self, held: bool, going: usize) {
         let held = held && !self.thread.queued.is_empty();
-        if self.thread.held != held {
-            self.emit(Op::Held { held });
+        let going = if held { going.min(self.thread.queued.len()) } else { 0 };
+        if (self.thread.held, self.thread.going) != (held, going) {
+            self.emit(Op::Held { held, going });
         }
     }
 
@@ -484,8 +503,11 @@ impl Host {
         }
         let busy = self.prompting || matches!(self.thread.status, Status::Starting | Status::Working | Status::Asking | Status::SignIn);
         if busy {
-            queued.push(prompt);
-            return self.queue(queued);
+            // Written now, it does not wait with those held: before them.
+            let (held, going) = (self.thread.held, self.thread.going.min(queued.len()));
+            queued.insert(if held { going } else { queued.len() }, prompt);
+            self.queue(queued);
+            return self.held(held, going + 1);
         }
         let Some(session) = self.thread.session.clone() else { return };
         self.limit_unheld(self.turned);
@@ -649,12 +671,14 @@ impl Host {
         if self.over_budget {
             return self.hold(true);
         }
-        if self.thread.held && !first {
+        if self.thread.held && !first && self.thread.going == 0 {
             return;
         }
+        let going = self.thread.going.saturating_sub(1);
         let mut queued = self.thread.queued.clone();
         let next = queued.remove(0);
         self.queue(queued);
+        self.held(self.thread.held, going);
         self.prompt(next);
     }
 
@@ -666,7 +690,8 @@ impl Host {
     }
 
     fn stop_turn(&mut self) {
-        if !self.prompting {
+        // Outside a turn too: a subagent in the background may ask.
+        if !self.prompting && self.asks.is_empty() {
             return;
         }
         let Some(session) = self.thread.session.clone() else { return };
@@ -699,7 +724,10 @@ impl Host {
         self.emit(Op::Set { ix, entry: Entry::Tool(tool) });
         if self.thread.asking().is_none() && self.thread.status == Status::Asking {
             self.waited();
-            self.emit(Op::Status { status: Status::Working });
+            let status = if self.prompting { Status::Working } else { Status::Done };
+            self.emit(Op::Status { status });
+            // What came while it was asked, with no turn's end to go at.
+            self.next_queued();
         }
     }
 
@@ -1908,6 +1936,7 @@ fn open_journal(path: Option<&Path>) -> (Thread, Option<std::fs::File>, u64, cra
     thread.status = Status::Starting;
     // What waited still does, for you to say when: its turn is no more.
     thread.held = !thread.queued.is_empty();
+    thread.going = 0;
     if let Some(mut turn) = thread.turns.last_entry().filter(|t| t.get().ended.is_none()) {
         turn.get_mut().failed = true;
         turn.get_mut().ended = Some(turn.get().started);
@@ -1916,6 +1945,7 @@ fn open_journal(path: Option<&Path>) -> (Thread, Option<std::fs::File>, u64, cra
     for entry in &mut thread.entries {
         if let Entry::Tool(tool) = entry {
             tool.permission = None;
+            tool.judging = false;
             if matches!(tool.status.as_str(), "pending" | "in_progress") {
                 tool.status = "failed".into();
                 cut.calls.push(crate::cut::Run { what: tool.title.clone(), since: None });
@@ -2314,14 +2344,14 @@ mod tests {
         let journal = [
             Op::Push { entry: Entry::User { text: "build it".into() } },
             Op::Push { entry: tool("cargo build", "completed") },
-            Op::Push { entry: tool("cargo test", "in_progress") },
+            Op::Push { entry: Entry::Tool(Tool { id: "t".into(), title: "cargo test".into(), status: "in_progress".into(), judging: true, ..Default::default() }) },
             Op::Status { status: Status::Working },
         ];
         std::fs::write(&path, journal.iter().map(line).collect::<String>()).unwrap();
         let (thread, _file, _, cut) = open_journal(Some(&path));
         assert_eq!(cut.turn, Some(None));
         assert_eq!(cut.calls.iter().map(|r| r.what.as_str()).collect::<Vec<_>>(), ["cargo test"]);
-        assert!(matches!(&thread.entries[2], Entry::Tool(t) if t.status == "failed"));
+        assert!(matches!(&thread.entries[2], Entry::Tool(t) if t.status == "failed" && !t.judging));
         assert!(cut.notice(0).unwrap().contains("\"what\":\"cargo test\""));
         // Read again: told already, by the snapshot written.
         let (_, _file, _, cut) = open_journal(Some(&path));

@@ -212,6 +212,14 @@ pub fn serve() {
                     io.reply(&id, json!({ "stopReason": "end_turn" }));
                     continue;
                 }
+                if text == "ask later" {
+                    io.reply(&id, json!({ "stopReason": "end_turn" }));
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let tool = json!({ "toolCallId": "later", "title": "git push", "kind": "execute", "status": "pending", "rawInput": { "command": "git push" } });
+                    io.ask("session/request_permission", json!({ "sessionId": session, "toolCall": tool, "options": [{ "optionId": "yes", "name": "Allow once", "kind": "allow_once" }] }), &mut waiting);
+                    io.update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": "later", "status": "failed" }));
+                    continue;
+                }
                 if text.contains("spend") {
                     io.update(&session, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Spent." } }));
                     spent += 0.0013;

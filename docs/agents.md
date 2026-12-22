@@ -184,7 +184,9 @@ Settings → Agents → "Auto: the agent's model looks at unknown commands"
 turns it off; then you are asked.
 
 **Always asked** on Auto, whatever the model would say: pushing and
-publishing, deleting or changing files outside the worktree, `sudo`, running
+publishing, deleting or writing files outside the worktree (a redirect, `cp`,
+`mv`, `tee`… to a path there; the temporary folder is not), deleting all of the
+worktree, `sudo`, running
 what was just downloaded (`curl … | sh`), files of keys and passwords,
 formatting or stopping the machine.
 

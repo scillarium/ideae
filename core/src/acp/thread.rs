@@ -29,6 +29,10 @@ pub struct Thread {
     /// Those wait for you: its turn was stopped, or failed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// Of those held, the first few that do not wait: written since, they
+    /// go as soon as the agent can take them.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub going: usize,
     /// What is known of each prompt's turn, by the prompt's index.
     #[serde(with = "pairs", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub turns: std::collections::BTreeMap<usize, Turn>,
@@ -235,6 +239,10 @@ pub struct Diff {
     pub new: String,
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Permission {
     /// The host's number for the question, to answer it by.
@@ -414,7 +422,11 @@ pub enum Op {
     Usage { usage: Usage },
     Auth { methods: Vec<AuthMethod> },
     Queued { prompts: Vec<Prompt> },
-    Held { held: bool },
+    Held {
+        held: bool,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        going: usize,
+    },
     Turn { ix: usize, turn: Turn },
     Policy { policy: String },
     Images { yes: bool },
@@ -452,7 +464,7 @@ impl Thread {
             Op::Usage { usage } => self.usage = Some(usage),
             Op::Auth { methods } => self.auth = methods,
             Op::Queued { prompts } => self.queued = prompts,
-            Op::Held { held } => self.held = held,
+            Op::Held { held, going } => (self.held, self.going) = (held, going),
             Op::Turn { ix, turn } => {
                 self.turns.insert(ix, turn);
             }

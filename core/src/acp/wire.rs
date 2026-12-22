@@ -11,7 +11,7 @@ use super::thread::{Op, Picture, Thread};
 
 /// Bumped when the messages change: a window meeting a host of another
 /// version starts a new one, which takes the session over.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// What the host is to run.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]

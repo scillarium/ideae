@@ -21,6 +21,8 @@ use crate::acp::thread::{Entry, Op, PermissionOption, Status, Tool};
 const SESSION_MOST: usize = 20;
 /// Failures in a row after which it is not asked any more in this run.
 const FAILED_MOST: usize = 2;
+/// Scripts of one command it is shown.
+const SCRIPTS_MOST: usize = 4;
 /// Of a command and of each prompt of yours, what it is shown.
 const COMMAND_MOST: usize = 24_000;
 const PROMPT_MOST: usize = 2_000;
@@ -308,7 +310,7 @@ impl Host {
         let (Some(session), Some(case)) = (self.judge.session.clone(), self.judge.cases.get(&request)) else { return };
         let Some(tool) = self.tool_at(case.ix) else { return };
         let Some(text) = question(self, tool, &case.call) else {
-            return self.judged(request, Err("it is too long to be looked at".into()), true);
+            return self.judged(request, Err("there is too much of it to be shown whole".into()), true);
         };
         self.judge.asked += 1;
         self.call(Call::Judge { request, step: Step::Ask }, "session/prompt", json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] }));
@@ -522,7 +524,7 @@ fn cut(text: &str, most: usize) -> String {
     if short.len() < text.len() { format!("{short}\n[cut here: the rest is not shown]") } else { short }
 }
 
-/// None: too long to be shown whole, and half of it is not to be judged.
+/// None: too much to be shown whole, and half of it is not to be judged.
 fn question(host: &Host, tool: &Tool, call: &Value) -> Option<String> {
     let root = &host.spec.cwd;
     let kind = call.get("kind").and_then(Value::as_str).unwrap_or(&tool.kind);
@@ -541,8 +543,17 @@ fn question(host: &Host, tool: &Tool, call: &Value) -> Option<String> {
         }
         data.push_str(&format!("The command runs in {}\n{}", dir.display(), shown("command", &line)));
         let mut files = HashSet::new();
-        for file in policy::files_of(root, &dir, &line).into_iter().filter(|f| policy::script(f)) {
-            if files.len() < 4 && files.insert(file.clone()) {
+        let named = policy::files_of(root, &dir, &line);
+        // More than were looked for: what is not among them is not known.
+        if named.len() >= policy::FILES_MOST {
+            return None;
+        }
+        for file in named.into_iter().filter(|f| policy::script(f)) {
+            if files.insert(file.clone()) {
+                // One left out would run unseen.
+                if files.len() > SCRIPTS_MOST {
+                    return None;
+                }
                 let text = match policy::holds(root, &file) {
                     true => std::fs::read(&file).map(|b| cut(&String::from_utf8_lossy(&b), 8_000)).unwrap_or_default(),
                     false => "[outside the task's folder: not shown]".into(),
