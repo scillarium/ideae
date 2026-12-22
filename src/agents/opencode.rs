@@ -305,10 +305,16 @@ impl Adapter for OpenCode {
     }
 
     fn one_shot(&self, profile: &Profile, ask: &Ask) -> Option<OneShot> {
+        Self::asked_once(profile, ask, crate::agents::hooks().and_then(|h| h.exe))
+    }
+}
+
+impl OpenCode {
+    /// `exe`: ideae, which puts the command as its version takes it.
+    fn asked_once(profile: &Profile, ask: &Ask, exe: Option<PathBuf>) -> Option<OneShot> {
         let mut words = last_command(&profile.command).and_then(|(_, last)| words(last)).unwrap_or_else(|| vec![program(&profile.command).to_string()]);
         // `A=1 opencode`: the launcher sets them; `env … opencode`: all of it is the program.
         let vars = words.iter().take_while(|w| w.split_once('=').is_some_and(|(name, _)| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))).count();
-        let exe = crate::agents::hooks().and_then(|h| h.exe);
         if exe.is_none() {
             words.drain(..vars);
         }
@@ -343,9 +349,7 @@ impl Adapter for OpenCode {
         args.splice(0..0, words);
         Some(OneShot { program, args, env, answer: Answer::Printed })
     }
-}
 
-impl OpenCode {
     /// The line that starts it as its version takes it (core/src/opencode.rs).
     /// Windows has no program become another: there it prints that line for
     /// the shell to run.
@@ -679,10 +683,12 @@ for (const q of queues) { q.over = true; q.wake?.(); }
 
     #[test]
     fn one_question() {
-        let shot = OpenCode.one_shot(&profile("opencode"), &Ask::Quick).unwrap();
+        let shot = OpenCode::asked_once(&profile("opencode"), &Ask::Quick, None).unwrap();
         assert_eq!(shot.program, "opencode");
         assert_eq!(shot.args[0], "run");
         assert_eq!(shot.answer, Answer::Printed);
         assert!(shot.env.iter().any(|(k, v)| k == CONTENT_ENV && v.contains(r#""edit":"deny""#)), "it answers, and changes nothing");
+        let shot = OpenCode::asked_once(&profile("env A=1 opencode -c"), &Ask::Quick, Some(PathBuf::from("/ideae"))).unwrap();
+        assert_eq!((shot.program.as_str(), shot.args[..5].join(" ")), ("/ideae", "--opencode env A=1 opencode run".to_string()));
     }
 }
