@@ -108,8 +108,17 @@ A profile can run as a **chat** instead of a terminal (the profile editor's
 as `npx -y @agentclientprotocol/codex-acp`. The agent tab then shows the
 conversation: its messages (markdown), its thinking folded, each tool call
 with its diff and output, its plan, and a prompt (Enter sends, Shift+Enter a
-new line; prompts sent while it works wait their turn, and one can be taken
-back to change, or all dropped).
+new line). PgUp and PgDn turn its pages from the prompt; **↓ Latest** goes
+back to its end, which is followed as it grows only from there.
+
+**What waits.** Prompts sent while it works are listed over the input and
+sent one by one when it is done; each can be sent now (the turn at work is
+stopped for it), changed (back in the input, its pictures with it) or
+dropped. Esc stops the turn and keeps them: they then wait for you, as they
+do after a turn that failed or a restart. A prompt the agent cannot take
+(it has ended, its daily limit is spent) waits there too; one written to an
+agent that has ended starts it again. A turn that did not finish has
+**Retry**. What is written and not sent is kept through a restart of the app.
 
 **Adding one.** Settings → Agents → **Browse ACP agents…** lists the
 agents of the ACP registry by how they would run here: installed already,
@@ -128,7 +137,8 @@ with") and forgets it. The new-task dialog, and each variant, can start a
 task with a model of its own.
 
 **Permissions.** A tool call that asks shows the agent's answers on its
-card, with the change it would make when the agent sends it first; the
+card, the whole command and the change it would make when the agent sends it
+first (Alt+Y allows it once, Alt+N declines, whatever is being written); the
 task's row and the notification say what is asked. An agent with an "auto"
 mode of its own (Claude Code, Codex, Qwen, Kimi) has it in its mode menu.
 One without gets **Permissions** under the chat:
@@ -147,7 +157,8 @@ One without gets **Permissions** under the chat:
   which the agent may have changed;
 - *Allow all*.
 
-Each card says who allowed it. OpenCode, which asks nothing by itself, is
+A conversation gone on with keeps who answers it, and its model and mode,
+whatever was chosen since in another task. Each card says who allowed it. OpenCode, which asks nothing by itself, is
 made to ask, and the rules answer it. A variant left to work answers yes.
 
 **Commands** the agent runs through the app (ACP's terminals; Claude Code's
@@ -165,8 +176,10 @@ terminal agent's subagents' (docs/features.md, Subagents).
 as a link to it. **Follow** opens the files the agent read or changed
 beside the chat, at their line; when it changes files by a command of its
 own that names none (a script), the file of the task written last while
-the command ran. An image pasted (Ctrl+V) goes with the next
-prompt, for agents that take them. The plan of the turn stays above the
+the command ran. A picture pasted (Ctrl+V), files dropped on the chat or
+chosen by the paperclip go with the next prompt: pictures in it, for agents
+that take them, the rest written into the worktree's `.ideae/in/` and named
+in the prompt. The plan of the turn stays above the
 prompt until it is done. `/` lists the agent's own commands (Tab
 completes). A message has **Copy** on hover.
 

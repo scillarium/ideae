@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::thread::{AuthMethod, ConfigOption, Diff, Entry, Location, Op, OptionValue, Permission, PermissionOption, PlanItem, SlashCommand, Status, Thread, Tokens, Tool, Usage, acp_tokens};
+use super::thread::{AuthMethod, ConfigOption, Diff, Entry, Location, Op, OptionValue, Permission, PermissionOption, Picture, PlanItem, Prompt, SlashCommand, Status, Thread, Tokens, Tool, Turn, Usage, acp_tokens};
 use super::wire::{self, HostSpec, ToHost, ToWindow};
 
 /// What tells the user of a question no window sees (the app's desktop
@@ -112,8 +112,10 @@ pub struct Host {
     /// The tool call that shows each terminal, by its id.
     shown_at: HashMap<String, usize>,
     next_terminal: u64,
-    /// The files and images of the prompts queued, in their order.
-    queued_with: VecDeque<(Vec<PathBuf>, Vec<wire::Image>)>,
+    /// The first prompt queued goes at the turn's end, held or not.
+    send_first: bool,
+    /// Since when a question of this turn waits for you.
+    asking_since: Option<Instant>,
     tx: Option<mpsc::Sender<Event>>,
     /// The first prompt of a new session, if the one asked for is not loaded.
     otherwise: Option<String>,
@@ -181,7 +183,8 @@ impl Host {
             terminals: HashMap::new(),
             shown_at: HashMap::new(),
             next_terminal: 0,
-            queued_with: VecDeque::new(),
+            send_first: false,
+            asking_since: None,
             tx: None,
             starting: None,
             restarted: None,
@@ -202,7 +205,10 @@ impl Host {
         // Spent before it starts: nothing goes.
         host.over_budget = host.spec.budget.is_some_and(|b| b <= 0.0);
         host.reindex_tools();
-        if host.thread.policy != host.spec.policy {
+        // A conversation gone on with keeps who answers its questions: the
+        // spec has what was chosen last, in whatever task that was.
+        let begun = !host.thread.policy.is_empty() && host.prompted();
+        if !begun && host.thread.policy != host.spec.policy {
             let policy = host.spec.policy.clone();
             host.record(Op::Policy { policy });
         }
@@ -299,7 +305,10 @@ impl Host {
                 let thread = Box::new(self.thread.clone());
                 (self.out)(ToWindow::Hello { version: wire::VERSION, thread });
             }
-            ToHost::Prompt { text, files, images } => self.prompt(text, files, images),
+            ToHost::Prompt { text, files, images } => {
+                let images = images.into_iter().filter_map(|i| self.keep_image(i)).collect();
+                self.prompt(Prompt { text, files, images })
+            }
             ToHost::Cancel => self.cancel(),
             ToHost::Answer { request, option } => self.answer(request, option, None),
             ToHost::Choose { id, value } => self.choose(id, value),
@@ -311,19 +320,33 @@ impl Host {
                     self.finish_read(read, text);
                 }
             }
-            ToHost::Unqueue => {
-                self.queued_with.clear();
-                self.emit(Op::Queued { prompts: Vec::new() })
+            ToHost::Unqueue => self.queue(Vec::new()),
+            ToHost::SendNow { at } => {
+                if at < self.thread.queued.len() {
+                    let mut queued = self.thread.queued.clone();
+                    let first = queued.remove(at);
+                    queued.insert(0, first);
+                    self.queue(queued);
+                    self.send_first = true;
+                    self.stop_turn();
+                    self.next_queued();
+                }
+            }
+            ToHost::Unhold => {
+                self.hold(false);
+                self.next_queued();
             }
             ToHost::Take { at } => {
                 if at < self.thread.queued.len() {
                     let mut queued = self.thread.queued.clone();
                     queued.remove(at);
-                    self.queued_with.remove(at);
-                    self.emit(Op::Queued { prompts: queued });
+                    self.queue(queued);
                 }
             }
-            ToHost::Policy { policy } => self.emit(Op::Policy { policy }),
+            ToHost::Policy { policy } => {
+                self.spec.policy = policy.clone();
+                self.emit(Op::Policy { policy })
+            }
             ToHost::Otherwise { prompt } => self.otherwise = Some(prompt),
             ToHost::Detached => {
                 self.window_here = false;
@@ -348,33 +371,84 @@ impl Host {
         }
     }
 
-    fn prompt(&mut self, text: String, files: Vec<PathBuf>, images: Vec<wire::Image>) {
-        let text = text.trim_end().to_string();
-        if text.is_empty() && images.is_empty() {
+    fn prompted(&self) -> bool {
+        self.thread.entries.iter().any(|e| matches!(e, Entry::User { .. }))
+    }
+
+    /// The prompts that wait, from now; none left, nothing is held.
+    fn queue(&mut self, prompts: Vec<Prompt>) {
+        let none = prompts.is_empty();
+        self.emit(Op::Queued { prompts });
+        if none {
+            self.send_first = false;
+            self.hold(false);
+        }
+    }
+
+    /// What waits, waits for you: not sent on its own.
+    fn hold(&mut self, held: bool) {
+        let held = held && !self.thread.queued.is_empty();
+        if self.thread.held != held {
+            self.emit(Op::Held { held });
+        }
+    }
+
+    /// A pasted picture into its file beside the journal: the thread has its
+    /// path, not its bytes. It goes with the conversation, as its subagents' files do.
+    fn keep_image(&self, image: wire::Image) -> Option<Picture> {
+        if let Some(path) = image.path {
+            return Some(Picture { mime: image.mime, path });
+        }
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(&image.data).ok()?;
+        let ext = image.mime.strip_prefix("image/").filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or("png");
+        let file = self.kept_dir().join(format!("image-{:016x}.{ext}", crate::paths::stable_hash(&bytes)));
+        if !file.is_file() {
+            std::fs::create_dir_all(file.parent()?).ok()?;
+            crate::fsx::write_atomic(&file, &bytes).ok()?;
+        }
+        Some(Picture { mime: image.mime, path: file.display().to_string() })
+    }
+
+    /// Where the files that go with the conversation are.
+    fn kept_dir(&self) -> PathBuf {
+        match &self.spec.journal {
+            Some(journal) => super::children_dir(journal),
+            None => std::env::temp_dir().join("ideae-acp-children"),
+        }
+    }
+
+    fn prompt(&mut self, prompt: Prompt) {
+        let prompt = Prompt { text: prompt.text.trim_end().to_string(), ..prompt };
+        if prompt.text.is_empty() && prompt.images.is_empty() {
             return;
         }
-        if self.over_budget {
-            return self.notice("This agent's daily limit is spent: your prompt was not sent. Raise the limit in its profile (Settings → Agents), or go on tomorrow.".into());
-        }
-        // Ended: nothing would take it, and the chat would wait for ever.
-        if !self.thread.status.live() || (self.agent.is_none() && self.thread.status != Status::Starting) {
-            return self.notice("The agent has ended: your prompt was not sent. Restart it to go on.".into());
+        let mut queued = self.thread.queued.clone();
+        // Nothing would take it now: kept with those that wait, not lost.
+        let refused = if self.over_budget {
+            Some("This agent's daily limit is spent: your prompt was not sent, it waits above the input. Raise the limit in its profile (Settings → Agents), or go on tomorrow.")
+        } else if !self.thread.status.live() || (self.agent.is_none() && self.thread.status != Status::Starting) {
+            Some("The agent has ended: your prompt was not sent, it waits above the input. Restart it to go on.")
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            queued.push(prompt);
+            self.queue(queued);
+            self.hold(true);
+            return self.notice(why.into());
         }
         let busy = self.prompting || matches!(self.thread.status, Status::Starting | Status::Working | Status::Asking | Status::SignIn);
-        if busy && self.thread.status.live() {
-            let mut queued = self.thread.queued.clone();
-            queued.push(text);
-            self.queued_with.push_back((files, images));
-            return self.emit(Op::Queued { prompts: queued });
+        if busy {
+            queued.push(prompt);
+            return self.queue(queued);
         }
         let Some(session) = self.thread.session.clone() else { return };
         self.limit_unheld(self.turned);
-        let shown = match images.len() {
-            0 => text.clone(),
-            n => format!("{text}\n\n[{n} image{}]", if n == 1 { "" } else { "s" }).trim().to_string(),
-        };
         let ix = self.thread.entries.len();
-        self.emit(Op::Push { entry: Entry::User { text: shown } });
+        let Prompt { text, files, images } = prompt;
+        self.emit(Op::Push { entry: Entry::User { text: text.clone() } });
+        self.emit(Op::Turn { ix, turn: Turn { files: files.clone(), images: images.clone(), started: now_ms(), ..Default::default() } });
         self.emit(Op::Status { status: Status::Working });
         // The files as they are before it, to come back to: taken before the
         // agent has it (it may change them at once), after the window shows it.
@@ -389,12 +463,37 @@ impl Host {
             blocks.push(json!({ "type": "resource_link", "uri": format!("file://{}", file.display()), "name": name }));
         }
         if self.thread.images {
-            blocks.extend(images.iter().map(|i| json!({ "type": "image", "mimeType": i.mime, "data": i.data })));
+            use base64::Engine as _;
+            blocks.extend(images.iter().filter_map(|i| {
+                let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&i.path).ok()?);
+                Some(json!({ "type": "image", "mimeType": i.mime, "data": data }))
+            }));
         }
         if let Some(notice) = std::mem::take(&mut self.cut).notice(crate::cut::now()) {
             blocks.push(json!({ "type": "text", "text": notice }));
         }
         self.call(Call::Prompt, "session/prompt", json!({ "sessionId": session, "prompt": blocks }));
+    }
+
+    /// The last prompt's turn is over; `failed`: not because the agent was done.
+    fn end_turn(&mut self, failed: bool) {
+        self.waited();
+        let Some((&ix, turn)) = self.thread.turns.last_key_value().filter(|(_, t)| t.ended.is_none()) else { return };
+        let turn = Turn { ended: Some(now_ms()), failed, ..turn.clone() };
+        self.emit(Op::Turn { ix, turn });
+        if failed {
+            // What waited was to come after it, not in its place.
+            self.hold(true);
+        }
+    }
+
+    /// The time a question waited, onto its turn.
+    fn waited(&mut self) {
+        let Some(since) = self.asking_since.take() else { return };
+        if let Some((&ix, turn)) = self.thread.turns.last_key_value().filter(|(_, t)| t.ended.is_none()) {
+            let turn = Turn { waited: turn.waited + since.elapsed().as_millis() as u64, ..turn.clone() };
+            self.emit(Op::Turn { ix, turn });
+        }
     }
 
     /// The oldest checkpoints' refs dropped past the last KEPT (a tree two
@@ -490,26 +589,38 @@ impl Host {
     fn next_queued(&mut self) {
         // Still starting or asking: the queue waits as it is, in its order.
         let busy = matches!(self.thread.status, Status::Starting | Status::Working | Status::Asking | Status::SignIn);
-        if self.thread.queued.is_empty() || self.prompting || busy || self.thread.session.is_none() {
+        if self.thread.queued.is_empty() || self.prompting || busy || !self.thread.status.live() || self.thread.session.is_none() {
+            return;
+        }
+        let first = std::mem::take(&mut self.send_first);
+        if self.over_budget {
+            return self.hold(true);
+        }
+        if self.thread.held && !first {
             return;
         }
         let mut queued = self.thread.queued.clone();
         let next = queued.remove(0);
-        let (files, images) = self.queued_with.pop_front().unwrap_or_default();
-        self.emit(Op::Queued { prompts: queued });
-        self.prompt(next, files, images);
+        self.queue(queued);
+        self.prompt(next);
     }
 
+    /// The turn stopped by you: what waits for its end is kept, held.
     fn cancel(&mut self) {
+        self.send_first = false;
+        self.hold(true);
+        self.stop_turn();
+    }
+
+    fn stop_turn(&mut self) {
+        if !self.prompting {
+            return;
+        }
         let Some(session) = self.thread.session.clone() else { return };
         self.notify("session/cancel", json!({ "sessionId": session }));
         let waiting: Vec<u64> = self.asks.keys().copied().collect();
         for request in waiting {
             self.answer(request, None, Some("Cancelled".into()));
-        }
-        if !self.thread.queued.is_empty() {
-            self.queued_with.clear();
-            self.emit(Op::Queued { prompts: Vec::new() });
         }
     }
 
@@ -537,6 +648,7 @@ impl Host {
         self.respond(rpc, outcome);
         self.emit(Op::Set { ix, entry: Entry::Tool(tool) });
         if self.asks.is_empty() && self.thread.status == Status::Asking {
+            self.waited();
             self.emit(Op::Status { status: Status::Working });
         }
     }
@@ -544,6 +656,9 @@ impl Host {
     fn choose(&mut self, id: String, value: String) {
         let Some(session) = self.thread.session.clone() else { return };
         let Some(option) = self.thread.options.iter().find(|o| o.id == id).cloned() else { return };
+        // Its process may be started again: with this, not with what it began with.
+        self.spec.options.retain(|(known, _)| *known != id);
+        self.spec.options.push((id.clone(), value.clone()));
         let call = Call::Choose { id: id.clone(), value: value.clone() };
         match option.legacy.as_deref() {
             Some("mode") => self.call(call, "session/set_mode", json!({ "sessionId": session, "modeId": value })),
@@ -625,22 +740,29 @@ impl Host {
                     }
                 }
                 let options = config_options(&result);
+                // A conversation gone on with keeps its model and mode: the
+                // spec has what was chosen last, in whatever task that was.
+                let kept: Vec<(String, String)> = match call {
+                    Call::LoadSession if self.prompted() => self.thread.options.iter().map(|o| (o.id.clone(), o.current.clone())).collect(),
+                    _ => Vec::new(),
+                };
+                let wanted: Vec<(String, String)> = self.spec.options.iter().filter(|(id, _)| !kept.iter().any(|(k, _)| k == id)).chain(&kept).cloned().collect();
                 if !options.is_empty() || !self.thread.options.is_empty() {
                     self.emit(Op::Options { options });
                 }
-                let status = if self.thread.entries.iter().any(|e| matches!(e, Entry::User { .. })) { Status::Done } else { Status::Idle };
+                let status = if self.prompted() { Status::Done } else { Status::Idle };
                 self.emit(Op::Status { status });
                 if !self.thread.auth.is_empty() {
                     self.emit(Op::Auth { methods: Vec::new() });
                 }
-                for (id, value) in self.spec.options.clone() {
+                for (id, value) in wanted {
                     let known = self.thread.options.iter().find(|o| o.id == id);
                     if known.is_some_and(|o| o.current != value && o.values.iter().any(|v| v.value == value)) {
                         self.choose(id, value);
                     }
                 }
                 if let Some(first) = first {
-                    self.prompt(first, Vec::new(), Vec::new());
+                    self.prompt(Prompt { text: first, ..Default::default() });
                 }
                 self.next_queued();
             }
@@ -655,6 +777,7 @@ impl Host {
                 // One cancelled may have used nothing to tell of.
                 self.turned |= reason != "cancelled";
                 self.limit_unheld(false);
+                self.end_turn(false);
                 if self.thread.status.live() && self.thread.status != Status::SignIn {
                     self.emit(Op::Status { status: Status::Done });
                 }
@@ -690,7 +813,9 @@ impl Host {
                 self.new_session();
             }
             _ if code == AUTH_REQUIRED => {
-                self.prompting = false;
+                if std::mem::take(&mut self.prompting) {
+                    self.end_turn(true);
+                }
                 self.notice(message);
                 self.emit(Op::Auth { methods: self.auth_methods.clone() });
                 self.emit(Op::Status { status: Status::SignIn });
@@ -698,6 +823,7 @@ impl Host {
             Call::Prompt => {
                 self.prompting = false;
                 self.notice(message);
+                self.end_turn(true);
                 self.emit(Op::Status { status: Status::Done });
                 self.next_queued();
             }
@@ -713,7 +839,7 @@ impl Host {
     fn open_session(&mut self) {
         // A session never prompted is kept by no agent: there is nothing to
         // load. One asked for by id (another agent's, carried on) may be.
-        let prompted = self.thread.entries.iter().any(|e| matches!(e, Entry::User { .. }));
+        let prompted = self.prompted();
         match self.spec.resume.clone().or_else(|| self.thread.session.clone()) {
             Some(id) if self.load_session && (prompted || self.spec.resume.is_some()) => {
                 // Its replay is the journal's again, unless this window has none.
@@ -830,6 +956,7 @@ impl Host {
                     return self.answer(request, yes, Some(why.clone()));
                 }
                 self.asked_at.insert(request, Instant::now());
+                self.asking_since.get_or_insert_with(Instant::now);
                 self.emit(Op::Status { status: Status::Asking });
                 // Nobody at a window: the desktop is told, or it waits unseen.
                 if !self.window_here {
@@ -1126,10 +1253,7 @@ impl Host {
         if self.replaying && self.thread.children.iter().any(|c| c.id == id) {
             return;
         }
-        let dir = match &self.spec.journal {
-            Some(journal) => super::children_dir(journal),
-            None => std::env::temp_dir().join("ideae-acp-children"),
-        };
+        let dir = self.kept_dir();
         let file = self.children.entry(id.to_string()).or_insert_with(|| dir.join(format!("acp-{}.jsonl", id.replace(['/', '\\'], "_")))).clone();
         let mut child = self.thread.children.iter().find(|c| c.id == id).cloned().unwrap_or_else(|| super::thread::ChildInfo { id: id.to_string(), state: "running".into(), parent, ..Default::default() });
         child.transcript = file.display().to_string();
@@ -1229,6 +1353,13 @@ impl Host {
                 tool.output = tail(&output, OUTPUT_KEPT);
             }
         }
+        if let Some(about) = call.get("rawInput").and_then(|raw| about(&self.spec.cwd, raw)) {
+            tool.about = Some(about);
+        }
+        // Said by its title already.
+        if tool.about.as_ref().is_some_and(|about| tool.title.contains(about.as_str())) {
+            tool.about = None;
+        }
         if !asked && matches!(tool.status.as_str(), "completed" | "failed") && tool.permission.is_some() {
             tool.permission = None;
         }
@@ -1320,6 +1451,9 @@ impl Host {
                     self.emit(Op::Set { ix, entry: Entry::Tool(tool) });
                 }
             }
+        }
+        if mid_turn {
+            self.end_turn(true);
         }
         self.calls.clear();
         self.reads.clear();
@@ -1738,7 +1872,12 @@ fn open_journal(path: Option<&Path>) -> (Thread, Option<std::fs::File>, u64, cra
         cut.turn = Some(None);
     }
     thread.status = Status::Starting;
-    thread.queued.clear();
+    // What waited still does, for you to say when: its turn is no more.
+    thread.held = !thread.queued.is_empty();
+    if let Some(mut turn) = thread.turns.last_entry().filter(|t| t.get().ended.is_none()) {
+        turn.get_mut().failed = true;
+        turn.get_mut().ended = Some(turn.get().started);
+    }
     thread.auth.clear();
     for entry in &mut thread.entries {
         if let Entry::Tool(tool) = entry {
@@ -1912,6 +2051,30 @@ fn option_value(v: &Value) -> Option<OptionValue> {
         name: v.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
         description: v.get("description").and_then(Value::as_str).map(str::to_string),
     })
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// What a tool call is about, out of what it was given: the command, what is
+/// looked for and where, the file, from the worktree when inside it.
+fn about(cwd: &Path, raw: &Value) -> Option<String> {
+    let text = |keys: &[&str]| keys.iter().find_map(|k| raw.get(k)).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
+    let inside = |path: &str| match Path::new(path).strip_prefix(cwd) {
+        Ok(rest) if rest.as_os_str().is_empty() => ".".to_string(),
+        Ok(rest) => rest.display().to_string(),
+        Err(_) => path.to_string(),
+    };
+    if let Some(command) = text(&["command", "cmd"]) {
+        return Some(command.to_string());
+    }
+    let path = text(&["filePath", "file_path", "path", "notebook_path", "directory"]).map(inside);
+    match (text(&["pattern", "query", "regex", "url"]), path) {
+        (Some(what), Some(path)) => Some(format!("{what} in {path}")),
+        (Some(what), None) => Some(what.to_string()),
+        (None, path) => path,
+    }
 }
 
 /// A content block as text: what an image or a resource is, by its name.

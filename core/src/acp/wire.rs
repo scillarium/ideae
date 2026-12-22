@@ -7,11 +7,11 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::thread::{Op, Thread};
+use super::thread::{Op, Picture, Thread};
 
 /// Bumped when the messages change: a window meeting a host of another
 /// version starts a new one, which takes the session over.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// What the host is to run.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -79,6 +79,11 @@ pub enum ToHost {
     Buffer { request: u64, text: Option<String> },
     /// Drop prompts queued while the agent worked.
     Unqueue,
+    /// The queued prompt at `at` goes now, before the others: a turn at
+    /// work is stopped for it.
+    SendNow { at: usize },
+    /// Prompts held go on, one by one.
+    Unhold,
     /// The daemon: the last window went (a question then notifies).
     Detached,
     /// Take back one queued prompt (to change it): dropped from the queue.
@@ -100,8 +105,17 @@ pub enum ToHost {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Image {
     pub mime: String,
-    /// Base64.
+    /// Base64; empty for one the host keeps already.
     pub data: String,
+    /// Where the host keeps it: a picture sent again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl Image {
+    pub fn kept(picture: &Picture) -> Image {
+        Image { mime: picture.mime.clone(), data: String::new(), path: Some(picture.path.clone()) }
+    }
 }
 
 impl ToHost {

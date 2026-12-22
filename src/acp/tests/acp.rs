@@ -133,18 +133,40 @@ fn an_acp_agent_through_its_host() {
     w.send(ToHost::prompt("slow"));
     w.until("working", |t, _| t.status == Status::Working);
     w.send(ToHost::prompt("then this"));
-    w.until("queued", |t, _| t.queued == ["then this"]);
+    let waiting = |t: &Thread| t.queued.iter().map(|p| p.text.clone()).collect::<Vec<_>>();
+    w.until("queued", |t, _| waiting(t) == ["then this"]);
     w.send(ToHost::prompt("and that"));
-    w.until("two queued", |t, _| t.queued == ["then this", "and that"]);
+    w.until("two queued", |t, _| waiting(t) == ["then this", "and that"]);
     w.send(ToHost::Take { at: 0 });
-    w.until("one taken back", |t, _| t.queued == ["and that"]);
+    w.until("one taken back", |t, _| waiting(t) == ["and that"]);
     w.send(ToHost::Cancel);
-    w.until("cancelled", |t, _| t.status == Status::Done && t.queued.is_empty());
+    w.until("cancelled, what waited held", |t, _| t.status == Status::Done && t.held && waiting(t) == ["and that"]);
+    let turn = w.thread.turns.last_key_value().unwrap().1.clone();
+    assert!(turn.ended.is_some_and(|ended| ended >= turn.started) && !turn.failed, "{turn:?}");
+
+    // One sent now stops the turn at work and goes before what waits, which goes on after it.
+    w.send(ToHost::prompt("slow again"));
+    w.until("working", |t, _| t.status == Status::Working);
+    let picture = crate::acp::wire::Image { mime: "image/png".into(), data: "iVBORw0KGgo=".into(), path: None };
+    w.send(ToHost::Prompt { text: "hi at once".into(), files: vec![dir.join("f.txt")], images: vec![picture] });
+    w.until("queued after it", |t, _| waiting(t) == ["and that", "hi at once"]);
+    w.send(ToHost::SendNow { at: 1 });
+    w.until("sent before it", |t, _| t.status == Status::Done && t.last_said() == Some("Hello there.") && waiting(t) == ["and that"]);
+    let (ix, turn) = w.thread.turns.last_key_value().unwrap();
+    assert!(matches!(&w.thread.entries[*ix], Entry::User { text } if text == "hi at once"));
+    assert_eq!((turn.files.len(), turn.images.len()), (1, 1));
+    assert_eq!(std::fs::read(&turn.images[0].path).unwrap(), b"\x89PNG\r\n\x1a\n", "the picture in a file, not in the thread");
     let before = w.thread.entries.clone();
+    w.send(ToHost::Policy { policy: "all".into() });
+    w.until("the policy", |t, _| t.policy == "all");
     w.send(ToHost::Stop);
 
-    let mut w = Window::open(HostSpec { resume: Some("fake-1".into()), ..spec });
-    w.until("the session again", |t, _| t.status == Status::Done && t.option("model").is_some());
+    // A window that has what was chosen elsewhere since: this conversation keeps its own.
+    let elsewhere = HostSpec { policy: "ask".into(), options: vec![("model".into(), "small".into())], ..spec.clone() };
+    let mut w = Window::open(HostSpec { resume: Some("fake-1".into()), ..elsewhere });
+    w.until("the session again", |t, _| t.status == Status::Done && t.option("model").is_some_and(|o| o.current == "big"));
+    assert_eq!(w.thread.policy, "all", "who answers, as it was chosen here");
+    assert_eq!((waiting(&w.thread), w.thread.held), (vec!["and that".to_string()], true), "what waited still waits");
     assert_eq!(w.thread.entries, before, "the thread from the journal, the replay not added");
     assert!(w.thread.commands.iter().any(|c| c.name == "review"), "its commands, told while it loaded");
     assert_eq!(w.thread.children.iter().map(|c| c.state.as_str()).collect::<Vec<_>>(), ["idle"], "its subagent of before, not at work again");
@@ -355,6 +377,7 @@ fn an_acp_agent_that_ends_mid_turn() {
     w.send(ToHost::prompt("hi"));
     w.until("an answer", |t, _| t.status == Status::Done);
     w.send(ToHost::prompt("crash"));
+    w.until("the turn failed", |t, _| t.turns.last_key_value().is_some_and(|(_, turn)| turn.failed));
     w.until("started again", |t, _| t.status == Status::Done && t.entries.iter().any(|e| matches!(e, Entry::Notice { text } if text.contains("started again"))));
     let notice = w.thread.entries.iter().rev().find_map(|e| match e { Entry::Notice { text } => Some(text.clone()), _ => None }).unwrap();
     assert!(notice.contains("out of memory"), "{notice}");
@@ -369,13 +392,13 @@ fn an_acp_agent_that_ends_mid_turn() {
     w.send(ToHost::prompt("hi"));
     w.until("an answer after", |t, _| t.status == Status::Done && t.last_said() == Some("Hello there."));
     w.send(ToHost::prompt("crash"));
-    w.send(ToHost::prompt("crash"));
     // Twice in a minute: it stays ended, and says why.
     w.until("ended", |t, _| matches!(&t.status, Status::Exited(Some(why)) if why.contains("out of memory")));
     // A prompt now goes nowhere, and says so, not "working" for ever.
     w.send(ToHost::prompt("are you there"));
     w.until("told", |t, _| t.entries.iter().any(|e| matches!(e, Entry::Notice { text } if text.contains("not sent"))));
     assert!(matches!(w.thread.status, Status::Exited(_)));
+    assert!(w.thread.held && w.thread.queued.iter().any(|p| p.text == "are you there"), "and is not lost");
     w.send(ToHost::Stop);
 
     let mut w = Window::open(HostSpec { command: "no-such-agent-here --acp".into(), journal: None, ..spec });

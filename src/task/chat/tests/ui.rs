@@ -40,8 +40,8 @@ fn focus_prompt(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle, view
     .unwrap();
 }
 
-/// A question answered by its letter, the letter not typed; Esc stops
-/// the turn.
+/// A question answered by Alt and its letter, whatever is being written; a
+/// letter alone is text. Esc stops the turn.
 #[gpui_kit::test]
 fn a_question_is_answered_by_its_key(cx: &mut TestAppContext) {
     let (handle, view) = chat(cx);
@@ -57,10 +57,14 @@ fn a_question_is_answered_by_its_key(cx: &mut TestAppContext) {
     };
     view.update(cx, |v, cx| v.hear(vec![ToWindow::Hello { version: crate::acp::wire::VERSION, thread: Box::new(thread(Status::Asking, vec![Entry::User { text: "fix it".into() }, Entry::Tool(tool)])) }], cx));
     focus_prompt(cx, handle, &view);
-    press(cx, handle, "y");
+    for letter in ["a", "l", "y"] {
+        press(cx, handle, letter);
+    }
+    assert!(view.read_with(cx, |v, _| v.sent.borrow().is_empty()), "words begun answer nothing");
+    press(cx, handle, "alt-y");
     let (sent, typed) = view.read_with(cx, |v, cx| (v.sent.borrow().clone(), v.input.read(cx).text().to_string()));
     assert!(sent.iter().any(|m| matches!(m, ToHost::Answer { request: 7, option: Some(o) } if o == "yes")), "{sent:?}");
-    assert_eq!(typed, "", "the letter answered, not typed");
+    assert_eq!(typed, "aly", "what was being written stays");
     press(cx, handle, "escape");
     assert!(view.read_with(cx, |v, _| v.sent.borrow().iter().any(|m| matches!(m, ToHost::Cancel))), "Esc stops the turn");
 }
@@ -136,4 +140,96 @@ fn prompts_are_listed_to_go_to(cx: &mut TestAppContext) {
     view.update(cx, |v, cx| v.show_entry(2, cx));
     cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
     assert_eq!(view.read_with(cx, |v, _| v.prompt_in_view()), Some(1));
+}
+
+fn hello(cx: &mut TestAppContext, view: &Entity<ChatView>, thread: Thread) {
+    view.update(cx, |v, cx| v.hear(vec![ToWindow::Hello { version: crate::acp::wire::VERSION, thread: Box::new(thread) }], cx));
+}
+
+fn draw(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+}
+
+fn long_thread(status: Status) -> Thread {
+    let mut entries = Vec::new();
+    for n in 0..12 {
+        entries.push(Entry::User { text: format!("question {n}") });
+        entries.push(Entry::Agent { text: "An answer of some length.\n\n".repeat(12) });
+    }
+    thread(status, entries)
+}
+
+/// PgUp from the prompt turns the conversation's page, and what streams in
+/// below leaves the place read where it is; ↓ Latest goes back to the end.
+#[gpui_kit::test]
+fn pages_turn_from_the_prompt(cx: &mut TestAppContext) {
+    use crate::acp::thread::Op;
+    let (handle, view) = chat(cx);
+    hello(cx, &view, long_thread(Status::Working));
+    focus_prompt(cx, handle, &view);
+    let at = |cx: &mut TestAppContext| view.read_with(cx, |v, _| (v.list.logical_scroll_top().item_ix, v.list.logical_scroll_top().offset_in_item, v.list.is_following_tail()));
+    assert!(at(cx).2, "it follows its end");
+    press(cx, handle, "pageup");
+    draw(cx, handle);
+    press(cx, handle, "pageup");
+    draw(cx, handle);
+    let read = at(cx);
+    assert!(!read.2 && read.0 < 23, "{read:?}");
+    // More of the last answer, and the one in view itself said anew.
+    view.update(cx, |v, cx| v.hear(vec![ToWindow::Op { op: Op::Append { ix: 23, text: "more ".repeat(400) } }, ToWindow::Op { op: Op::Push { entry: Entry::Agent { text: "and more".into() } } }], cx));
+    draw(cx, handle);
+    assert_eq!(at(cx), read, "what is read stays in place");
+    cx.update_window(handle, |_, window, cx| window.click("chat-latest", cx)).unwrap();
+    draw(cx, handle);
+    assert!(at(cx).2);
+}
+
+/// What waits is listed over the prompt: sent now, taken back with its
+/// text, dropped; a turn that failed can be asked again.
+#[gpui_kit::test]
+fn what_waits_and_what_failed(cx: &mut TestAppContext) {
+    use crate::acp::thread::{Prompt, Turn};
+    let (handle, view) = chat(cx);
+    let mut t = thread(Status::Done, vec![Entry::User { text: "build it".into() }]);
+    t.queued = vec![Prompt { text: "then this".into(), ..Default::default() }, Prompt { text: "and that".into(), ..Default::default() }];
+    t.held = true;
+    t.turns.insert(0, Turn { failed: true, files: vec!["/w/a.rs".into()], ..Default::default() });
+    hello(cx, &view, t);
+    draw(cx, handle);
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap()
+    };
+    click(cx, "chat-retry");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("chat-queued-now", 1usize), cx);
+        window.click(("chat-queued-change", 0usize), cx);
+    })
+    .unwrap();
+    let sent = view.read_with(cx, |v, _| v.sent.borrow().clone());
+    assert!(matches!(&sent[0], ToHost::Prompt { text, files, .. } if text == "build it" && files.len() == 1), "{sent:?}");
+    assert!(matches!(&sent[1..], [ToHost::SendNow { at: 1 }, ToHost::Take { at: 0 }]), "{sent:?}");
+    assert_eq!(view.read_with(cx, |v, cx| v.input.read(cx).text().to_string()), "then this");
+}
+
+/// Its host started again has what was chosen in this conversation, not
+/// what the view was made with.
+#[gpui_kit::test]
+fn a_restart_keeps_what_was_chosen(cx: &mut TestAppContext) {
+    use crate::acp::thread::ConfigOption;
+    let (_, view) = chat(cx);
+    let mut t = thread(Status::Done, vec![Entry::User { text: "hi".into() }]);
+    t.policy = "all".into();
+    t.options = vec![ConfigOption { id: "model".into(), current: "big".into(), ..Default::default() }];
+    hello(cx, &view, t);
+    let spec = view.update(cx, |v, _| {
+        v.spec.policy = "rules".into();
+        v.spec.options = vec![("model".into(), "small".into())];
+        v.spec_now()
+    });
+    assert_eq!((spec.policy.as_str(), spec.options, spec.resume), ("all", vec![("model".to_string(), "big".to_string())], Some("s".to_string())));
 }

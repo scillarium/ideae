@@ -4,7 +4,9 @@ use crate::acp::link::Link;
 use crate::acp::thread::{ConfigOption, Entry, Op, Status, Thread};
 use crate::acp::wire::{HostSpec, ToHost, ToWindow};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::{ClipboardEntry, ImageFormat};
+use gpui_kit::ImageFormat;
+
+mod send;
 
 // ---------------------------------------------------------------- chat
 
@@ -32,8 +34,13 @@ pub struct ChatView {
     /// When each tool call still running was first seen: one that names no
     /// file (a script run in the shell) is followed by what changed since.
     began: std::collections::HashMap<String, std::time::SystemTime>,
-    /// Pasted images for the next prompt: what they are, and their size.
-    images: Vec<(crate::acp::wire::Image, usize)>,
+    /// Pictures and files for the next prompt.
+    tray: crate::attach::Tray,
+    tray_seen: usize,
+    /// The draft of a run before was looked for: from then on it is written.
+    draft_read: bool,
+    draft_saving: bool,
+    _drafting: Task<()>,
     /// The current plan opened in full.
     plan_open: bool,
     /// Stopped while out of view: started again when shown.
@@ -85,6 +92,8 @@ struct Search {
 #[derive(Clone)]
 struct Row {
     entry: usize,
+    /// A paragraph after the block before it, not the rest of its code.
+    gap: bool,
     start: usize,
     end: usize,
     text: Option<SharedString>,
@@ -199,6 +208,13 @@ impl ChatView {
     pub(super) fn new(id: String, spec: HostSpec, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self::unlinked(id, spec, task, window, cx);
         this.connect(cx);
+        this.read_draft(window, cx);
+        cx.on_release(|this: &mut Self, cx| this.keep_draft_now(cx)).detach();
+        cx.on_app_quit(|this: &mut Self, cx| {
+            this.keep_draft_now(cx);
+            async {}
+        })
+        .detach();
         this
     }
 
@@ -210,9 +226,10 @@ impl ChatView {
                 .submit_on_enter(true)
                 .placeholder("Ask the agent; Shift+Enter for a new line")
         });
-        cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             // A keystroke only puts the look off; the text is read once it pauses.
             if let InputEvent::Change = event {
+                this.keep_draft(cx);
                 this.drafting = cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(DRAFT_PAUSE).await;
                     let _ = this.update(cx, |this, cx| {
@@ -223,19 +240,7 @@ impl ChatView {
                 });
             }
             if let InputEvent::PressEnter { shift: false, .. } = event {
-                // An agent that ended takes nothing: the text stays, for after Restart.
-                if !this.thread.status.live() {
-                    return;
-                }
-                let text = input.read(cx).value().trim_end().to_string();
-                if !text.trim().is_empty() || !this.images.is_empty() {
-                    input.update(cx, |i, cx| i.set_value("", window, cx));
-                    let files = this.mentioned(&text, cx);
-                    let images = std::mem::take(&mut this.images).into_iter().map(|(i, _)| i).collect();
-                    cx.emit(ChatEvent::Typed(text.clone()));
-                    this.send(ToHost::Prompt { text, files, images });
-                    cx.notify();
-                }
+                this.submit(window, cx);
             }
         })
         .detach();
@@ -268,7 +273,11 @@ impl ChatView {
             follow: false,
             followed: None,
             began: Default::default(),
-            images: Vec::new(),
+            tray: Default::default(),
+            tray_seen: 0,
+            draft_read: false,
+            draft_saving: false,
+            _drafting: Task::ready(()),
             plan_open: false,
             asleep: false,
             rows: Vec::new(),
@@ -438,6 +447,18 @@ impl ChatView {
         cx.notify();
     }
 
+    /// The end of the conversation, followed as it grows.
+    fn to_end(&mut self, cx: &mut Context<Self>) {
+        self.list.set_follow_mode(FollowMode::Tail);
+        cx.notify();
+    }
+
+    /// Rows whose content changed, laid out again where they are: what is
+    /// read above or in them stays in place.
+    fn changed(&self, rows: std::ops::Range<usize>) {
+        self.list.remeasure_items(rows);
+    }
+
     /// The prompt whose turn is at the top of the list now, by its place in `prompts`.
     pub(super) fn prompt_in_view(&self) -> Option<usize> {
         self.prompt_at(self.list.logical_scroll_top().item_ix)
@@ -501,13 +522,28 @@ impl ChatView {
         }
     }
 
+    /// What a new host is told: the session to go on with, and what was
+    /// chosen in it, not what this view was made with.
+    fn spec_now(&self) -> HostSpec {
+        let mut spec = self.spec.clone();
+        // A session never prompted is kept by no agent: nothing to go on with.
+        if let Some(session) = self.thread.session.clone().filter(|_| self.thread.entries.iter().any(|e| matches!(e, Entry::User { .. }))) {
+            spec.resume = Some(session);
+        }
+        if !self.thread.policy.is_empty() {
+            spec.policy = self.thread.policy.clone();
+        }
+        for option in &self.thread.options {
+            spec.options.retain(|(id, _)| *id != option.id);
+            spec.options.push((option.id.clone(), option.current.clone()));
+        }
+        spec
+    }
+
     /// A new host and agent, going on with the session.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         self.end();
-        // A session never prompted is kept by no agent: nothing to go on with.
-        if let Some(session) = self.thread.session.clone().filter(|_| self.thread.entries.iter().any(|e| matches!(e, Entry::User { .. }))) {
-            self.spec.resume = Some(session);
-        }
+        self.spec = self.spec_now();
         // What it said stays in view until the host tells the thread again.
         self.connect(cx);
         cx.notify();
@@ -520,9 +556,7 @@ impl ChatView {
     /// Text into the prompt, after what is there; `send` sends it all.
     pub fn put(&mut self, text: String, send: bool, window: &mut Window, cx: &mut Context<Self>) {
         if send {
-            // Asleep, it would go nowhere.
-            self.wake(cx);
-            return self.send(ToHost::prompt(text));
+            return self.dispatch(ToHost::prompt(text), cx);
         }
         let before = self.input.read(cx).value().to_string();
         let joined = if before.trim().is_empty() { text } else { format!("{}\n{text}", before.trim_end()) };
@@ -545,20 +579,43 @@ impl ChatView {
 
     // ------------------------------------------------------------- the keys
 
-    /// A question answered by its letter while the prompt is empty: Y, A
-    /// (always), N. Letters bound to nothing come as keys, before the prompt
-    /// takes them as text.
-    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        if keystroke.modifiers.modified() || self.thread.status != Status::Asking || !self.focus_handle(cx).is_focused(window) || self.input.read(cx).text().len() > 0 {
+    /// A question answered from the keyboard, whatever is being written:
+    /// Alt+Y allows it once, Alt+N declines. A letter alone is text, and
+    /// "always" is a decision for its button.
+    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let (key, m) = (event.keystroke.key.as_str(), &event.keystroke.modifiers);
+        if !m.alt || m.control || m.platform || m.shift || self.thread.status != Status::Asking {
             return;
         }
         let Some(permission) = self.thread.asking().and_then(|t| t.permission.as_ref()) else { return };
-        let key = keystroke.key.as_str();
         if let Some(option) = permission.options.iter().find(|o| answer_key(&o.kind) == Some(key)) {
             let (request, option) = (permission.request, option.id.clone());
             self.send(ToHost::Answer { request, option: Some(option) });
             cx.stop_propagation();
+        }
+    }
+
+    /// The input's own PgUp and PgDn, which it takes before they come as
+    /// keys: they turn the conversation's pages.
+    fn page_up(&mut self, _: &gpui_kit::component::input::MovePageUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.turn_page(-1., cx);
+    }
+
+    fn page_down(&mut self, _: &gpui_kit::component::input::MovePageDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.turn_page(1., cx);
+    }
+
+    fn turn_page(&mut self, by: f32, cx: &mut Context<Self>) {
+        self.scroll(self.list.viewport_bounds().size.height * 0.9 * by);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn scroll(&self, by: Pixels) {
+        self.list.scroll_by(by);
+        // Back at the end by keys, it goes along with it again, as by the wheel.
+        if by > px(0.) && self.list.is_scrolled_to_end() == Some(true) {
+            self.list.set_follow_mode(FollowMode::Tail);
         }
     }
 
@@ -591,7 +648,7 @@ impl ChatView {
             }
             _ => return,
         };
-        self.list.scroll_by(by);
+        self.scroll(by);
         cx.stop_propagation();
         cx.notify();
     }
@@ -797,40 +854,27 @@ impl ChatView {
         )
     }
 
-    /// The prompts waiting their turn: one taken back to change, or all dropped.
-    fn render_queued(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let queued = self.thread.queued.clone();
-        if queued.is_empty() {
-            return None;
-        }
-        let view = cx.weak_entity();
-        Some(
-            Button::new("chat-queued")
-                .xsmall()
-                .ghost()
-                .label(format!("{} queued ▾", queued.len()))
-                .tooltip("Sent one by one when the agent is done")
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (at, prompt) in queued.iter().enumerate() {
-                        let (view, prompt) = (view.clone(), prompt.clone());
-                        let short = ideae_core::text::ellipsized(prompt.lines().next().unwrap_or_default(), 48).into_owned();
-                        menu = menu.item(gpui_kit::component::menu::PopupMenuItem::new(format!("Change: {short}")).on_click(move |_, window, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.send(ToHost::Take { at });
-                                this.put(prompt.clone(), false, window, cx);
-                            });
-                        }));
-                    }
-                    let view = view.clone();
-                    menu.separator().item(gpui_kit::component::menu::PopupMenuItem::new("Drop all").on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |this, _| this.send(ToHost::Unqueue));
-                    }))
-                })
-                .into_any_element(),
-        )
-    }
-
     // ------------------------------------------------------------ rendering
+
+    /// The conversation, its scrollbar, and the way back to its end when it
+    /// is read further up.
+    fn render_list(&self, rows: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static, cx: &mut Context<Self>) -> AnyElement {
+        let behind = !self.list.is_following_tail() && self.list.is_scrolled_to_end() != Some(true);
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(list(self.list.clone(), rows).size_full())
+            .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.list))
+            .when(behind, |d| {
+                d.child(
+                    h_flex().absolute().bottom_2().left_0().right_0().justify_center().child(
+                        Button::new("chat-latest").xsmall().outline().label("↓ Latest").tooltip("To the end, and along with it").shadow_md().on_click(cx.listener(|this, _, _, cx| this.to_end(cx))),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
 
     /// A row of the conversation, in a column of a width that reads well
     /// (lines as long as a wide window are hard to follow), centered.
@@ -853,6 +897,8 @@ impl ChatView {
                     .relative()
                     .px_4()
                     .when(row.start == 0, |d| d.pt_1p5())
+                    // As between two paragraphs of one block.
+                    .when(row.gap, |d| d.pt_3())
                     .w_full()
                     .text_size(px(TEXT))
                     .line_height(px(TEXT_LINE))
@@ -1089,11 +1135,16 @@ impl ChatView {
         // A command of many lines (a script in a heredoc) is its first line
         // here, and all of it when the card is opened.
         let many = whole.trim_end().contains('\n');
-        let title: SharedString = if many { format!("{} …", whole.lines().next().unwrap_or_default()).into() } else { whole.clone() };
+        let about: Option<SharedString> = tool.about.clone().map(Into::into);
+        let title: SharedString = match &about {
+            _ if many => format!("{} …", whole.lines().next().unwrap_or_default()).into(),
+            Some(about) => format!("{whole}  {}", about.lines().next().unwrap_or_default()).into(),
+            None => whole.clone(),
+        };
         let decided = tool.decided.clone();
         let permission = tool.permission.clone();
         let has_output = !tool.output.is_empty();
-        let has_more = !tool.diffs.is_empty() || has_output || tool.terminal.is_some() || many;
+        let has_more = !tool.diffs.is_empty() || has_output || tool.terminal.is_some() || many || about.as_ref().is_some_and(|a| a.contains('\n'));
         let running = tool.terminal.is_some() && !matches!(status.as_str(), "completed" | "failed");
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
@@ -1128,9 +1179,11 @@ impl ChatView {
                     .when_some(decided, |this, decided| this.child(div().text_color(muted).child(decided)))
                     .when(has_more && permission.is_none(), |this| this.child(div().text_color(muted).child(if open { "▾" } else { "▸" }))),
             );
-        if open && many {
+        // What you are asked to allow is shown to its last word.
+        if open && (many || permission.is_some() || about.as_ref().is_some_and(|a| a.contains('\n'))) {
             let theme = cx.theme();
-            card = card.child(div().px_2().py_1().rounded_sm().bg(theme.muted).font_family(theme.mono_font_family.clone()).child(whole.clone()));
+            let all = about.clone().unwrap_or_else(|| whole.clone());
+            card = card.child(div().px_2().py_1().rounded_sm().bg(theme.muted).font_family(theme.mono_font_family.clone()).child(crate::copying::text(("chat-tool-whole", ix), all)));
         }
         if open {
             match self.diffs_of(ix, cx) {
@@ -1164,9 +1217,9 @@ impl ChatView {
             let request = permission.request;
             card = card.child(h_flex().gap_2().pt_1().flex_wrap().children(permission.options.iter().enumerate().map(|(n, option)| {
                 let id = option.id.clone();
-                let key = answer_key(&option.kind).map(|k| format!(" ({})", k.to_uppercase())).unwrap_or_default();
+                let key = answer_key(&option.kind).map(|k| format!("  {}", crate::keys::label(&format!("Alt+{}", k.to_uppercase())))).unwrap_or_default();
                 let button = Button::new(("chat-answer", ix * 16 + n)).xsmall().label(format!("{}{key}", option.name));
-                let button = if option.allows() { button.primary() } else { button.outline() };
+                let button = if option.kind == "allow_once" { button.primary() } else { button.outline() };
                 button.on_click(cx.listener(move |this, _, _, _| this.send(ToHost::Answer { request, option: Some(id.clone()) })))
             })));
         }
@@ -1229,8 +1282,7 @@ impl ChatView {
                 if this.diff_jobs.get(&ix) == Some(&job) {
                     this.diff_jobs.remove(&ix);
                     this.diffs.insert(ix, Rc::new(lines));
-                    let rows = this.rows_of(ix);
-                    this.list.splice(rows.clone(), rows.len());
+                    this.changed(this.rows_of(ix));
                     cx.notify();
                 }
             });
@@ -1243,8 +1295,7 @@ impl ChatView {
         if !self.expanded.remove(&ix) {
             self.expanded.insert(ix);
         }
-        let rows = self.rows_of(ix);
-        self.list.splice(rows.clone(), rows.len());
+        self.changed(self.rows_of(ix));
         cx.notify();
     }
 
@@ -1271,10 +1322,10 @@ impl ChatView {
                             (opens, closes) => SharedString::from(format!("{}{body}{}", opens.as_deref().map(|f| format!("{f}\n")).unwrap_or_default(), if closes { "```\n" } else { "" })),
                         }
                     });
-                    Row { entry: ix, start: b.start, end: b.end, text: Some(text) }
+                    Row { entry: ix, gap: b.start > 0 && b.opens.is_none(), start: b.start, end: b.end, text: Some(text) }
                 })
                 .collect(),
-            _ => vec![Row { entry: ix, start: 0, end: 0, text: None }],
+            _ => vec![Row { entry: ix, gap: false, start: 0, end: 0, text: None }],
         }
     }
 
@@ -1286,7 +1337,12 @@ impl ChatView {
         let same = self.rows[range.clone()].iter().zip(&new).take_while(|(a, b)| a.start == b.start && a.end == b.end && a.text.is_some() == b.text.is_some()).count();
         // A block that only grew is shown anew: its text is another string.
         let same = if same == new.len() && same == range.len() { same.saturating_sub(1) } else { same };
-        self.list.splice(range.start + same..range.end, new.len() - same);
+        // The rows both have are laid out again in place, others come or go after them.
+        let both = range.len().min(new.len());
+        self.changed(range.start + same.min(both)..range.start + both);
+        if range.len() != new.len() {
+            self.list.splice(range.start + both..range.end, new.len() - both);
+        }
         self.rows.splice(range, new);
         // Only when a prompt came or changed: the conversation is not gone over for each streamed word.
         if matches!(self.thread.entries.get(ix), Some(Entry::User { .. })) || self.prompts.last().is_some_and(|(last, _)| *last >= ix) {
@@ -1332,27 +1388,6 @@ impl ChatView {
             let _ = view.update(cx, |this, cx| this.put(format!("@{path} "), false, window, cx));
         });
         crate::finder::Finder::open_pick("Mention a file".into(), root, items, picked, self.task.clone(), window, cx);
-    }
-
-    /// An image in the clipboard goes with the next prompt; text pastes as text.
-    fn paste(&mut self, _: &gpui_kit::component::input::Paste, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = cx.read_from_clipboard() else { return cx.propagate() };
-        let image = item.entries().iter().find_map(|e| match e {
-            ClipboardEntry::Image(image) => Some(image.clone()),
-            _ => None,
-        });
-        let Some(image) = image.filter(|_| self.thread.images) else { return cx.propagate() };
-        use base64::Engine as _;
-        let mime = match image.format {
-            ImageFormat::Png => "image/png",
-            ImageFormat::Jpeg => "image/jpeg",
-            ImageFormat::Webp => "image/webp",
-            ImageFormat::Gif => "image/gif",
-            _ => return cx.propagate(),
-        };
-        let size = image.bytes.len();
-        self.images.push((crate::acp::wire::Image { mime: mime.into(), data: base64::engine::general_purpose::STANDARD.encode(&image.bytes) }, size));
-        cx.notify();
     }
 
     /// A choice made here: sent, and kept for the agent's new sessions.
@@ -1568,8 +1603,8 @@ impl ChatView {
         let auto = auto.map(|m| format!("It starts in {}: it runs its commands and changes files without asking. The {} menu below changes that.", m.current_name(), m.name));
         let hints = first.into_iter().chain([
             "Enter sends; Shift+Enter starts a new line. What you send while it works waits its turn; ↑ brings back your last prompt.".to_string(),
-            format!("@ mentions a file of the task; / lists the agent's commands; {} pastes an image, for agents that take them.", crate::keys::label("Ctrl+V")),
-            format!("When it asks, Y allows, A allows always, N declines; Esc stops its turn; {} looks through the conversation.", crate::keys::label("Ctrl+F")),
+            format!("@ mentions a file of the task; / lists the agent's commands; {} pastes a screenshot, and files can be dropped here.", crate::keys::label("Ctrl+V")),
+            format!("When it asks, {} allows and {} declines; Esc stops its turn; PgUp and PgDn turn pages; {} looks through the conversation.", crate::keys::label("Alt+Y"), crate::keys::label("Alt+N"), crate::keys::label("Ctrl+F")),
             "Follow opens the files it reads or changes beside the chat. It works in this task's worktree, and goes on when the window closes.".to_string(),
         ]);
         v_flex()
@@ -1587,6 +1622,9 @@ impl ChatView {
 
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
+        let retry = self.to_retry().map(|ix| {
+            Button::new("chat-retry").xsmall().primary().label("Retry").tooltip("Send your last prompt again, with what went with it").on_click(cx.listener(move |this, _, _, cx| this.again(ix, cx)))
+        });
         let bar = || h_flex().flex_none().gap_2().px_3().py_1().text_xs().bg(theme.muted).border_t_1().border_color(theme.border);
         match &self.thread.status {
             Status::Exited(why) => Some(
@@ -1599,6 +1637,7 @@ impl ChatView {
                         // Long, it keeps the button in view; all of it on hover.
                         div().id("chat-ended").flex_1().min_w_0().truncate().text_color(theme.muted_foreground).child(said).when_some(why.clone(), |d, why| d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(why.clone()).build(window, cx)))
                     })
+                    .children(retry)
                     .child(Button::new("chat-restart").xsmall().outline().label("Restart").on_click(cx.listener(|this, _, _, cx| this.restart(cx))))
                     .into_any_element(),
             ),
@@ -1610,6 +1649,9 @@ impl ChatView {
                         this.restart(cx);
                     })))
                     .into_any_element(),
+            ),
+            Status::Idle | Status::Done if retry.is_some() => Some(
+                bar().child(div().flex_1().min_w_0().text_color(theme.muted_foreground).child("The agent's last turn did not finish")).children(retry).into_any_element(),
             ),
             Status::SignIn => {
                 let methods = self.thread.auth.clone();
@@ -1652,7 +1694,6 @@ impl ChatView {
 fn answer_key(kind: &str) -> Option<&'static str> {
     match kind {
         "allow_once" => Some("y"),
-        "allow_always" => Some("a"),
         "reject_once" => Some("n"),
         _ => None,
     }
@@ -1672,6 +1713,11 @@ fn contains_folded(text: &str, query: &str) -> bool {
         let mut rest = text[at..].chars();
         needle.iter().all(|n| rest.next().is_some_and(|c| folded(c) == *n))
     })
+}
+
+/// What is under the conversation, in its column.
+fn column(content: impl IntoElement) -> Div {
+    div().w_full().flex().justify_center().child(div().w_full().max_w(px(COLUMN)).px_4().child(content))
 }
 
 fn diff_lines(diff: &crate::acp::thread::Diff) -> DiffLines {
@@ -1752,20 +1798,10 @@ impl Render for ChatView {
         let mut options = self.render_options(cx);
         options.extend(self.render_policy(cx));
         let plan = self.render_plan(cx);
-        let images = self.images.iter().enumerate().map(|(n, (image, size))| {
-            Button::new(("chat-image", n))
-                .xsmall()
-                .outline()
-                .label(format!("{} · {} KB ✕", image.mime.trim_start_matches("image/"), size.div_ceil(1024)))
-                .tooltip("Sent with the next prompt; click to drop it")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if n < this.images.len() {
-                        this.images.remove(n);
-                    }
-                    cx.notify();
-                }))
-        });
-        let images: Vec<_> = images.collect();
+        if std::mem::replace(&mut self.tray_seen, self.tray.len()) != self.tray.len() {
+            self.keep_draft(cx);
+        }
+        let attached = self.tray.row("chat-attached", cx);
         let entries = cx.processor(|this, row: usize, window, cx| this.render_row(row, window, cx));
         if let Some(focus) = &self.readonly {
             return v_flex()
@@ -1787,15 +1823,18 @@ impl Render for ChatView {
                 .capture_action(cx.listener(Self::search_action))
                 .children(search)
                 .when(self.thread.entries.is_empty(), |this| this.child(div().p_4().text_xs().text_color(muted).child("Nothing written yet")))
-                .when(!self.thread.entries.is_empty(), |this| this.child(list(self.list.clone(), entries).flex_1().min_h_0()))
+                .when(!self.thread.entries.is_empty(), |this| this.child(self.render_list(entries, cx)))
                 .children(plan)
                 .into_any_element();
         }
-        v_flex()
+        let tray = self.tray.clone();
+        tray
+            .target(v_flex(), cx)
             .size_full()
             .bg(bg)
-            .capture_action(cx.listener(Self::paste))
             .capture_key_down(cx.listener(Self::key))
+            .capture_action(cx.listener(Self::page_up))
+            .capture_action(cx.listener(Self::page_down))
             .capture_key_down(cx.listener(Self::scroll_key))
             .capture_action(cx.listener(Self::escape))
             .capture_action(cx.listener(Self::up))
@@ -1803,10 +1842,11 @@ impl Render for ChatView {
             .capture_action(cx.listener(Self::search_action))
             .children(search)
             .when(self.thread.entries.is_empty(), |this| this.child(self.render_empty(cx)))
-            .when(!self.thread.entries.is_empty(), |this| this.child(list(self.list.clone(), entries).flex_1().min_h_0()))
+            .when(!self.thread.entries.is_empty(), |this| this.child(self.render_list(entries, cx)))
             .children(plan)
             .children(self.render_banner(cx))
             .children(self.render_restore(cx))
+            .children(queued)
             .children(commands)
             .child(
                 // The prompt in the conversation's column.
@@ -1817,7 +1857,7 @@ impl Render for ChatView {
                     .p_2()
                     .border_t_1()
                     .border_color(border)
-                    .when(!images.is_empty(), |this| this.child(h_flex().w_full().max_w(px(COLUMN)).gap_1().children(images)))
+                    .children(attached.map(|row| div().w_full().max_w(px(COLUMN)).child(row)))
                     .child(div().w_full().max_w(px(COLUMN)).child(gpui_kit::component::input::Textarea::new(&self.input)))
                     .child(
                         h_flex()
@@ -1833,6 +1873,7 @@ impl Render for ChatView {
                                     .tooltip("Mention a file of the task: it goes to the agent as a link to it")
                                     .on_click(cx.listener(|this, _, window, cx| this.mention(window, cx))),
                             )
+                            .child(self.tray.button("chat-attach").xsmall())
                             .child(
                                 Button::new("chat-follow")
                                     .xsmall()
@@ -1856,7 +1897,6 @@ impl Render for ChatView {
                             )
                             .children(options)
                             .child(div().flex_1())
-                            .children(queued)
                             .when_some(status, |this, status| this.child(div().text_xs().text_color(muted).child(status)))
                             .when_some(usage, |this, usage| {
                                 // Nearly full: said in the warning's color, and in its tooltip what to do.
