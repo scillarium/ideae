@@ -105,6 +105,28 @@ pub struct Turn {
     /// It ended without the agent done with it: an error, the agent gone.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
+    /// The files that differ at its end from before it; None: not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed: Option<Changed>,
+}
+
+/// What a turn changed in the worktree, by whatever means.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Changed {
+    pub files: Vec<FileChange>,
+    /// So many more than are listed.
+    pub more: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FileChange {
+    /// 'A' new, 'M' changed, 'D' deleted.
+    pub status: char,
+    /// From the worktree.
+    pub file: String,
+    pub added: u32,
+    pub removed: u32,
 }
 
 /// A subagent's session, as its agent announced it.

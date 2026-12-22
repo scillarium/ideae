@@ -233,3 +233,97 @@ fn a_restart_keeps_what_was_chosen(cx: &mut TestAppContext) {
     });
     assert_eq!((spec.policy.as_str(), spec.options, spec.resume), ("all", vec![("model".to_string(), "big".to_string())], Some("s".to_string())));
 }
+
+fn step(id: &str, kind: &str, title: &str, status: &str) -> Entry {
+    Entry::Tool(Tool { id: id.into(), kind: kind.into(), title: title.into(), status: status.into(), ..Default::default() })
+}
+
+/// A turn's steps are behind one line; while it works its last few are under
+/// it; what failed, asks or is said to you is never behind it.
+#[gpui_kit::test]
+fn a_turn_s_steps_are_a_line(cx: &mut TestAppContext) {
+    use super::Part;
+    use crate::acp::thread::{Changed, FileChange, Op, Turn};
+    let (handle, view) = chat(cx);
+    let mut entries = vec![Entry::User { text: "fix it".into() }, Entry::Thought { text: "Hm.".into() }, Entry::Agent { text: "I look first.".into() }];
+    entries.extend((0..6).map(|n| step(&format!("t{n}"), "execute", &format!("ls {n}"), if n == 0 { "failed" } else { "completed" })));
+    let mut t = thread(Status::Working, entries);
+    t.turns.insert(0, Turn { started: 1_000, ..Default::default() });
+    hello(cx, &view, t);
+    let rows = |cx: &mut TestAppContext| view.read_with(cx, |v, _| (v.rows.iter().map(|r| (r.entry, r.part)).collect::<Vec<_>>(), v.list.item_count()));
+    let told = |cx: &mut TestAppContext, op: Op| view.update(cx, |v, cx| v.hear(vec![ToWindow::Op { op }], cx));
+    let base = vec![(0, Part::Entry), (0, Part::Head), (2, Part::Block), (3, Part::Entry)];
+    let with = |more: &[(usize, Part)]| [base.clone(), more.to_vec()].concat();
+    assert_eq!(rows(cx), (with(&[(6, Part::Entry), (7, Part::Entry), (8, Part::Entry)]), 7), "what failed, and the last three");
+    told(cx, Op::Push { entry: step("t6", "edit", "a.rs", "in_progress") });
+    assert_eq!(rows(cx), (with(&[(7, Part::Entry), (8, Part::Entry), (9, Part::Entry)]), 7));
+    told(cx, Op::Push { entry: Entry::Agent { text: "Done.".into() } });
+    told(cx, Op::Turn { ix: 0, turn: Turn { started: 1_000, ended: Some(844_000), changed: Some(Changed { files: vec![FileChange { status: 'M', file: "a.rs".into(), added: 2, removed: 1 }], more: 0 }), ..Default::default() } });
+    told(cx, Op::Status { status: Status::Done });
+    assert_eq!(rows(cx), (with(&[(10, Part::Block), (10, Part::Foot)]), 6), "over: what was said and what changed");
+    let sum = view.read_with(cx, |v, _| v.sums[&0].clone());
+    assert_eq!((sum.commands, sum.edits, sum.failed), (6, 1, 1));
+    // Opened by its line, folded again.
+    let click = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(("chat-steps", 0usize), cx);
+            window.render_frame(cx);
+        })
+        .unwrap()
+    };
+    click(cx);
+    assert_eq!(rows(cx).0.len(), 13, "every step: {:?}", rows(cx));
+    click(cx);
+    assert_eq!(rows(cx).0.len(), 6);
+    // A question is shown whatever is folded, and one found by the search comes out.
+    let asks = Entry::Tool(Tool { id: "q".into(), title: "rm x".into(), permission: Some(Permission { request: 1, options: Vec::new() }), ..Default::default() });
+    told(cx, Op::Push { entry: Entry::User { text: "and this".into() } });
+    told(cx, Op::Push { entry: asks });
+    assert_eq!(rows(cx).0.last(), Some(&(12, Part::Entry)));
+    view.update(cx, |v, _| v.reveal(5));
+    assert!(rows(cx).0.contains(&(5, Part::Entry)));
+    assert_eq!(rows(cx).1, rows(cx).0.len());
+}
+
+/// A long output: its end, then all of it when asked.
+#[gpui_kit::test]
+fn an_output_is_its_end_until_asked_for(cx: &mut TestAppContext) {
+    let (handle, view) = chat(cx);
+    let output = (0..40).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+    let Entry::Tool(tool) = step("t", "execute", "seq", "completed") else { unreachable!() };
+    hello(cx, &view, thread(Status::Done, vec![Entry::User { text: "count".into() }, Entry::Tool(Tool { output, ..tool })]));
+    view.update(cx, |v, _| v.reveal(1));
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+    let shown = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.texts[&1].clone());
+    assert!(shown(cx).starts_with("line 10\n") && shown(cx).ends_with("line 39"), "{}", shown(cx));
+    cx.update_window(handle, |_, window, cx| {
+        window.click(("chat-output-all", 1usize), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(shown(cx).starts_with("line 0\n"), "{}", shown(cx));
+}
+
+/// Everything one by one or all at once, the rows are the same.
+#[gpui_kit::test]
+fn rows_do_not_go_by_how_changes_come(cx: &mut TestAppContext) {
+    use crate::acp::thread::Op;
+    let (_, view) = chat(cx);
+    let kinds = |n: usize| match n % 7 {
+        0 => Entry::User { text: format!("q{n}") },
+        1 | 4 => Entry::Thought { text: "t".into() },
+        2 | 5 => step(&n.to_string(), "read", "a", if n % 3 == 0 { "failed" } else { "completed" }),
+        3 => Entry::Agent { text: "said\n\n".repeat(400) },
+        _ => Entry::Notice { text: "n".into() },
+    };
+    hello(cx, &view, thread(Status::Working, Vec::new()));
+    for n in 0..40 {
+        view.update(cx, |v, cx| v.hear(vec![ToWindow::Op { op: Op::Push { entry: kinds(n) } }], cx));
+        let (one_by_one, count) = view.read_with(cx, |v, _| (v.rows.iter().map(|r| (r.entry, r.part, r.start, r.end)).collect::<Vec<_>>(), v.list.item_count()));
+        view.update(cx, |v, _| v.rebuild_rows());
+        let at_once = view.read_with(cx, |v, _| v.rows.iter().map(|r| (r.entry, r.part, r.start, r.end)).collect::<Vec<_>>());
+        assert_eq!(one_by_one, at_once, "after {n}");
+        assert_eq!(count, at_once.len());
+    }
+}

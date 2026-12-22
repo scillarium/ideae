@@ -228,6 +228,9 @@ with_defaults! {
         /// Minutes a chat agent's question waits before it is declined; 0: it
         /// waits for you.
         pub agent_unanswered_minutes: u32 = 0,
+        /// A chat shows every step of its agent's turns, not a line for them.
+        #[serde(default)]
+        pub chat_steps: bool = false,
         pub notifications: bool = true,
         /// A notification has the agent's words (its answer, its question);
         /// off, only "Finished" or "Needs your answer".

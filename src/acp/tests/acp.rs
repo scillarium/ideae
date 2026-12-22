@@ -89,8 +89,9 @@ fn an_acp_agent_through_its_host() {
     assert_eq!((tool.status.as_str(), tool.decided.as_deref(), tool.diffs.len()), ("completed", Some("Allow"), 1));
     assert_eq!(w.thread.last_said(), Some("Edited."));
 
-    // The files back as before the prompt, and back again.
     let asked = w.thread.entries.iter().rposition(|e| matches!(e, Entry::User { text } if text == "please edit")).unwrap();
+    w.until("what it changed", |t, _| t.turns.get(&asked).and_then(|t| t.changed.as_ref()).is_some_and(|c| c.files.iter().any(|f| (f.status, f.file.as_str(), f.added, f.removed) == ('M', "f.txt", 1, 1))));
+    // The files back as before the prompt, and back again.
     assert!(w.thread.checkpoints.contains_key(&asked), "a checkpoint before the prompt");
     w.send(ToHost::Preview { ix: asked });
     w.until("what would change", |_, heard| heard.iter().any(|m| matches!(m, ToWindow::Restorable { files: Some(f), .. } if f == &[('M', "f.txt".to_string())])));

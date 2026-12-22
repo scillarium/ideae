@@ -7,6 +7,9 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::ImageFormat;
 
 mod send;
+mod turns;
+
+use turns::{Line, Part, Sum};
 
 // ---------------------------------------------------------------- chat
 
@@ -53,6 +56,17 @@ pub struct ChatView {
     prompts: Rc<Vec<(usize, SharedString)>>,
     prompts_changed: bool,
     prompt_seen: Option<usize>,
+    /// What each turn did, by its prompt; those folded otherwise than
+    /// `steps_open` has it; whether steps are shown unless told otherwise.
+    sums: HashMap<usize, Sum>,
+    unfolded: HashSet<usize>,
+    steps_open: bool,
+    /// Tool calls as a line, made when first shown; the lines of an output
+    /// left out over it; those shown whole.
+    lines: HashMap<usize, Line>,
+    left: HashMap<usize, usize>,
+    whole: HashSet<usize>,
+    ticking: bool,
     /// Diffs being made in the background, by entry: the one made last
     /// for an entry is the one kept.
     diff_jobs: HashMap<usize, u64>,
@@ -92,6 +106,7 @@ struct Search {
 #[derive(Clone)]
 struct Row {
     entry: usize,
+    part: Part,
     /// A paragraph after the block before it, not the rest of its code.
     gap: bool,
     start: usize,
@@ -161,6 +176,10 @@ struct DiffLines {
     path: String,
     first: u32,
     new_file: bool,
+    added: usize,
+    removed: usize,
+    /// It has more lines than are here.
+    cut: bool,
     /// '-', '+', ' ', or '⋯' where lines were left out.
     lines: Vec<(char, SharedString)>,
 }
@@ -284,6 +303,13 @@ impl ChatView {
             prompts: Rc::default(),
             prompts_changed: false,
             prompt_seen: None,
+            sums: HashMap::new(),
+            unfolded: HashSet::new(),
+            steps_open: crate::state::with_settings(|s| s.chat_steps),
+            lines: HashMap::new(),
+            left: HashMap::new(),
+            whole: HashSet::new(),
+            ticking: false,
             diff_jobs: HashMap::new(),
             diff_job: 0,
             search: None,
@@ -336,6 +362,9 @@ impl ChatView {
 
     fn hear(&mut self, batch: Vec<ToWindow>, cx: &mut Context<Self>) {
         let mut changed = false;
+        // What the batch touched: its rows are made once, after all of it.
+        let mut touched_all: HashSet<usize> = HashSet::new();
+        let (mut turns, mut rebuild) = (HashSet::new(), false);
         for msg in batch {
             match msg {
                 ToWindow::Hello { thread, version } => {
@@ -343,7 +372,7 @@ impl ChatView {
                     self.forget(None);
                     self.option_values.clear();
                     self.thread = *thread;
-                    self.rebuild_rows();
+                    rebuild = true;
                     changed = true;
                 }
                 ToWindow::Op { op } => {
@@ -363,12 +392,15 @@ impl ChatView {
                         _ => None,
                     };
                     let reset = matches!(op, Op::Reset { .. });
-                    self.thread.apply(op);
-                    if reset {
-                        self.rebuild_rows();
-                    } else if let Some(ix) = touched.filter(|&ix| ix < self.thread.entries.len()) {
-                        self.sync_rows(ix);
+                    match &op {
+                        // Its turn is at work, or no more: folded otherwise.
+                        Op::Status { .. } => turns.extend(self.thread.entries.len().checked_sub(1)),
+                        Op::Turn { ix, .. } => turns.extend(Some(*ix)),
+                        _ => {}
                     }
+                    self.thread.apply(op);
+                    rebuild |= reset;
+                    touched_all.extend(touched.filter(|&ix| ix < self.thread.entries.len()));
                     if offered {
                         cx.emit(ChatEvent::Offered);
                     }
@@ -423,6 +455,11 @@ impl ChatView {
                 }
             }
         }
+        if rebuild {
+            self.rebuild_rows();
+        } else {
+            self.sync(touched_all, turns);
+        }
         if self.option_values.is_empty() {
             self.option_values = self.thread.options.iter().map(|o| (o.id.clone(), Rc::new(o.values.clone()))).collect();
         }
@@ -455,7 +492,7 @@ impl ChatView {
 
     /// Rows whose content changed, laid out again where they are: what is
     /// read above or in them stays in place.
-    fn changed(&self, rows: std::ops::Range<usize>) {
+    fn relaid(&self, rows: std::ops::Range<usize>) {
         self.list.remeasure_items(rows);
     }
 
@@ -777,7 +814,10 @@ impl ChatView {
 
     fn show_hit(&mut self) {
         let Some(&ix) = self.search.as_ref().and_then(|s| s.hits.get(s.at)) else { return };
-        let row = self.rows_of(ix).start;
+        self.reveal(ix);
+        let rows = self.rows_of(ix);
+        // Its own row, past its turn's line.
+        let row = rows.clone().find(|&r| self.rows[r].part != Part::Head).unwrap_or(rows.start);
         self.list.scroll_to(gpui_kit::ListOffset { item_ix: row, offset_in_item: px(0.) });
     }
 
@@ -836,8 +876,11 @@ impl ChatView {
                     let name = command.name.clone();
                     h_flex()
                         .id(("chat-command", n))
+                        .w_full()
+                        .max_w(px(COLUMN))
+                        .mx_auto()
                         .gap_2()
-                        .px_3()
+                        .px_4()
                         .py_0p5()
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.muted))
@@ -859,7 +902,9 @@ impl ChatView {
     /// The conversation, its scrollbar, and the way back to its end when it
     /// is read further up.
     fn render_list(&self, rows: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static, cx: &mut Context<Self>) -> AnyElement {
-        let behind = !self.list.is_following_tail() && self.list.is_scrolled_to_end() != Some(true);
+        // Unknown (None) both when it all fits and when some of it was never laid out.
+        let more = || self.list.max_offset_for_scrollbar().y > px(0.);
+        let behind = !self.list.is_following_tail() && self.list.is_scrolled_to_end().map_or_else(more, |end| !end);
         div()
             .relative()
             .flex_1()
@@ -885,6 +930,11 @@ impl ChatView {
 
     fn render_row_inner(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(row).cloned() else { return div().into_any_element() };
+        match row.part {
+            Part::Head => return self.render_head(row.entry, cx),
+            Part::Foot => return self.render_foot(row.entry, cx),
+            _ => {}
+        }
         match row.text {
             // A block of a message: its own markdown, cached while it does not change.
             Some(text) => {
@@ -963,7 +1013,7 @@ impl ChatView {
             this.restoring = None;
             cx.notify();
         }));
-        let mut panel = v_flex().flex_none().gap_1().px_3().py_2().text_xs().border_t_1().border_color(theme.border).bg(theme.muted).child(div().text_sm().child(what));
+        let mut panel = v_flex().gap_1().child(div().text_sm().child(what));
         let (body, ready) = match &files {
             None => (vec![div().text_color(theme.muted_foreground).child("Looking at what changed since…").into_any_element()], false),
             Some(None) => (vec![div().text_color(theme.muted_foreground).child("That checkpoint is gone (its worktree was archived or cleaned up).").into_any_element()], false),
@@ -997,7 +1047,32 @@ impl ChatView {
                 cx.notify();
             })));
         }
-        Some(panel.child(buttons).into_any_element())
+        Some(div().flex_none().py_2().text_xs().border_t_1().border_color(theme.border).bg(theme.muted).child(column(panel.child(buttons))).into_any_element())
+    }
+
+    /// What is asked for now and then.
+    fn render_more(&self, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_kit::component::menu::PopupMenuItem;
+        let (view, open) = (cx.weak_entity(), self.steps_open);
+        Button::new("chat-more")
+            .xsmall()
+            .ghost()
+            .label("⋯")
+            .tooltip("More of this chat")
+            .dropdown_menu(move |menu, _, _| {
+                let (steps, log) = (view.clone(), view.clone());
+                menu.item(PopupMenuItem::new("Show every step").checked(open).on_click(move |_, _, cx| {
+                    let mut settings = crate::state::settings();
+                    settings.chat_steps = !open;
+                    crate::state::set_settings(settings);
+                    let _ = steps.update(cx, |this, cx| this.show_steps(!open, cx));
+                }))
+                .separator()
+                .item(PopupMenuItem::new("The agent's log").on_click(move |_, window, cx| {
+                    let _ = log.update(cx, |this, cx| this.open_log(window, cx));
+                }))
+            })
+            .into_any_element()
     }
 
     /// The agent's log, in the editor beside the chat.
@@ -1032,7 +1107,7 @@ impl ChatView {
         let text = self.text_of(ix);
         let Some(entry) = self.thread.entries.get(ix) else { return div().into_any_element() };
         let theme = cx.theme();
-        let (muted, border, fg) = (theme.muted_foreground, theme.border, theme.foreground);
+        let (muted, fg) = (theme.muted_foreground, theme.foreground);
         let row = div().px_4().py_1p5().w_full();
         match entry {
             Entry::User { .. } => {
@@ -1077,34 +1152,12 @@ impl ChatView {
                 .line_height(px(TEXT_LINE))
                 .child(gpui_kit::component::text::TextView::markdown(SharedString::from(format!("chat-agent-{ix}")), text.clone()).selectable(true).on_link_click(self.link_opener()))
                 .into_any_element(),
-            Entry::Thought { .. } => {
-                let open = self.expanded.contains(&ix);
-                row.child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .id(("chat-thought", ix))
-                                .text_xs()
-                                .text_color(muted)
-                                .cursor_pointer()
-                                .child(if open { "▾ Thinking" } else { "▸ Thinking" })
-                                .on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx))),
-                        )
-                        .when(open, |this| this.child(div().pl_3().text_xs().text_color(muted).child(text.clone()))),
-                )
-                .into_any_element()
-            }
+            Entry::Thought { .. } => self.render_thought(ix, cx),
             Entry::Tool(_) => self.render_tool(ix, cx),
             Entry::Plan { items } => row
                 .child(
                     v_flex()
                         .gap_0p5()
-                        .px_3()
-                        .py_2()
-                        .border_1()
-                        .border_color(border)
-                        .rounded_md()
                         .text_xs()
                         .child(div().text_color(muted).child("Plan"))
                         .children(items.iter().map(|item| {
@@ -1126,116 +1179,20 @@ impl ChatView {
         }
     }
 
-    /// A tool call's card. Its diffs and output are not copied for it: they
-    /// are shown from what was made of them once.
-    fn render_tool(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Entry::Tool(tool)) = self.thread.entries.get(ix) else { return div().into_any_element() };
-        let status = tool.status.clone();
-        let whole: SharedString = if tool.title.is_empty() { tool.kind.clone().into() } else { tool.title.clone().into() };
-        // A command of many lines (a script in a heredoc) is its first line
-        // here, and all of it when the card is opened.
-        let many = whole.trim_end().contains('\n');
-        let about: Option<SharedString> = tool.about.clone().map(Into::into);
-        let title: SharedString = match &about {
-            _ if many => format!("{} …", whole.lines().next().unwrap_or_default()).into(),
-            Some(about) => format!("{whole}  {}", about.lines().next().unwrap_or_default()).into(),
-            None => whole.clone(),
-        };
-        let decided = tool.decided.clone();
-        let permission = tool.permission.clone();
-        let has_output = !tool.output.is_empty();
-        let has_more = !tool.diffs.is_empty() || has_output || tool.terminal.is_some() || many || about.as_ref().is_some_and(|a| a.contains('\n'));
-        let running = tool.terminal.is_some() && !matches!(status.as_str(), "completed" | "failed");
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
-        // A command running through the app shows what it prints as it does.
-        let open = self.expanded.contains(&ix) || permission.is_some() || running;
-        let mark = match status.as_str() {
-            "completed" => "✓",
-            "failed" => "✗",
-            "in_progress" => "…",
-            _ => "○",
-        };
-        let color = match status.as_str() {
-            "failed" => theme.danger,
-            "completed" => muted,
-            _ => theme.foreground,
-        };
-        let mut card = v_flex()
-            .gap_1()
-            .px_3()
-            .py_1p5()
-            .border_1()
-            .border_color(if permission.is_some() { theme.warning } else { border })
-            .rounded_md()
-            .text_xs()
-            .child(
-                h_flex()
-                    .id(("chat-tool", ix))
-                    .gap_2()
-                    .when(has_more, |this| this.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx))))
-                    .child(div().text_color(color).child(mark))
-                    .child(div().flex_1().min_w_0().truncate().child(title))
-                    .when_some(decided, |this, decided| this.child(div().text_color(muted).child(decided)))
-                    .when(has_more && permission.is_none(), |this| this.child(div().text_color(muted).child(if open { "▾" } else { "▸" }))),
-            );
-        // What you are asked to allow is shown to its last word.
-        if open && (many || permission.is_some() || about.as_ref().is_some_and(|a| a.contains('\n'))) {
-            let theme = cx.theme();
-            let all = about.clone().unwrap_or_else(|| whole.clone());
-            card = card.child(div().px_2().py_1().rounded_sm().bg(theme.muted).font_family(theme.mono_font_family.clone()).child(crate::copying::text(("chat-tool-whole", ix), all)));
-        }
-        if open {
-            match self.diffs_of(ix, cx) {
-                Some(diffs) => {
-                    for (n, diff) in diffs.iter().enumerate() {
-                        let (path, line) = (diff.path.clone(), diff.first);
-                        let review = Button::new(("chat-review", ix * 16 + n))
-                            .xsmall()
-                            .ghost()
-                            .label("Review in Changes")
-                            .tooltip("Open this change in the Changes tab: stage or revert it, or a part of it")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                // After this chat's update: the task gives it the keyboard back.
-                                let (task, path) = (this.task.clone(), path.clone());
-                                window.defer(cx, move |window, cx| {
-                                    let _ = task.update(cx, |t, cx| t.review_change(&path, line, window, cx));
-                                });
-                            }));
-                        card = card.child(render_diff(diff, review.into_any_element(), cx));
-                    }
-                }
-                None => card = card.child(div().text_color(muted).child("Comparing…")),
-            }
-            if has_output && permission.is_none() {
-                let shown = self.text_of(ix);
-                let theme = cx.theme();
-                card = card.child(div().px_2().py_1().rounded_sm().bg(theme.muted).font_family(theme.mono_font_family.clone()).child(shown));
-            }
-        }
-        if let Some(permission) = &permission {
-            let request = permission.request;
-            card = card.child(h_flex().gap_2().pt_1().flex_wrap().children(permission.options.iter().enumerate().map(|(n, option)| {
-                let id = option.id.clone();
-                let key = answer_key(&option.kind).map(|k| format!("  {}", crate::keys::label(&format!("Alt+{}", k.to_uppercase())))).unwrap_or_default();
-                let button = Button::new(("chat-answer", ix * 16 + n)).xsmall().label(format!("{}{key}", option.name));
-                let button = if option.kind == "allow_once" { button.primary() } else { button.outline() };
-                button.on_click(cx.listener(move |this, _, _, _| this.send(ToHost::Answer { request, option: Some(id.clone()) })))
-            })));
-        }
-        div().px_4().py_1().w_full().child(card).into_any_element()
-    }
-
     /// What was made of an entry (None: of all) is made again when shown.
     fn forget(&mut self, ix: Option<usize>) {
         match ix {
             Some(ix) => {
                 self.texts.remove(&ix);
+                self.lines.remove(&ix);
+                self.left.remove(&ix);
                 self.diffs.remove(&ix);
                 self.diff_jobs.remove(&ix);
             }
             None => {
                 self.texts.clear();
+                self.lines.clear();
+                self.left.clear();
                 self.diffs.clear();
                 self.diff_jobs.clear();
             }
@@ -1243,16 +1200,15 @@ impl ChatView {
     }
 
     fn text_of(&mut self, ix: usize) -> SharedString {
+        // A tool call's here is its output, `output_of`'s to make.
+        if matches!(self.thread.entries.get(ix), Some(Entry::Tool(_))) {
+            return SharedString::default();
+        }
         let entries = &self.thread.entries;
         self.texts
             .entry(ix)
             .or_insert_with(|| match entries.get(ix) {
                 Some(Entry::User { text } | Entry::Agent { text } | Entry::Thought { text } | Entry::Notice { text }) => text.clone().into(),
-                // A tool call's output: its last lines.
-                Some(Entry::Tool(tool)) => {
-                    let lines: Vec<&str> = tool.output.lines().collect();
-                    lines[lines.len().saturating_sub(30)..].join("\n").into()
-                }
                 _ => SharedString::default(),
             })
             .clone()
@@ -1272,17 +1228,17 @@ impl ChatView {
             return None;
         }
         let Some(Entry::Tool(tool)) = self.thread.entries.get(ix) else { return Some(Rc::default()) };
-        let diffs = tool.diffs.clone();
+        let (diffs, most) = (tool.diffs.clone(), if self.whole.contains(&ix) { 5000 } else { 200 });
         self.diff_job += 1;
         let job = self.diff_job;
         self.diff_jobs.insert(ix, job);
         cx.spawn(async move |this, cx| {
-            let lines = cx.background_spawn(async move { diffs.iter().map(diff_lines).collect::<Vec<_>>() }).await;
+            let lines = cx.background_spawn(async move { diffs.iter().map(|d| diff_lines(d, most)).collect::<Vec<_>>() }).await;
             let _ = this.update(cx, |this, cx| {
                 if this.diff_jobs.get(&ix) == Some(&job) {
                     this.diff_jobs.remove(&ix);
                     this.diffs.insert(ix, Rc::new(lines));
-                    this.changed(this.rows_of(ix));
+                    this.relaid(this.rows_of(ix));
                     cx.notify();
                 }
             });
@@ -1292,10 +1248,12 @@ impl ChatView {
     }
 
     fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
+        // What was clicked stays under the pointer.
+        self.list.pause_following_tail();
         if !self.expanded.remove(&ix) {
             self.expanded.insert(ix);
         }
-        self.changed(self.rows_of(ix));
+        self.relaid(self.rows_of(ix));
         cx.notify();
     }
 
@@ -1306,54 +1264,56 @@ impl ChatView {
         start..end
     }
 
-    /// The rows entry `ix` is shown in: its blocks when it is a message,
-    /// those that did not change kept with their text.
-    fn make_rows(&self, ix: usize, old: &[Row]) -> Vec<Row> {
-        match self.thread.entries.get(ix) {
-            Some(Entry::Agent { text }) => blocks_with_fences(text)
-                .into_iter()
-                .map(|b| {
-                    let kept = old.binary_search_by_key(&b.start, |r| r.start).ok().map(|i| &old[i]).filter(|r| r.end == b.end).and_then(|r| r.text.clone());
-                    let text = kept.unwrap_or_else(|| {
-                        let body = &text[b.start..b.end];
-                        match (&b.opens, b.closes) {
-                            // Prose: the keys a tracker of the project owns made links, once as it comes.
-                            (None, false) => SharedString::from(ticket_links(body, &self.spec.cwd).unwrap_or_else(|| body.to_string())),
-                            (opens, closes) => SharedString::from(format!("{}{body}{}", opens.as_deref().map(|f| format!("{f}\n")).unwrap_or_default(), if closes { "```\n" } else { "" })),
-                        }
-                    });
-                    Row { entry: ix, gap: b.start > 0 && b.opens.is_none(), start: b.start, end: b.end, text: Some(text) }
-                })
-                .collect(),
-            _ => vec![Row { entry: ix, gap: false, start: 0, end: 0, text: None }],
-        }
+    /// The blocks of the agent's message `ix`, those that did not change
+    /// kept with their text.
+    fn blocks_of(&self, ix: usize, old: &[Row]) -> Vec<Row> {
+        let Some(Entry::Agent { text }) = self.thread.entries.get(ix) else { return Vec::new() };
+        blocks_with_fences(text)
+            .into_iter()
+            .map(|b| {
+                let kept = old.binary_search_by_key(&b.start, |r| r.start).ok().map(|i| &old[i]).filter(|r| r.end == b.end).and_then(|r| r.text.clone());
+                let text = kept.unwrap_or_else(|| {
+                    let body = &text[b.start..b.end];
+                    match (&b.opens, b.closes) {
+                        // Prose: the keys a tracker of the project owns made links, once as it comes.
+                        (None, false) => SharedString::from(ticket_links(body, &self.spec.cwd).unwrap_or_else(|| body.to_string())),
+                        (opens, closes) => SharedString::from(format!("{}{body}{}", opens.as_deref().map(|f| format!("{f}\n")).unwrap_or_default(), if closes { "```\n" } else { "" })),
+                    }
+                });
+                Row { entry: ix, part: Part::Block, gap: b.start > 0 && b.opens.is_none(), start: b.start, end: b.end, text: Some(text) }
+            })
+            .collect()
     }
 
-    /// Entry `ix` changed or came: its rows again, the list told only of
-    /// those that differ (a stream changes its last block alone).
-    fn sync_rows(&mut self, ix: usize) {
-        let range = self.rows_of(ix);
-        let new = self.make_rows(ix, &self.rows[range.clone()]);
-        let same = self.rows[range.clone()].iter().zip(&new).take_while(|(a, b)| a.start == b.start && a.end == b.end && a.text.is_some() == b.text.is_some()).count();
-        // A block that only grew is shown anew: its text is another string.
-        let same = if same == new.len() && same == range.len() { same.saturating_sub(1) } else { same };
-        // The rows both have are laid out again in place, others come or go after them.
-        let both = range.len().min(new.len());
-        self.changed(range.start + same.min(both)..range.start + both);
-        if range.len() != new.len() {
-            self.list.splice(range.start + both..range.end, new.len() - both);
-        }
-        self.rows.splice(range, new);
+    /// Entries changed or came, or turns did: their rows again, the list
+    /// told only of those that differ (a stream changes its last block alone).
+    fn sync(&mut self, changed: HashSet<usize>, mut turns: HashSet<usize>) {
         // Only when a prompt came or changed: the conversation is not gone over for each streamed word.
-        if matches!(self.thread.entries.get(ix), Some(Entry::User { .. })) || self.prompts.last().is_some_and(|(last, _)| *last >= ix) {
+        if changed.iter().any(|&ix| matches!(self.thread.entries.get(ix), Some(Entry::User { .. }))) {
             self.make_prompts();
+            // The turn before it is over.
+            turns.extend(changed.iter().filter_map(|ix| ix.checked_sub(1)));
+        }
+        turns.extend(&changed);
+        let mut starts: Vec<usize> = turns.into_iter().filter(|&ix| ix < self.thread.entries.len()).map(|ix| self.turn_of(ix).start).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        for start in starts {
+            self.sync_turn(start, &changed);
         }
     }
 
     fn rebuild_rows(&mut self) {
-        self.rows = (0..self.thread.entries.len()).flat_map(|ix| self.make_rows(ix, &[])).collect();
-        self.list.reset(self.rows.len());
         self.make_prompts();
+        self.sums.clear();
+        let (mut rows, mut at) = (Vec::new(), 0);
+        while at < self.thread.entries.len() {
+            let turn = self.turn_of(at);
+            at = turn.end;
+            rows.extend(self.turn_rows(turn, &HashSet::new(), &[]));
+        }
+        self.rows = rows;
+        self.list.reset(self.rows.len());
     }
 
     /// The files of the task a prompt mentions as `@path`: sent along as
@@ -1542,6 +1502,10 @@ impl ChatView {
     /// The agent's plan of this turn, while it is not done: kept in sight
     /// above the prompt, its step in hand first, all of it on a click.
     fn render_plan(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // A turn that is over leaves it in its steps.
+        if !self.working() {
+            return None;
+        }
         let last_prompt = self.thread.entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap_or(0);
         let items = self.thread.entries[last_prompt..].iter().rev().find_map(|e| match e {
             Entry::Plan { items } => Some(items),
@@ -1558,9 +1522,7 @@ impl ChatView {
             v_flex()
                 .id("chat-plan")
                 .flex_none()
-                .px_3()
                 .py_1()
-                .gap_0p5()
                 .text_xs()
                 .border_t_1()
                 .border_color(theme.border)
@@ -1569,7 +1531,7 @@ impl ChatView {
                     this.plan_open = !this.plan_open;
                     cx.notify();
                 }))
-                .child(h_flex().gap_2().child(div().text_color(theme.muted_foreground).child(format!("{} Plan {done}/{}", if open { "▾" } else { "▸" }, items.len()))).child(div().truncate().child(current.text.clone())))
+                .child(column(v_flex().gap_0p5().child(h_flex().gap_2().child(div().text_color(theme.muted_foreground).child(format!("{} Plan {done}/{}", if open { "▾" } else { "▸" }, items.len()))).child(div().truncate().child(current.text.clone())))
                 .when(open, |this| {
                     this.children(items.iter().map(|item| {
                         let mark = match item.status.as_str() {
@@ -1579,7 +1541,7 @@ impl ChatView {
                         };
                         h_flex().gap_2().pl_3().child(div().w(px(12.)).child(mark)).child(div().text_color(if item.status == "completed" { theme.muted_foreground } else { theme.foreground }).child(item.text.clone()))
                     }))
-                })
+                })))
                 .into_any_element(),
         )
     }
@@ -1625,10 +1587,11 @@ impl ChatView {
         let retry = self.to_retry().map(|ix| {
             Button::new("chat-retry").xsmall().primary().label("Retry").tooltip("Send your last prompt again, with what went with it").on_click(cx.listener(move |this, _, _, cx| this.again(ix, cx)))
         });
-        let bar = || h_flex().flex_none().gap_2().px_3().py_1().text_xs().bg(theme.muted).border_t_1().border_color(theme.border);
+        let bar = |content: Div| div().flex_none().py_1().text_xs().bg(theme.muted).border_t_1().border_color(theme.border).child(column(content)).into_any_element();
+        let line = || h_flex().gap_2();
         match &self.thread.status {
             Status::Exited(why) => Some(
-                bar()
+                bar(line()
                     .child({
                         let said = match why {
                             Some(why) => format!("The agent has ended: {}", why.lines().last().unwrap_or(why)),
@@ -1639,24 +1602,24 @@ impl ChatView {
                     })
                     .children(retry)
                     .child(Button::new("chat-restart").xsmall().outline().label("Restart").on_click(cx.listener(|this, _, _, cx| this.restart(cx))))
-                    .into_any_element(),
+                    ),
             ),
             _ if self.stale_host && self.thread.status.live() => Some(
-                bar()
+                bar(line()
                     .child(div().flex_1().min_w_0().text_color(theme.muted_foreground).child("This agent runs under ideae's host of before the last update: what is new may not answer. Restart it (its session goes on) when it is not working."))
                     .child(Button::new("chat-restart-stale").xsmall().outline().label("Restart").on_click(cx.listener(|this, _, _, cx| {
                         this.stale_host = false;
                         this.restart(cx);
                     })))
-                    .into_any_element(),
+                    ),
             ),
             Status::Idle | Status::Done if retry.is_some() => Some(
-                bar().child(div().flex_1().min_w_0().text_color(theme.muted_foreground).child("The agent's last turn did not finish")).children(retry).into_any_element(),
+                bar(line().child(div().flex_1().min_w_0().text_color(theme.muted_foreground).child("The agent's last turn did not finish")).children(retry)),
             ),
             Status::SignIn => {
                 let methods = self.thread.auth.clone();
                 Some(
-                    bar()
+                    bar(line()
                         .child(div().flex_1().child("The agent wants you to sign in"))
                         .children(methods.into_iter().enumerate().map(|(n, method)| {
                             let label = if method.name.is_empty() { method.id.clone() } else { method.name.clone() };
@@ -1671,7 +1634,7 @@ impl ChatView {
                                 }))
                         }))
                         .child(Button::new("chat-signed-in").xsmall().ghost().label("Signed in: start again").on_click(cx.listener(|this, _, _, cx| this.restart(cx))))
-                        .into_any_element(),
+                        ),
                 )
             }
             _ => None,
@@ -1720,7 +1683,7 @@ fn column(content: impl IntoElement) -> Div {
     div().w_full().flex().justify_center().child(div().w_full().max_w(px(COLUMN)).px_4().child(content))
 }
 
-fn diff_lines(diff: &crate::acp::thread::Diff) -> DiffLines {
+fn diff_lines(diff: &crate::acp::thread::Diff, most: usize) -> DiffLines {
     let old = diff.old.clone().unwrap_or_default();
     // A diff of two long, very different files gives up on the finest one.
     let changes = similar::TextDiff::configure().timeout(std::time::Duration::from_millis(300)).diff_lines(&old, &diff.new);
@@ -1730,13 +1693,22 @@ fn diff_lines(diff: &crate::acp::thread::Diff) -> DiffLines {
         .find(|c| c.tag() != similar::ChangeTag::Equal)
         .and_then(|c| c.new_index().or(c.old_index()))
         .map_or(1, |i| i as u32 + 1);
+    let (mut added, mut removed, mut cut) = (0, 0, false);
+    for change in changes.iter_all_changes() {
+        match change.tag() {
+            similar::ChangeTag::Insert => added += 1,
+            similar::ChangeTag::Delete => removed += 1,
+            similar::ChangeTag::Equal => {}
+        }
+    }
     'groups: for group in changes.grouped_ops(2) {
         if !lines.is_empty() {
             lines.push(('⋯', SharedString::default()));
         }
         for op in group {
             for change in changes.iter_changes(&op) {
-                if lines.len() > 200 {
+                if lines.len() > most {
+                    cut = true;
                     lines.push(('⋯', SharedString::default()));
                     break 'groups;
                 }
@@ -1750,12 +1722,12 @@ fn diff_lines(diff: &crate::acp::thread::Diff) -> DiffLines {
         }
     }
     let name = std::path::Path::new(&diff.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| diff.path.clone());
-    DiffLines { name: name.into(), path: diff.path.clone(), first, new_file: diff.old.is_none(), lines }
+    DiffLines { name: name.into(), path: diff.path.clone(), first, new_file: diff.old.is_none(), added, removed, cut, lines }
 }
 
-fn render_diff(diff: &DiffLines, review: AnyElement, cx: &App) -> AnyElement {
+fn render_diff(id: usize, diff: &DiffLines, actions: AnyElement, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let lines = diff.lines.iter().map(|(sign, text)| {
+    let lines = diff.lines.iter().enumerate().map(|(n, (sign, text))| {
         let bg = match sign {
             '-' => Some(theme.danger.opacity(0.15)),
             '+' => Some(theme.success.opacity(0.15)),
@@ -1763,11 +1735,20 @@ fn render_diff(diff: &DiffLines, review: AnyElement, cx: &App) -> AnyElement {
         };
         match sign {
             '⋯' => div().text_color(theme.muted_foreground).child("⋯"),
-            _ => div().when_some(bg, |d, bg| d.bg(bg)).child(SharedString::from(format!("{sign} {text}"))),
+            _ => div().flex().items_start().when_some(bg, |d, bg| d.bg(bg)).child(div().w(px(14.)).flex_none().text_color(theme.muted_foreground).child(sign.to_string())).child(div().flex_1().min_w_0().child(crate::copying::text(SharedString::from(format!("chat-diff-{id}-{n}")), text.clone()))),
         }
     });
+    let name = if diff.new_file { SharedString::from(format!("{} (new)", diff.name)) } else { diff.name.clone() };
     v_flex()
-        .child(h_flex().gap_2().child(div().flex_1().text_color(theme.muted_foreground).child(if diff.new_file { SharedString::from(format!("{} (new)", diff.name)) } else { diff.name.clone() })).child(review))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(name))
+                .children((diff.added > 0).then(|| div().text_color(theme.success).child(format!("+{}", diff.added))))
+                .children((diff.removed > 0).then(|| div().text_color(theme.danger).child(format!("−{}", diff.removed))))
+                .child(div().flex_1())
+                .child(actions),
+        )
         .child(v_flex().px_2().py_1().rounded_sm().border_1().border_color(theme.border).font_family(theme.mono_font_family.clone()).children(lines))
         .into_any_element()
 }
@@ -1854,15 +1835,15 @@ impl Render for ChatView {
                     .flex_none()
                     .items_center()
                     .gap_1()
-                    .p_2()
+                    .py_2()
                     .border_t_1()
                     .border_color(border)
-                    .children(attached.map(|row| div().w_full().max_w(px(COLUMN)).child(row)))
-                    .child(div().w_full().max_w(px(COLUMN)).child(gpui_kit::component::input::Textarea::new(&self.input)))
-                    .child(
+                    .children(attached.map(column))
+                    .child(column(gpui_kit::component::input::Textarea::new(&self.input)))
+                    .child(column(
                         h_flex()
                             .w_full()
-                            .max_w(px(COLUMN))
+                            .flex_wrap()
                             .gap_1()
                             .items_center()
                             .child(
@@ -1887,15 +1868,8 @@ impl Render for ChatView {
                                         cx.notify();
                                     })),
                             )
-                            .child(
-                                Button::new("chat-log")
-                                    .xsmall()
-                                    .ghost()
-                                    .label("Log")
-                                    .tooltip("What the agent wrote on its error stream: for when it fails or acts up")
-                                    .on_click(cx.listener(|this, _, window, cx| this.open_log(window, cx))),
-                            )
                             .children(options)
+                            .child(self.render_more(cx))
                             .child(div().flex_1())
                             .when_some(status, |this, status| this.child(div().text_xs().text_color(muted).child(status)))
                             .when_some(usage, |this, usage| {
@@ -1909,7 +1883,7 @@ impl Render for ChatView {
                             .when(working, |this| {
                                 this.child(Button::new("chat-cancel").xsmall().outline().label("Stop").tooltip("Cancel the agent's turn (Esc)").on_click(cx.listener(|this, _, _, _| this.send(ToHost::Cancel))))
                             }),
-                    ),
+                    )),
             )
             .into_any_element()
     }

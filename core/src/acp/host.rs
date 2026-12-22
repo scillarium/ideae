@@ -28,7 +28,9 @@ pub static NOTIFY: std::sync::OnceLock<fn(&str, &str)> = std::sync::OnceLock::ne
 pub const SPEC_ENV: &str = "IDEAE_ACP_SPEC";
 
 /// Text a tool gave back, kept from its end.
-const OUTPUT_KEPT: usize = 16 << 10;
+const OUTPUT_KEPT: usize = 64 << 10;
+/// Of a command still running, sent again at every look.
+const OUTPUT_LIVE: usize = 16 << 10;
 /// What the agent printed on its error stream, for when it ends.
 const STDERR_KEPT: usize = 4 << 10;
 /// Its log grows to this, then starts anew (the part before kept as .old).
@@ -56,6 +58,8 @@ pub enum Event {
     Window(ToHost),
     WindowGone,
     TermExited { id: String, code: Option<i32>, signal: Option<String> },
+    /// What the turn of prompt `ix` changed, looked at once it ended.
+    Changed { ix: usize, changed: super::thread::Changed },
 }
 
 enum Call {
@@ -236,6 +240,12 @@ impl Host {
                 Some(Event::Window(msg)) => self.from_window(msg),
                 Some(Event::TermExited { id, code, signal }) => self.term_exited(id, code, signal),
                 Some(Event::Tell(msg)) => (self.out)(msg),
+                Some(Event::Changed { ix, changed }) => {
+                    if let Some(turn) = self.thread.turns.get(&ix) {
+                        let turn = Turn { changed: Some(changed), ..turn.clone() };
+                        self.emit(Op::Turn { ix, turn });
+                    }
+                }
                 None => {}
             }
             // Streamed text goes out at most every FLUSH_EVERY, in one piece,
@@ -481,6 +491,15 @@ impl Host {
         let Some((&ix, turn)) = self.thread.turns.last_key_value().filter(|(_, t)| t.ended.is_none()) else { return };
         let turn = Turn { ended: Some(now_ms()), failed, ..turn.clone() };
         self.emit(Op::Turn { ix, turn });
+        // Several git runs: off the loop.
+        if let (Some(tree), Some(tx)) = (self.thread.checkpoints.get(&ix).cloned(), self.tx.clone()) {
+            let (cwd, name) = (self.spec.cwd.clone(), self.checkpoint_name());
+            std::thread::spawn(move || {
+                if let Some(now) = super::checkpoint::take(&cwd, &name) {
+                    let _ = tx.send(Event::Changed { ix, changed: super::checkpoint::counted(&cwd, &tree, &now) });
+                }
+            });
+        }
         if failed {
             // What waited was to come after it, not in its place.
             self.hold(true);
@@ -1081,7 +1100,7 @@ impl Host {
             if written != term.shown || term.exit.is_some() {
                 let last = term.exit.is_some();
                 term.shown = if last { usize::MAX } else { written };
-                changed.push((ix, term.tail(OUTPUT_KEPT), last));
+                changed.push((ix, term.tail(if last { OUTPUT_KEPT } else { OUTPUT_LIVE }), last));
             }
         }
         for (ix, output, last) in changed {

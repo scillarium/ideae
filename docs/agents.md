@@ -106,10 +106,19 @@ A profile can run as a **chat** instead of a terminal (the profile editor's
 "Runs as"): its command starts the agent's Agent Client Protocol server,
 `opencode acp`, `gemini --acp`, `kimi acp`, `agy acp`, `qwen --acp`, or an adapter such
 as `npx -y @agentclientprotocol/codex-acp`. The agent tab then shows the
-conversation: its messages (markdown), its thinking folded, each tool call
-with its diff and output, its plan, and a prompt (Enter sends, Shift+Enter a
-new line). PgUp and PgDn turn its pages from the prompt; **↓ Latest** goes
+conversation: its messages (markdown), what it did on the way, its plan
+while it is followed, and a prompt (Enter sends, Shift+Enter a new line). PgUp and PgDn turn its pages from the prompt; **↓ Latest** goes
 back to its end, which is followed as it grows only from there.
+
+**Steps.** What an agent does between what it says (thinking, reading,
+commands, edits) is one line under your prompt: how long it worked, how many
+of each, how many failed. A click on it shows them all, a line each; a click
+on one, its whole command, its diff, its output and who allowed it. While it
+works the last three are there anyway, and those that failed stay with the
+error they gave (the last three). A question is never folded. Under a turn
+that changed files is what it changed, by whatever means, each a way to its
+change in Changes. **⋯ → Show every step** has the steps of every chat
+shown, turn by turn folded instead.
 
 **What waits.** Prompts sent while it works are listed over the input and
 sent one by one when it is done; each can be sent now (the turn at work is
