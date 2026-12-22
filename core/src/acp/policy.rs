@@ -1073,7 +1073,7 @@ pub fn always_allows(root: &Path, tool: &Tool, raw: &Value, always: &[String]) -
         "fetch" => has(format!("fetch {}", site_of(raw)?)).map(|r| told(&r)),
         "read" | "search" => {
             let away: Vec<PathBuf> = paths_of(tool, raw).into_iter().filter(|p| !holds(root, p)).collect();
-            let folder_of = |p: &PathBuf| always.iter().find(|r| r.strip_prefix("read ").is_some_and(|folder| real_of(root, p).starts_with(folder)));
+            let folder_of = |p: &PathBuf| always.iter().find(|r| r.strip_prefix("read ").is_some_and(|folder| real_of(root, p).starts_with(real_of(root, Path::new(folder)))));
             let rules: Option<Vec<&String>> = away.iter().map(folder_of).collect();
             rules?.first().map(|r| told(r))
         }
