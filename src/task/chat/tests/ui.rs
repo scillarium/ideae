@@ -52,6 +52,8 @@ fn a_question_is_answered_by_its_key(cx: &mut TestAppContext) {
         permission: Some(Permission {
             request: 7,
             options: vec![PermissionOption { id: "yes".into(), name: "Allow".into(), kind: "allow_once".into() }, PermissionOption { id: "no".into(), name: "Reject".into(), kind: "reject_once".into() }],
+            always: vec!["run git fetch *".into()],
+            why: Some("The model asks you: it is a test".into()),
         }),
         ..Default::default()
     };
@@ -279,7 +281,7 @@ fn a_turn_s_steps_are_a_line(cx: &mut TestAppContext) {
     click(cx);
     assert_eq!(rows(cx).0.len(), 6);
     // A question is shown whatever is folded, and one found by the search comes out.
-    let asks = Entry::Tool(Tool { id: "q".into(), title: "rm x".into(), permission: Some(Permission { request: 1, options: Vec::new() }), ..Default::default() });
+    let asks = Entry::Tool(Tool { id: "q".into(), title: "rm x".into(), permission: Some(Permission { request: 1, options: Vec::new(), always: Vec::new(), why: None }), ..Default::default() });
     told(cx, Op::Push { entry: Entry::User { text: "and this".into() } });
     told(cx, Op::Push { entry: asks });
     assert_eq!(rows(cx).0.last(), Some(&(12, Part::Entry)));
@@ -433,4 +435,26 @@ fn files_go_back_only_where_some_changed(cx: &mut TestAppContext) {
     hello(cx, &view, t);
     let undo = view.read_with(cx, |v, _| (0..4).map(|ix| v.undo.get(&ix).copied()).collect::<Vec<_>>());
     assert_eq!(undo, [Some(None), Some(Some(2)), Some(Some(1)), None]);
+}
+
+/// "Always" answers once and is kept here, for the project; the agent's
+/// own wider "always" is not offered.
+#[gpui_kit::test]
+fn always_is_kept_for_the_project(cx: &mut TestAppContext) {
+    let (handle, view) = chat(cx);
+    let option = |id: &str, kind: &str| PermissionOption { id: id.into(), name: id.into(), kind: kind.into() };
+    let options = vec![option("yes", "allow_once"), option("forever", "allow_always"), option("no", "reject_once")];
+    let permission = Permission { request: 7, options, always: vec!["run git fetch *".into()], why: Some("The model asks you: it reaches the network".into()) };
+    let tool = Tool { id: "t1".into(), title: "git fetch".into(), kind: "execute".into(), status: "pending".into(), permission: Some(permission), ..Default::default() };
+    view.update(cx, |v, cx| v.hear(vec![ToWindow::Hello { version: crate::acp::wire::VERSION, thread: Box::new(thread(Status::Asking, vec![Entry::User { text: "fix it".into() }, Entry::Tool(tool)])) }], cx));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find_all(("chat-answer", 17usize)).is_empty(), "the agent's always is not offered");
+        window.click(("chat-always", 1usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let sent = view.read_with(cx, |v, _| v.sent.borrow().clone());
+    assert!(sent.iter().any(|m| matches!(m, ToHost::Answer { request: 7, option: Some(o) } if o == "yes")), "told once: {sent:?}");
+    assert!(sent.iter().any(|m| matches!(m, ToHost::Rules { always, .. } if always == &["run git fetch *"])), "and the host the rule: {sent:?}");
 }

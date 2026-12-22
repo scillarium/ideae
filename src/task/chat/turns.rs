@@ -205,7 +205,7 @@ impl ChatView {
                     rows.extend(self.blocks_of(ix, &kept));
                 }
                 entry if is_step(entry) => {
-                    let asks = matches!(entry, Entry::Tool(t) if t.permission.is_some());
+                    let asks = matches!(entry, Entry::Tool(t) if t.permission.is_some() || t.judging);
                     if open || asks || shown.contains(&ix) {
                         rows.push(row(ix, Part::Entry));
                     }
@@ -457,6 +457,7 @@ impl ChatView {
         // it does not go from under the eyes as it ends.
         let live = tool.terminal.is_some() && (!over || last_step);
         let open = self.expanded.contains(&ix) || asks || live;
+        let judging = tool.judging;
         let (status, decided, permission) = (tool.status.clone(), tool.decided.clone(), tool.permission.clone());
         let has_output = !tool.output.is_empty();
         // The command, or what else the line had no room for.
@@ -534,15 +535,11 @@ impl ChatView {
             }
             body = body.child(inner);
         }
+        if judging {
+            body = body.child(div().pl(px(20.)).text_color(muted).child("The agent's model checks whether it may run…"));
+        }
         if let Some(permission) = &permission {
-            let request = permission.request;
-            body = body.child(h_flex().gap_2().pt_1().flex_wrap().children(permission.options.iter().enumerate().map(|(n, option)| {
-                let id = option.id.clone();
-                let key = answer_key(&option.kind).map(|k| format!("  {}", crate::keys::label(&format!("Alt+{}", k.to_uppercase())))).unwrap_or_default();
-                let button = Button::new(("chat-answer", ix * 16 + n)).xsmall().label(format!("{}{key}", option.name));
-                let button = if option.kind == "allow_once" { button.primary() } else { button.outline() };
-                button.on_click(cx.listener(move |this, _, _, _| this.send(ToHost::Answer { request, option: Some(id.clone()) })))
-            })));
+            body = body.child(self.render_answers(ix, permission, cx));
         }
         let warning = cx.theme().warning;
         div().px_4().py_0p5().w_full().child(if asks { body.my_1().px_3().py_2().border_1().border_color(warning).rounded_md() } else { body }).into_any_element()

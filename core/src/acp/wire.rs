@@ -11,7 +11,7 @@ use super::thread::{Op, Picture, Thread};
 
 /// Bumped when the messages change: a window meeting a host of another
 /// version starts a new one, which takes the session over.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// What the host is to run.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -32,6 +32,13 @@ pub struct HostSpec {
     pub options: Vec<(String, String)>,
     /// Who answers permission questions ([`super::policy::Policy`]'s id).
     pub policy: String,
+    /// What you always allow in this project ([`super::policy::always_for`]).
+    #[serde(default)]
+    pub always: Vec<String>,
+    /// Auto asks the agent's model about what its rules do not know, and
+    /// waits this many seconds for it; 0: you are asked.
+    #[serde(default)]
+    pub judge_secs: u64,
     /// ideae's MCP server for the agent, scoped to its worktree: the
     /// program, its arguments and variables.
     pub mcp: Option<(String, Vec<String>, Vec<(String, String)>)>,
@@ -97,6 +104,8 @@ pub enum ToHost {
     Restore { ix: usize },
     /// Who answers permission questions from now on.
     Policy { policy: String },
+    /// What you always allow, and whether the judge is asked, from now on.
+    Rules { always: Vec<String>, judge_secs: u64 },
     /// End the agent and the host.
     Stop,
 }

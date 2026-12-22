@@ -149,7 +149,7 @@ pub use places::*;
 // Named, to come before the one of the same name in gpui's own glob.
 use outline::outline;
 pub use term::*;
-pub use chat::{ChatEvent, ChatView};
+pub use chat::{ChatEvent, ChatView, allow::ChatRules};
 pub use file::*;
 pub use changes::*;
 pub use session::*;

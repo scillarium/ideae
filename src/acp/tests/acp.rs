@@ -713,3 +713,113 @@ fn an_acp_agent_in_the_daemon_outlives_its_window() {
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Auto: what the rules do not know the agent's own model is asked about,
+/// in a session apart. Its yes lets it through, its no and its silence are
+/// your question with the reason; an answer holds for the same command
+/// while its script is the same; a push is asked whatever; what you
+/// always allow is, and the agent is only ever told "once".
+#[test]
+#[ignore]
+fn an_acp_agent_judged_by_its_model() {
+    let dir = crate::testing::fresh("acp-judge");
+    std::fs::write(dir.join("a.py"), "print('judge-yes')\n").unwrap();
+    let env = vec![(super::fake::ENV.into(), "1".into())];
+    let spec = HostSpec { command: super::fake::command(), cwd: dir.clone(), env, policy: "rules".into(), judge_secs: 20, options: vec![("model".into(), "big".into())], ..Default::default() };
+    let judged = || std::fs::read_to_string(dir.join("judged.txt")).unwrap_or_default().lines().count();
+    let last = |t: &Thread| t.entries.iter().rev().find_map(|e| match e { Entry::Tool(tool) => Some(tool.clone()), _ => None }).unwrap();
+    let turns = |t: &Thread, n: usize| t.status == Status::Done && t.turns.values().filter(|t| t.ended.is_some()).count() == n;
+    let mut w = Window::open(spec.clone());
+    w.until("a session with its model", |t, _| t.status == Status::Idle && t.option("model").is_some_and(|o| o.current == "big"));
+
+    w.send(ToHost::prompt("command python3 a.py"));
+    w.until("let through", |t, _| turns(t, 1));
+    assert_eq!(last(&w.thread).decided.as_deref(), Some("Allowed: the model found it safe: only prints"));
+    assert_eq!(w.thread.last_said(), Some("Answered yes."));
+    let shown = std::fs::read_to_string(dir.join("judge.txt")).unwrap();
+    assert!(shown.starts_with("big\n") && shown.contains("command python3 a.py") && shown.contains("print('judge-yes')"), "the model of the chat, your prompt, the command and its script: {shown}");
+    assert!(!w.thread.entries.iter().any(|e| matches!(e, Entry::Thought { .. }) || matches!(e, Entry::Agent { text } if text.contains("ALLOW"))), "nothing of it is in the conversation");
+    assert!(!w.thread.commands.is_empty(), "nor are its session's commands taken for the chat's");
+    assert_eq!(w.thread.usage.as_ref().and_then(|u| u.dollars()), Some(0.002), "what it cost is the chat's");
+
+    w.send(ToHost::prompt("command python3 a.py"));
+    w.until("the same again", |t, _| turns(t, 2));
+    assert_eq!(judged(), 1, "not asked twice");
+    w.send(ToHost::prompt("command ./x judge-tool"));
+    w.until("its own tools declined, and its answer not taken", |t, _| t.status == Status::Asking);
+    let asked = last(&w.thread).permission.unwrap();
+    assert_eq!(asked.why.as_deref(), Some("Not judged by the model: it tried to act instead of answering"));
+    w.send(ToHost::Answer { request: asked.request, option: None });
+    w.until("over", |t, _| turns(t, 3));
+    std::fs::write(dir.join("a.py"), "print('judge-no')\n").unwrap();
+    w.send(ToHost::prompt("command python3 a.py"));
+    w.until("its script changed", |t, _| t.status == Status::Asking);
+    assert_eq!(judged(), 3);
+    let asked = last(&w.thread).permission.unwrap();
+    assert_eq!(asked.why.as_deref(), Some("The model asks you: it posts somewhere"));
+    assert_eq!(asked.always, ["run python3 a.py"]);
+    w.send(ToHost::Answer { request: asked.request, option: Some("yes".into()) });
+    w.until("your yes", |t, _| turns(t, 4));
+    w.send(ToHost::prompt("command python3 a.py"));
+    w.until("your yes holds", |t, _| turns(t, 5));
+    assert_eq!((judged(), last(&w.thread).decided.as_deref()), (3, Some("Allowed: the same as you allowed before")));
+
+    w.send(ToHost::prompt("command git push"));
+    w.until("a push", |t, _| t.status == Status::Asking);
+    let asked = last(&w.thread).permission.unwrap();
+    assert_eq!((judged(), asked.why.as_deref(), asked.always.len()), (3, Some("Always asked: it pushes"), 0));
+    w.send(ToHost::Answer { request: asked.request, option: None });
+    w.until("declined", |t, _| turns(t, 6));
+
+    // Stopped while it is judged: nothing is left asking.
+    w.send(ToHost::prompt("command ./x judge-slow"));
+    w.until("being judged", |t, _| t.entries.iter().any(|e| matches!(e, Entry::Tool(t) if t.judging)));
+    w.send(ToHost::Cancel);
+    w.until("stopped", |t, _| turns(t, 7));
+    assert!(!last(&w.thread).judging && last(&w.thread).permission.is_none());
+
+    // "Always" is ideae's, and holds for a question that waits.
+    w.send(ToHost::Rules { always: vec!["run git fetch *".into()], judge_secs: 1 });
+    w.send(ToHost::prompt("command git fetch origin"));
+    w.until("always allowed", |t, _| turns(t, 8));
+    assert_eq!(last(&w.thread).decided.as_deref(), Some("Allowed: always in this project (git fetch *)"));
+    // No answer in time, twice: it is not asked any more, and that is said.
+    for n in 0..2 {
+        w.send(ToHost::prompt(format!("command ./x{n} judge-slow")));
+        w.until("late", |t, _| t.status == Status::Asking);
+        let asked = last(&w.thread).permission.unwrap();
+        assert_eq!(asked.why.as_deref(), Some("Not judged by the model: no answer in 1 s"));
+        if n == 0 {
+            w.send(ToHost::Answer { request: asked.request, option: None });
+        } else {
+            w.send(ToHost::Rules { always: asked.always, judge_secs: 1 });
+        }
+        w.until("over", |t, _| turns(t, 9 + n));
+    }
+    assert!(w.thread.entries.iter().any(|e| matches!(e, Entry::Notice { text } if text.contains("by its rules alone"))));
+    let before = judged();
+    w.send(ToHost::prompt("command ./y"));
+    w.until("yours", |t, _| t.status == Status::Asking);
+    assert_eq!((judged(), last(&w.thread).permission.unwrap().why), (before, None));
+    w.send(ToHost::Stop);
+
+    // The judge off; its session deleted at the end of one that had it.
+    let _ = std::fs::remove_file(dir.join("deleted.txt"));
+    let mut w = Window::open(spec.clone());
+    w.until("a session", |t, _| t.status == Status::Idle && t.option("model").is_some_and(|o| o.current == "big"));
+    w.send(ToHost::prompt("command ./z"));
+    w.until("judged", |t, _| turns(t, 1));
+    w.send(ToHost::Stop);
+    let until = Instant::now() + Duration::from_secs(5);
+    while !dir.join("deleted.txt").exists() {
+        assert!(Instant::now() < until, "its session stays in the agent's list");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let before = judged();
+    let mut w = Window::open(HostSpec { judge_secs: 0, ..spec });
+    w.until("a session", |t, _| t.status == Status::Idle);
+    w.send(ToHost::prompt("command ./z"));
+    w.until("asked", |t, _| t.status == Status::Asking);
+    assert_eq!(judged(), before);
+    w.send(ToHost::Stop);
+}

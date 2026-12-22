@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::thread::{AuthMethod, ConfigOption, Diff, Entry, Location, Op, OptionValue, Permission, PermissionOption, Picture, PlanItem, Prompt, SlashCommand, Status, Thread, Tokens, Tool, Turn, Usage, acp_tokens};
+use super::thread::{AuthMethod, ConfigOption, Diff, Entry, Location, Op, OptionValue, Permission, Picture, PlanItem, Prompt, SlashCommand, Status, Thread, Tokens, Tool, Turn, Usage, acp_tokens};
 use super::wire::{self, HostSpec, ToHost, ToWindow};
 
 /// What tells the user of a question no window sees (the app's desktop
@@ -45,10 +45,14 @@ const AUTH_REQUIRED: i64 = -32000;
 /// How long an agent has to answer `initialize`: its first start through
 /// npx or uvx downloads it first.
 const START_WAIT: Duration = Duration::from_secs(180);
+/// How long, at its end, it waits for the judge's session to be deleted.
+const JUDGE_END_WAIT: Duration = Duration::from_millis(500);
 /// A journal grown past this, and well past its snapshot, is written anew.
 pub const JOURNAL_MOST: u64 = 8 << 20;
 /// An agent that ends mid-turn is started again once in this long.
 const RESTART_EVERY: Duration = Duration::from_secs(60);
+
+mod judge;
 
 pub enum Event {
     /// Made on another thread for the window: sent as it is.
@@ -69,6 +73,9 @@ enum Call {
     Prompt,
     Choose { id: String, value: String },
     Authenticate,
+    /// Of Auto's judge, about the question `request`.
+    Judge { request: u64, step: judge::Step },
+    JudgeEnd,
 }
 
 struct PendingRead {
@@ -147,6 +154,10 @@ pub struct Host {
     cut: crate::cut::Cut,
     /// Its subagents' sessions: where what each says and does is written.
     children: HashMap<String, PathBuf>,
+    judge: judge::Judge,
+    /// What each call under way was given, by its id: a question about it
+    /// may not say it again.
+    raw_inputs: HashMap<String, Value>,
 }
 
 impl Host {
@@ -194,6 +205,8 @@ impl Host {
             restarted: None,
             cut,
             children,
+            judge: judge::Judge::default(),
+            raw_inputs: HashMap::new(),
             otherwise: None,
             window_here: true,
             asked_at: HashMap::new(),
@@ -256,6 +269,7 @@ impl Host {
                 self.expire_reads();
                 self.compact_journal();
                 self.decline_unanswered();
+                self.judge_late();
                 if self.starting.is_some_and(|at| at.elapsed() > START_WAIT) {
                     self.starting = None;
                     self.stop_agent();
@@ -267,6 +281,16 @@ impl Host {
             }
         }
         self.flush();
+        // The judge's session is not left in the agent's list.
+        self.end_judge(self.judge.busy());
+        let until = Instant::now() + JUDGE_END_WAIT;
+        while self.judge.ending() {
+            match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(Event::Agent(msg)) => self.from_agent(msg),
+                Ok(Event::AgentGone) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
         self.stop_agent();
     }
 
@@ -275,6 +299,7 @@ impl Host {
     fn has_timed_work(&self) -> bool {
         self.streaming.is_some()
             || self.starting.is_some()
+            || self.judge.busy()
             || !self.reads.is_empty()
             || (self.spec.unanswered_secs > 0 && !self.asked_at.is_empty())
             || self.terminals.iter().any(|(id, term)| self.shown_at.contains_key(id) && term.shown != usize::MAX)
@@ -320,7 +345,10 @@ impl Host {
                 self.prompt(Prompt { text, files, images })
             }
             ToHost::Cancel => self.cancel(),
-            ToHost::Answer { request, option } => self.answer(request, option, None),
+            ToHost::Answer { request, option } => {
+                self.you_answered(request, option.as_deref());
+                self.answer(request, option, None)
+            }
             ToHost::Choose { id, value } => self.choose(id, value),
             ToHost::Authenticate { method } => {
                 self.call(Call::Authenticate, "authenticate", json!({ "methodId": method }));
@@ -355,7 +383,13 @@ impl Host {
             }
             ToHost::Policy { policy } => {
                 self.spec.policy = policy.clone();
-                self.emit(Op::Policy { policy })
+                self.emit(Op::Policy { policy });
+                self.policy_changed();
+            }
+            ToHost::Rules { always, judge_secs } => {
+                self.spec.always = always;
+                self.spec.judge_secs = judge_secs;
+                self.rules_changed();
             }
             ToHost::Otherwise { prompt } => self.otherwise = Some(prompt),
             ToHost::Detached => {
@@ -647,13 +681,10 @@ impl Host {
     fn answer(&mut self, request: u64, option: Option<String>, why: Option<String>) {
         self.asked_at.remove(&request);
         let Some(rpc) = self.asks.remove(&request) else { return };
-        let Some((ix, mut tool)) = self.thread.entries.iter().enumerate().find_map(|(ix, e)| match e {
-            Entry::Tool(t) if t.permission.as_ref().is_some_and(|p| p.request == request) => Some((ix, t.clone())),
-            _ => None,
-        }) else {
-            return;
-        };
-        let options = tool.permission.take().map(|p| p.options).unwrap_or_default();
+        let Some(judge::Case { ix, options, .. }) = self.case_over(request) else { return };
+        let Some(Entry::Tool(mut tool)) = self.thread.entries.get(ix).cloned() else { return };
+        tool.permission = None;
+        tool.judging = false;
         let picked = match &option {
             Some(id) => options.iter().find(|o| &o.id == id),
             None if why.is_none() => options.iter().find(|o| o.kind == "reject_once").or_else(|| options.iter().find(|o| !o.allows())),
@@ -666,7 +697,7 @@ impl Host {
         tool.decided = Some(why.unwrap_or_else(|| picked.map_or("Declined".into(), |o| o.name.clone())));
         self.respond(rpc, outcome);
         self.emit(Op::Set { ix, entry: Entry::Tool(tool) });
-        if self.asks.is_empty() && self.thread.status == Status::Asking {
+        if self.thread.asking().is_none() && self.thread.status == Status::Asking {
             self.waited();
             self.emit(Op::Status { status: Status::Working });
         }
@@ -695,6 +726,13 @@ impl Host {
             (Some(method), None) => {
                 if method == "session/update" {
                     if let Some(update) = msg.pointer("/params/update") {
+                        if let Some(judge) = msg.pointer("/params/sessionId").and_then(Value::as_str).filter(|id| self.judge.owns(id)) {
+                            return self.judge_update(judge, update);
+                        }
+                        let from = msg.pointer("/params/sessionId").and_then(Value::as_str);
+                        if self.judge.opening() && from.is_some_and(|id| Some(id) != self.thread.session.as_deref() && !self.children.contains_key(id)) {
+                            return;
+                        }
                         // A subagent's session: to its own file.
                         match msg.pointer("/params/sessionId").and_then(Value::as_str).filter(|id| self.children.contains_key(*id)) {
                             Some(child) if update.get("sessionUpdate").and_then(Value::as_str) == Some("subagent_update") => {
@@ -733,6 +771,7 @@ impl Host {
                     self.emit(Op::Images { yes: images });
                 }
                 self.auth_methods = auth_methods(&result);
+                self.judge.end_with = ["delete", "close"].iter().zip(["session/delete", "session/close"]).find(|(can, _)| result.pointer(&format!("/agentCapabilities/sessionCapabilities/{can}")).is_some_and(|c| !c.is_null() && c != false)).map(|(_, method)| method);
                 if let Some(info) = result.get("agentInfo") {
                     let name = info.get("title").or_else(|| info.get("name")).and_then(Value::as_str).unwrap_or_default();
                     let version = info.get("version").and_then(Value::as_str).unwrap_or_default();
@@ -814,6 +853,8 @@ impl Host {
                 self.emit(Op::Auth { methods: Vec::new() });
                 self.open_session();
             }
+            Call::Judge { request, step } => self.judge_answered(request, step, result),
+            Call::JudgeEnd => self.judge_ended(),
         }
     }
 
@@ -825,6 +866,8 @@ impl Host {
             _ => message,
         };
         match call {
+            Call::Judge { request, .. } => self.judge_failed(request, message),
+            Call::JudgeEnd => self.judge_ended(),
             Call::LoadSession => {
                 // The agent no longer has it: a new one, the thread kept for reading.
                 self.replaying = false;
@@ -893,6 +936,18 @@ impl Host {
         self.used(usage);
     }
 
+    /// Its budget spent: the turn stops here.
+    fn within_budget(&mut self) {
+        let Some(budget) = self.spec.budget.filter(|budget| !self.over_budget && self.spent >= *budget) else { return };
+        self.over_budget = true;
+        self.cancel();
+        self.notice(format!(
+            "Stopped: this agent's daily limit is reached ({} in this run, {} were left today). Raise it in its profile (Settings → Agents) and restart it to go on.",
+            super::money(self.spent, "USD"),
+            super::money(budget, "USD")
+        ));
+    }
+
     fn used(&mut self, usage: Usage) {
         if self.thread.usage.clone().unwrap_or_default() != usage {
             self.emit(Op::Usage { usage });
@@ -937,56 +992,19 @@ impl Host {
     }
 
     fn agent_request(&mut self, method: &str, rpc: Value, params: Value) {
-        match method {
-            "session/request_permission" => {
-                let options: Vec<PermissionOption> = params
-                    .get("options")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|o| {
-                        Some(PermissionOption {
-                            id: o.get("optionId")?.as_str()?.to_string(),
-                            name: o.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
-                            kind: o.get("kind").and_then(Value::as_str).unwrap_or_default().to_string(),
-                        })
-                    })
-                    .collect();
-                let call = params.get("toolCall").cloned().unwrap_or(Value::Null);
-                let ix = self.tool_update(&call, true);
-                self.next_request += 1;
-                let request = self.next_request;
-                self.asks.insert(request, rpc);
-                if let Some(Entry::Tool(mut tool)) = self.thread.entries.get(ix).cloned() {
-                    tool.permission = Some(Permission { request, options: options.clone() });
-                    self.emit(Op::Set { ix, entry: Entry::Tool(tool) });
+        // The judge answers from what it was shown: it does nothing here.
+        if let Some(session) = params.get("sessionId").and_then(Value::as_str).filter(|id| self.judge.owns(id)) {
+            match method {
+                "session/request_permission" => {
+                    let no = params.get("options").and_then(Value::as_array).into_iter().flatten().find(|o| o.get("kind").and_then(Value::as_str) == Some("reject_once")).and_then(|o| o.get("optionId")).cloned();
+                    self.respond(rpc, json!({ "outcome": no.map_or_else(|| json!({ "outcome": "cancelled" }), |id| json!({ "outcome": "selected", "optionId": id })) }))
                 }
-                let yes = options.iter().find(|o| o.kind == "allow_once").or_else(|| options.iter().find(|o| o.allows())).map(|o| o.id.clone());
-                let decided = match super::policy::Policy::parse(&self.thread.policy) {
-                    _ if self.spec.unasked => Some("Allowed: this variant works unasked".to_string()),
-                    super::policy::Policy::All => Some("Allowed: Allow all".to_string()),
-                    super::policy::Policy::Rules => match self.thread.entries.get(ix) {
-                        Some(Entry::Tool(tool)) => super::policy::decide(&self.spec.cwd, tool, &call).map(|why| format!("Allowed by ideae: {why}")),
-                        _ => None,
-                    },
-                    super::policy::Policy::Ask => None,
-                };
-                if let (Some(why), Some(_)) = (&decided, &yes) {
-                    return self.answer(request, yes, Some(why.clone()));
-                }
-                self.asked_at.insert(request, Instant::now());
-                self.asking_since.get_or_insert_with(Instant::now);
-                self.emit(Op::Status { status: Status::Asking });
-                // Nobody at a window: the desktop is told, or it waits unseen.
-                if !self.window_here {
-                    let what = match self.thread.entries.get(ix) {
-                        Some(Entry::Tool(t)) if !t.title.is_empty() => t.title.clone(),
-                        Some(Entry::Tool(t)) => t.kind.clone(),
-                        _ => "a tool".into(),
-                    };
-                    self.notify_desktop(&format!("Allow: {what}?"));
-                }
+                _ => self.respond_error(rpc, -32601, "a permission check has no tools"),
             }
+            return self.judge_acted(session);
+        }
+        match method {
+            "session/request_permission" => self.permission(rpc, params),
             "fs/read_text_file" => {
                 let path = PathBuf::from(params.get("path").and_then(Value::as_str).unwrap_or_default());
                 let line = params.get("line").and_then(Value::as_u64).map(|n| n as usize);
@@ -1240,18 +1258,7 @@ impl Host {
                     usage.total_told = usage.session.is_some();
                 }
                 self.used(usage);
-                // Its budget spent: the turn stops here.
-                if let (Some(budget), false) = (self.spec.budget, self.over_budget) {
-                    if self.spent >= budget {
-                        self.over_budget = true;
-                        self.cancel();
-                        self.notice(format!(
-                            "Stopped: this agent's daily limit is reached ({} in this run, {} were left today). Raise it in its profile (Settings → Agents) and restart it to go on.",
-                            super::money(self.spent, "USD"),
-                            super::money(budget, "USD")
-                        ));
-                    }
-                }
+                self.within_budget();
             }
             "subagent_update" => self.child_announced(None, update),
             "session_info_update" => {
@@ -1372,6 +1379,11 @@ impl Host {
                 tool.output = tail(&output, OUTPUT_KEPT);
             }
         }
+        if matches!(tool.status.as_str(), "completed" | "failed") {
+            self.raw_inputs.remove(&id);
+        } else if let Some(raw) = call.get("rawInput").filter(|raw| raw.as_object().is_some_and(|o| !o.is_empty())) {
+            self.raw_inputs.insert(id.clone(), raw.clone());
+        }
         if let Some(about) = call.get("rawInput").and_then(|raw| about(&self.spec.cwd, raw)) {
             tool.about = Some(about);
         }
@@ -1379,8 +1391,9 @@ impl Host {
         if tool.about.as_ref().is_some_and(|about| tool.title.contains(about.as_str())) {
             tool.about = None;
         }
-        if !asked && matches!(tool.status.as_str(), "completed" | "failed") && tool.permission.is_some() {
+        if !asked && matches!(tool.status.as_str(), "completed" | "failed") {
             tool.permission = None;
+            tool.judging = false;
         }
         if ix == usize::MAX {
             let ix = self.thread.entries.len();
@@ -1449,15 +1462,17 @@ impl Host {
         for request in asked {
             self.asks.remove(&request);
         }
+        self.judge.gone();
+        self.raw_inputs.clear();
         if matches!(self.thread.status, Status::Working | Status::Asking) || self.prompting {
             self.cut.turn = Some(None);
         }
         let stuck: Vec<usize> = (0..self.thread.entries.len())
-            .filter(|&ix| matches!(&self.thread.entries[ix], Entry::Tool(t) if t.permission.is_some() || matches!(t.status.as_str(), "pending" | "in_progress")))
+            .filter(|&ix| matches!(&self.thread.entries[ix], Entry::Tool(t) if t.permission.is_some() || t.judging || matches!(t.status.as_str(), "pending" | "in_progress")))
             .collect();
         for ix in stuck {
             if let Some(Entry::Tool(mut tool)) = self.thread.entries.get(ix).cloned() {
-                let asked = tool.permission.take().is_some();
+                let asked = tool.permission.take().is_some() | std::mem::take(&mut tool.judging);
                 if asked {
                     tool.decided = Some("The agent ended".into());
                 }

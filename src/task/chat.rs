@@ -6,6 +6,7 @@ use crate::acp::wire::{HostSpec, ToHost, ToWindow};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::ImageFormat;
 
+pub mod allow;
 mod find;
 mod send;
 mod text;
@@ -290,6 +291,7 @@ impl ChatView {
             });
         });
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<allow::ChatRules>(|this: &mut Self, _| this.send_rules()).detach();
         let this = Self {
             id,
             spec,
@@ -590,6 +592,8 @@ impl ChatView {
         if let Some(session) = self.thread.session.clone().filter(|_| self.thread.entries.iter().any(|e| matches!(e, Entry::User { .. }))) {
             spec.resume = Some(session);
         }
+        spec.always = allow::always_in(&spec.cwd);
+        spec.judge_secs = allow::judge_secs();
         if !self.thread.policy.is_empty() {
             spec.policy = self.thread.policy.clone();
         }
@@ -890,7 +894,7 @@ impl ChatView {
     /// What is asked for now and then.
     fn render_more(&self, cx: &mut Context<Self>) -> AnyElement {
         use gpui_kit::component::menu::PopupMenuItem;
-        let (view, open) = (cx.weak_entity(), self.steps_open);
+        let (view, open, root) = (cx.weak_entity(), self.steps_open, self.spec.cwd.clone());
         Button::new("chat-more")
             .xsmall()
             .ghost()
@@ -898,12 +902,14 @@ impl ChatView {
             .tooltip("More of this chat")
             .dropdown_menu(move |menu, _, _| {
                 let (steps, log) = (view.clone(), view.clone());
+                let always = root.clone();
                 menu.item(PopupMenuItem::new("Show every step").checked(open).on_click(move |_, _, cx| {
                     let mut settings = crate::state::settings();
                     settings.chat_steps = !open;
                     crate::state::set_settings(settings);
                     let _ = steps.update(cx, |this, cx| this.show_steps(!open, cx));
                 }))
+                .item(PopupMenuItem::new("Always allowed in this project…").on_click(move |_, window, cx| allow::list_dialog(always.clone(), window, cx)))
                 .separator()
                 .item(PopupMenuItem::new("The agent's log").on_click(move |_, window, cx| {
                     let _ = log.update(cx, |this, cx| this.open_log(window, cx));
@@ -1195,7 +1201,8 @@ impl ChatView {
                     for policy in Policy::ALL {
                         let view = view.clone();
                         let label = match policy {
-                            Policy::Rules => "ideae decides: safe things allowed, the rest asked",
+                            Policy::Rules if allow::judge_secs() > 0 => "Auto: safe things allowed, its model asked about the rest",
+                            Policy::Rules => "Auto: safe things allowed, the rest asked",
                             other => other.label(),
                         };
                         menu = menu.item(gpui_kit::component::menu::PopupMenuItem::new(label).checked(policy == current).on_click(move |_, _, cx| {

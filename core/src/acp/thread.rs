@@ -212,6 +212,9 @@ pub struct Tool {
     pub output: String,
     /// While it waits for an answer.
     pub permission: Option<Permission>,
+    /// The agent's model is asked whether it may run.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub judging: bool,
     /// How the question was answered, and by whom.
     pub decided: Option<String>,
     /// The command it runs through the app (`terminal/*`), shown live.
@@ -237,6 +240,13 @@ pub struct Permission {
     /// The host's number for the question, to answer it by.
     pub request: u64,
     pub options: Vec<PermissionOption>,
+    /// What "always" would let through in this project, as rules
+    /// ([`super::policy::always_for`]); empty: nothing narrow enough.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub always: Vec<String>,
+    /// Why you are asked, where that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

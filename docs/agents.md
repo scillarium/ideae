@@ -153,22 +153,52 @@ mode of its own (Claude Code, Codex, Qwen, Kimi) has it in its mode menu.
 One without gets **Permissions** under the chat:
 
 - *Ask me*: every question waits for you;
-- *ideae decides*: reading in the worktree, changes inside it and commands
-  that only look, build or test (git status/diff/log, cargo/npm/go/make
-  test and build, grep, ls…) are allowed; the network, deleting, pushing,
-  paths outside (a link out of the worktree too), a read that names no
-  file, and commands it does not know are asked. So is a known command
-  given a way to write elsewhere or run another (`&`, `env cmd`,
-  `sort -o`, `sed w`, `rg --pre`, `git diff --output`, `cargo --config`,
-  `npx` of a package that is not the tool asked for…), and so is any word
-  the shell would expand (`$HOME`, `~`). It is no sandbox: a build or a
-  test runs the project's own code (`build.rs`, a `Makefile`, `conftest.py`),
-  which the agent may have changed;
+- *Auto*: rules first, then the agent's own model, then you. The rules allow
+  reading in the worktree, changes inside it and commands that only look,
+  build or test (git status/diff/log, cargo/npm/go/make test and build,
+  grep, ls…), each part of a line with `cd`, `git -C`, pipes, `&&` and `;`
+  looked at where it runs. The agent's own temporary folder
+  (`/tmp/opencode` and the like) is its as the worktree is. A known command
+  given a way to write elsewhere or run another (`env cmd`, `sort -o`,
+  `sed w`, `rg --pre`, `git diff --output`, `cargo --config`, `make --eval`,
+  `npm --prefix`, `awk`, `npx` of a
+  package that is not the tool asked for…) and any word the shell would
+  expand (`$HOME`, `~`) are not known. The rules are no sandbox: a build or
+  a test runs the project's own code (`build.rs`, a `Makefile`,
+  `conftest.py`), which the agent may have changed;
 - *Allow all*.
+
+What the rules do not know, Auto asks the **agent's model** about, in a
+session of its own beside the conversation (deleted afterwards where the
+agent can). It is shown your last prompts, the command, its folder and the
+scripts it runs, not what the agent said, on the chat's model and in the
+agent's read-only mode where it has one (*plan*). Its tools are declined, and
+an answer after it tried one is not taken; nothing of it comes into the chat
+but its cost. It lets the command through or has
+you asked, and its reason is on the card. Late (40 s), failed or unclear, you
+are asked; after two failures in a row it is not tried again until the agent
+restarts, and the chat says so. An answer, its or yours, holds until the
+agent restarts for the same command in the same folder while the files it
+names are the same: `python3 a.py` is looked at again once `a.py` changed.
+Settings → Agents → "Auto: the agent's model looks at unknown commands"
+turns it off; then you are asked.
+
+**Always asked** on Auto, whatever the model would say: pushing and
+publishing, deleting or changing files outside the worktree, `sudo`, running
+what was just downloaded (`curl … | sh`), files of keys and passwords,
+formatting or stopping the machine.
+
+**Always: …** on a question allows it and the like of it from then on in all
+tasks of the project; the button says what that is: `git fetch *` (any
+arguments that stay in the worktree), `python3 a.py`, pages of a site,
+reading in a folder. ideae keeps it, not the agent, which is only told "once":
+OpenCode's own "always" would keep a wider one, out of sight. It holds on
+*Ask me* too, never for what is always asked. ⋯ → *Always allowed in this
+project…* lists them, to remove one or all.
 
 A conversation gone on with keeps who answers it, and its model and mode,
 whatever was chosen since in another task. Each card says who allowed it. OpenCode, which asks nothing by itself, is
-made to ask, and the rules answer it. A variant left to work answers yes.
+made to ask, and starts on Auto. A variant left to work answers yes.
 
 **Commands** the agent runs through the app (ACP's terminals; Claude Code's
 adapter runs its Bash this way) show their output live on their card, and
