@@ -65,6 +65,8 @@ impl Sum {
 pub(super) struct Line {
     pub verb: Option<SharedString>,
     pub what: SharedString,
+    /// The file it is of, `path[:line]`, opened from the line.
+    pub file: Option<String>,
     pub code: bool,
     /// Why it failed: the last word of its output on it.
     pub why: Option<SharedString>,
@@ -109,6 +111,7 @@ pub(super) fn line_of(tool: &Tool, root: &str) -> Line {
         lines().find(|l| l.to_lowercase().contains("error")).or_else(|| lines().next()).map(|l| SharedString::from(ideae_core::text::ellipsized(&from_root(l, root), 300).into_owned()))
     });
     let why = why.flatten();
+    let file = matches!(tool.kind.as_str(), "read" | "edit" | "delete" | "move").then(|| tool.locations.first()).flatten().map(|at| format!("{}{}", at.path, at.line.map(|n| format!(":{n}")).unwrap_or_default()));
     let (verb, what, code) = match about {
         // A command named in words: the words, then the command.
         Some(about) if tool.kind == "execute" => ((!title.is_empty() && !matches!(title.as_str(), "bash" | "shell")).then(|| title.clone().into()), first(&about), true),
@@ -120,7 +123,7 @@ pub(super) fn line_of(tool: &Tool, root: &str) -> Line {
         None if title.is_empty() => (Some(word(&tool.kind)), String::new(), false),
         None => (None, first(&title), false),
     };
-    Line { verb, what: what.into(), code, why }
+    Line { verb, what: what.into(), file, code, why }
 }
 
 /// "45s", "14m 3s", "2h 5m".
@@ -211,7 +214,8 @@ impl ChatView {
             }
         }
         let changed_files = self.thread.turns.get(&turn.start).and_then(|t| t.changed.as_ref()).is_some_and(|c| !c.files.is_empty());
-        if changed_files && !running && turn.end > turn.start {
+        let answered = entries[turn.clone()].iter().any(|e| matches!(e, Entry::Agent { .. }));
+        if (changed_files || answered) && !running && !turn.is_empty() {
             rows.push(row(turn.end - 1, Part::Foot));
         }
         self.sums.insert(turn.start, sum);
@@ -356,10 +360,13 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// The files a turn changed, each a way to its change in Changes.
+    /// Under a turn: the files it changed, each a way to its change in
+    /// Changes, and what can be done with its answer.
     pub(super) fn render_foot(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let start = self.turn_of(ix).start;
-        let Some(changed) = self.thread.turns.get(&start).and_then(|t| t.changed.as_ref()) else { return div().into_any_element() };
+        let copy = self.answer_of(ix).map(|answer| h_flex().child(self.copy_button(("chat-answer-copy", answer), answer, cx).label("Copy")));
+        let whole = div().px_4().pt_1().pb_2().w_full().text_color(cx.theme().muted_foreground);
+        let Some(changed) = self.thread.turns.get(&start).and_then(|t| t.changed.as_ref()).filter(|c| !c.files.is_empty()) else { return whole.children(copy).into_any_element() };
         let theme = cx.theme();
         let (muted, mono) = (theme.muted_foreground, theme.mono_font_family.clone());
         let (added, removed) = changed.files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
@@ -384,11 +391,9 @@ impl ChatView {
                 .on_click(cx.listener(move |this, _, window, cx| this.review(path.clone(), 0, window, cx)))
         });
         let more = count.saturating_sub(FILES);
-        div()
-            .px_4()
+        whole
+            .text_color(theme.foreground)
             .pt_3()
-            .pb_2()
-            .w_full()
             .child(
                 v_flex()
                     .text_xs()
@@ -402,6 +407,7 @@ impl ChatView {
                     .children(rows)
                     .when(more > 0, |d| d.child(div().pl(px(18.)).text_color(muted).child(format!("and {more} more")))),
             )
+            .children(copy.map(|c| c.pt_1().text_color(muted)))
             .into_any_element()
     }
 
@@ -435,7 +441,7 @@ impl ChatView {
                     .child(if open { "▾" } else { "▸" })
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx))),
             )
-            .when(open, |d| d.child(div().pl(px(20.)).pb_1().child(crate::copying::text(("chat-thought-text", ix), text.clone()))))
+            .when(open, |d| d.child(div().pl(px(20.)).pb_1().child(self.plain(("chat-thought-text", ix), ix, text.clone(), cx))))
             .into_any_element()
     }
 
@@ -472,7 +478,23 @@ impl ChatView {
             .when(!asks, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx))))
             .child(div().w(px(12.)).flex_none().text_color(color).child(mark))
             .children(line.verb.clone().map(|v| div().flex_none().max_w(relative(0.5)).truncate().child(v)))
-            .child(div().flex_1().min_w_0().truncate().when(line.code, |d| d.font_family(mono.clone())).when(over && !asks, |d| d.text_color(muted)).child(line.what.clone()))
+            .child(
+                div().flex_1().min_w_0().flex().child(
+                    div()
+                        .id(("chat-tool-what", ix))
+                        .min_w_0()
+                        .truncate()
+                        .when(line.code, |d| d.font_family(mono.clone()))
+                        .when(over && !asks, |d| d.text_color(muted))
+                        .child(line.what.clone())
+                        .when_some(line.file.clone(), |d, file| {
+                            d.cursor_pointer().hover(|s| s.underline()).on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_file(file.clone(), window, cx);
+                            }))
+                        }),
+                ),
+            )
             .when(!asks, |d| d.child(div().flex_none().text_color(muted).child(if open { "▾" } else { "▸" })));
         let mut body = v_flex().gap_1().text_xs().child(head);
         if let (Some(why), false) = (&line.why, open) {
@@ -481,12 +503,13 @@ impl ChatView {
         if open {
             let mut inner = v_flex().gap_1().pb_1().when(!asks, |d| d.pl(px(20.)));
             if command || asks {
-                inner = inner.child(self.code_box(("chat-tool-command", ix), whole, cx));
+                inner = inner.child(self.code_box(("chat-tool-command", ix), ix, whole, cx));
             }
             match self.diffs_of(ix, cx) {
                 Some(diffs) => {
                     for (n, diff) in diffs.iter().enumerate() {
                         let (path, line) = (diff.path.clone(), diff.first);
+                        let file = format!("{path}:{}", line.max(1));
                         let review = Button::new(("chat-review", ix * 16 + n))
                             .xsmall()
                             .ghost()
@@ -494,7 +517,7 @@ impl ChatView {
                             .tooltip("Open this change in the Changes tab: stage or revert it, or a part of it")
                             .on_click(cx.listener(move |this, _, window, cx| this.review(path.clone(), line, window, cx)));
                         let all = diff.cut.then(|| Button::new(("chat-diff-all", ix * 16 + n)).xsmall().ghost().label("Show all").on_click(cx.listener(move |this, _, _, cx| this.show_whole(ix, cx))));
-                        inner = inner.child(render_diff(ix * 16 + n, diff, h_flex().children(all).child(review).into_any_element(), cx));
+                        inner = inner.child(render_diff(ix * 16 + n, diff, h_flex().children(all).child(review).into_any_element(), cx.listener(move |this, _, window, cx| this.open_file(file.clone(), window, cx)), cx));
                     }
                 }
                 None => inner = inner.child(div().text_color(muted).child("Comparing…")),
@@ -504,7 +527,7 @@ impl ChatView {
                 let all = (left > 0).then(|| {
                     Button::new(("chat-output-all", ix)).xsmall().ghost().label(format!("Show {left} lines above")).on_click(cx.listener(move |this, _, _, cx| this.show_whole(ix, cx)))
                 });
-                inner = inner.children(all.map(|b| h_flex().child(b))).child(self.code_box(("chat-tool-output", ix), shown, cx));
+                inner = inner.children(all.map(|b| h_flex().child(b))).child(self.code_box(("chat-tool-output", ix), ix, shown, cx));
             }
             if let Some(decided) = decided.filter(|_| !asks) {
                 inner = inner.child(div().text_color(muted).child(decided));
@@ -526,7 +549,7 @@ impl ChatView {
     }
 
     /// Text of a program: in its font, selected with the mouse, copied by a button.
-    fn code_box(&self, id: (&'static str, usize), text: SharedString, cx: &App) -> AnyElement {
+    fn code_box(&self, id: (&'static str, usize), ix: usize, text: SharedString, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let group = SharedString::from(format!("{}-{}", id.0, id.1));
         div()
@@ -535,7 +558,8 @@ impl ChatView {
             .w_full()
             .rounded_sm()
             .bg(theme.muted)
-            .child(div().id(id).px_2().py_1().max_h(px(480.)).overflow_y_scroll().font_family(theme.mono_font_family.clone()).child(crate::copying::text(SharedString::from(format!("{group}-text")), text.clone())))
+            // Whole where words were found in it, to be gone to.
+            .child(div().id(id).px_2().py_1().when(!self.found(ix), |d| d.max_h(px(480.)).overflow_y_scroll()).font_family(theme.mono_font_family.clone()).child(self.plain(SharedString::from(format!("{group}-text")), ix, text.clone(), cx)))
             .child(div().absolute().top_0().right_1().bg(theme.muted).rounded_sm().opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)).child(gpui_kit::component::clipboard::Clipboard::new(SharedString::from(format!("{group}-copy"))).value(text).xsmall()))
             .into_any_element()
     }

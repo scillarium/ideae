@@ -6,10 +6,27 @@ use crate::acp::wire::{HostSpec, ToHost, ToWindow};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::ImageFormat;
 
+mod find;
 mod send;
+mod text;
 mod turns;
+mod write;
 
+/// What of a chat cuts text, for the tests of every script.
+#[cfg(test)]
+pub(super) fn cut_all(text: &str, query: &str) {
+    text::link_files(text);
+    text::prompt_shown(text, false);
+    text::file_of(text);
+    turns::from_root(text, query);
+    for range in find::matches_in(text, query) {
+        assert!(text.get(range).is_some());
+    }
+}
+
+use find::Search;
 use turns::{Line, Part, Sum};
+use write::Suggest;
 
 // ---------------------------------------------------------------- chat
 
@@ -67,6 +84,16 @@ pub struct ChatView {
     left: HashMap<usize, usize>,
     whole: HashSet<usize>,
     ticking: bool,
+    /// Pictures sent with prompts, by file, read when first shown; None: on their way, or gone.
+    pictures: HashMap<String, Option<std::sync::Arc<gpui_kit::Image>>>,
+    /// What is offered for the word being written (`/`, `@`).
+    suggest: Option<Suggest>,
+    suggesting: Task<()>,
+    /// The prompt of before ↑ brought back, by its place among them.
+    recalled: Option<usize>,
+    /// By prompt: how many files differ now from before it, None when it is
+    /// not known; not there when none does.
+    undo: HashMap<usize, Option<usize>>,
     /// Diffs being made in the background, by entry: the one made last
     /// for an entry is the one kept.
     diff_jobs: HashMap<usize, u64>,
@@ -92,13 +119,6 @@ pub struct ChatView {
     _reading: Task<()>,
     /// A conversation only read (a subagent's transcript): no prompt, no host.
     readonly: Option<FocusHandle>,
-}
-
-struct Search {
-    input: Entity<InputState>,
-    /// The entries that have the words, and the one shown.
-    hits: Vec<usize>,
-    at: usize,
 }
 
 /// A row of the chat's list: an entry, or `start..end` of an agent's
@@ -215,15 +235,6 @@ pub enum ChatEvent {
 impl EventEmitter<ChatEvent> for ChatView {}
 
 impl ChatView {
-    /// A link in the conversation opens as the task's links do.
-    fn link_opener(&self) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + 'static {
-        let task = self.task.clone();
-        move |url, _, window, cx| {
-            let url = url.to_string();
-            let _ = task.update(cx, |t, cx| t.open_link(&url, window, cx));
-        }
-    }
-
     pub(super) fn new(id: String, spec: HostSpec, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self::unlinked(id, spec, task, window, cx);
         this.connect(cx);
@@ -249,6 +260,7 @@ impl ChatView {
             // A keystroke only puts the look off; the text is read once it pauses.
             if let InputEvent::Change = event {
                 this.keep_draft(cx);
+                this.suggest(cx);
                 this.drafting = cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(DRAFT_PAUSE).await;
                     let _ = this.update(cx, |this, cx| {
@@ -310,6 +322,11 @@ impl ChatView {
             left: HashMap::new(),
             whole: HashSet::new(),
             ticking: false,
+            pictures: HashMap::new(),
+            suggest: None,
+            suggesting: Task::ready(()),
+            recalled: None,
+            undo: HashMap::new(),
             diff_jobs: HashMap::new(),
             diff_job: 0,
             search: None,
@@ -364,7 +381,7 @@ impl ChatView {
         let mut changed = false;
         // What the batch touched: its rows are made once, after all of it.
         let mut touched_all: HashSet<usize> = HashSet::new();
-        let (mut turns, mut rebuild) = (HashSet::new(), false);
+        let (mut turns, mut rebuild, mut told_turn) = (HashSet::new(), false, false);
         for msg in batch {
             match msg {
                 ToWindow::Hello { thread, version } => {
@@ -395,7 +412,10 @@ impl ChatView {
                     match &op {
                         // Its turn is at work, or no more: folded otherwise.
                         Op::Status { .. } => turns.extend(self.thread.entries.len().checked_sub(1)),
-                        Op::Turn { ix, .. } => turns.extend(Some(*ix)),
+                        Op::Turn { ix, .. } => {
+                            turns.extend(Some(*ix));
+                            told_turn = true;
+                        }
                         _ => {}
                     }
                     self.thread.apply(op);
@@ -459,6 +479,9 @@ impl ChatView {
             self.rebuild_rows();
         } else {
             self.sync(touched_all, turns);
+        }
+        if rebuild || told_turn {
+            self.count_undo();
         }
         if self.option_values.is_empty() {
             self.option_values = self.thread.options.iter().map(|o| (o.id.clone(), Rc::new(o.values.clone()))).collect();
@@ -693,208 +716,28 @@ impl ChatView {
     /// Esc closes the search, else stops the agent's turn.
     fn escape(&mut self, _: &gpui_kit::component::input::Escape, window: &mut Window, cx: &mut Context<Self>) {
         // Captured: the prompt's own handling is passed over only when done here.
-        if self.search.take().is_some() {
-            self.focus_handle(cx).focus(window, cx);
-            cx.notify();
-            cx.stop_propagation();
-        } else if matches!(self.thread.status, Status::Working | Status::Asking) {
-            self.send(ToHost::Cancel);
+        if self.escaped(window, cx) {
             cx.stop_propagation();
         }
     }
 
-    /// ↑ in an empty prompt brings back the last one.
-    fn up(&mut self, _: &gpui_kit::component::input::MoveUp, window: &mut Window, cx: &mut Context<Self>) {
-        let empty = self.focus_handle(cx).is_focused(window) && self.input.read(cx).text().len() == 0;
-        let last = self.thread.entries.iter().rev().find_map(|e| match e {
-            Entry::User { text } => Some(text.clone()),
-            _ => None,
-        });
-        let (true, Some(last)) = (empty, last) else { return };
-        // Without the note of the images it was sent with.
-        let text = match last.rfind("\n\n[") {
-            Some(at) if last.ends_with(']') && last[at..].contains(" image") => last[..at].to_string(),
-            _ => last,
-        };
-        self.input.update(cx, |i, cx| i.set_value(text, window, cx));
-        cx.stop_propagation();
-    }
-
-    /// Tab completes the agent's command being typed.
-    fn tab(&mut self, _: &gpui_kit::component::input::IndentInline, window: &mut Window, cx: &mut Context<Self>) {
-        let value = self.typed_command(cx).unwrap_or_default();
-        let name = self.commands_for(&value).first().map(|c| c.name.clone());
-        let (true, Some(name)) = (self.focus_handle(cx).is_focused(window), name) else { return };
-        self.input.update(cx, |i, cx| i.set_value(format!("/{name} "), window, cx));
-        cx.stop_propagation();
+    pub(super) fn escaped(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.suggest.take().is_some() {
+            cx.notify();
+        } else if self.search.take().is_some() {
+            self.focus_handle(cx).focus(window, cx);
+            cx.notify();
+        } else if matches!(self.thread.status, Status::Working | Status::Asking) {
+            self.send(ToHost::Cancel);
+        } else {
+            return false;
+        }
+        true
     }
 
     fn search_action(&mut self, _: &gpui_kit::component::input::Search, window: &mut Window, cx: &mut Context<Self>) {
         self.open_search(window, cx);
         cx.stop_propagation();
-    }
-
-    /// What is typed, while it may be a command: short, after a `/`. Read
-    /// at every key, so a long prompt is not copied for it.
-    fn typed_command(&self, cx: &App) -> Option<String> {
-        let text = self.input.read(cx).text();
-        (text.len() > 0 && text.len() <= 64).then(|| text.to_string()).filter(|t| t.starts_with('/'))
-    }
-
-    /// The agent's slash commands that what is typed starts, while it is
-    /// one word after a `/`.
-    fn commands_for(&self, typed: &str) -> Vec<&crate::acp::thread::SlashCommand> {
-        let Some(word) = typed.strip_prefix('/').filter(|w| !w.contains(char::is_whitespace)) else { return Vec::new() };
-        let word = word.to_lowercase();
-        self.thread.commands.iter().filter(|c| c.name.to_lowercase().starts_with(&word)).take(8).collect()
-    }
-
-    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(search) = &self.search {
-            let input = search.input.clone();
-            input.update(cx, |i, cx| i.focus(window, cx));
-            return;
-        }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in the conversation"));
-        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| match event {
-            // Looked for once typing pauses: a long conversation is read once.
-            InputEvent::Change => {
-                this.finding = cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
-                    let _ = this.update(cx, |this, cx| this.find(cx));
-                });
-            }
-            InputEvent::PressEnter { shift, .. } => this.next_hit(if *shift { -1 } else { 1 }, cx),
-            _ => {}
-        })
-        .detach();
-        input.update(cx, |i, cx| i.focus(window, cx));
-        self.search = Some(Search { input, hits: Vec::new(), at: 0 });
-        cx.notify();
-    }
-
-    /// The entries with the words looked for; the first from the end shown.
-    fn find(&mut self, cx: &mut Context<Self>) {
-        let Some(search) = &self.search else { return };
-        let query = search.input.read(cx).value().trim().to_lowercase();
-        let hits: Vec<usize> = if query.is_empty() {
-            Vec::new()
-        } else {
-            self.thread
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| match e {
-                    Entry::User { text } | Entry::Agent { text } | Entry::Thought { text } | Entry::Notice { text } => contains_folded(text, &query),
-                    Entry::Tool(tool) => contains_folded(&tool.title, &query) || contains_folded(&tool.output, &query),
-                    Entry::Plan { items } => items.iter().any(|i| contains_folded(&i.text, &query)),
-                })
-                .map(|(ix, _)| ix)
-                .collect()
-        };
-        let at = hits.len().saturating_sub(1);
-        if let Some(search) = &mut self.search {
-            search.hits = hits;
-            search.at = at;
-        }
-        self.show_hit();
-        cx.notify();
-    }
-
-    fn next_hit(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some(search) = &mut self.search else { return };
-        if search.hits.is_empty() {
-            return;
-        }
-        let n = search.hits.len() as isize;
-        search.at = ((search.at as isize + by).rem_euclid(n)) as usize;
-        self.show_hit();
-        cx.notify();
-    }
-
-    fn show_hit(&mut self) {
-        let Some(&ix) = self.search.as_ref().and_then(|s| s.hits.get(s.at)) else { return };
-        self.reveal(ix);
-        let rows = self.rows_of(ix);
-        // Its own row, past its turn's line.
-        let row = rows.clone().find(|&r| self.rows[r].part != Part::Head).unwrap_or(rows.start);
-        self.list.scroll_to(gpui_kit::ListOffset { item_ix: row, offset_in_item: px(0.) });
-    }
-
-    /// The entry the search shows now.
-    fn found(&self, ix: usize) -> bool {
-        self.search.as_ref().is_some_and(|s| s.hits.get(s.at) == Some(&ix))
-    }
-
-    fn render_search(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let search = self.search.as_ref()?;
-        let theme = cx.theme();
-        let count = match (search.hits.len(), search.input.read(cx).value().trim().is_empty()) {
-            (_, true) => String::new(),
-            (0, false) => "None".to_string(),
-            (n, false) => format!("{}/{n}", search.at + 1),
-        };
-        Some(
-            h_flex()
-                .flex_none()
-                .gap_1()
-                .px_2()
-                .py_1()
-                .border_b_1()
-                .border_color(theme.border)
-                .child(div().flex_1().child(Input::new(&search.input).xsmall()))
-                .child(div().text_xs().text_color(theme.muted_foreground).min_w(px(40.)).child(count))
-                .child(Button::new("chat-find-up").xsmall().ghost().label("↑").tooltip("Earlier (Shift+Enter)").on_click(cx.listener(|this, _, _, cx| this.next_hit(-1, cx))))
-                .child(Button::new("chat-find-down").xsmall().ghost().label("↓").tooltip("Later (Enter)").on_click(cx.listener(|this, _, _, cx| this.next_hit(1, cx))))
-                .child(
-                    Button::new("chat-find-close").xsmall().ghost().label("✕").tooltip("Close (Esc)").on_click(cx.listener(|this, _, window, cx| {
-                        this.search = None;
-                        this.focus_handle(cx).focus(window, cx);
-                        cx.notify();
-                    })),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// The agent's commands that match what is typed, above the prompt.
-    fn render_commands(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let value = self.typed_command(cx).unwrap_or_default();
-        let commands = self.commands_for(&value);
-        if commands.is_empty() {
-            return None;
-        }
-        let theme = cx.theme();
-        Some(
-            v_flex()
-                .flex_none()
-                .py_1()
-                .border_t_1()
-                .border_color(theme.border)
-                .text_xs()
-                .children(commands.into_iter().enumerate().map(|(n, command)| {
-                    let name = command.name.clone();
-                    h_flex()
-                        .id(("chat-command", n))
-                        .w_full()
-                        .max_w(px(COLUMN))
-                        .mx_auto()
-                        .gap_2()
-                        .px_4()
-                        .py_0p5()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.muted))
-                        .when(n == 0, |d| d.bg(theme.muted))
-                        .child(div().flex_none().child(format!("/{}", command.name)))
-                        .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).child(command.description.clone()))
-                        .when(n == 0, |d| d.child(div().text_color(theme.muted_foreground).child("Tab")))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.input.update(cx, |i, cx| i.set_value(format!("/{name} "), window, cx));
-                            this.focus_handle(cx).focus(window, cx);
-                        }))
-                }))
-                .into_any_element(),
-        )
     }
 
     // ------------------------------------------------------------ rendering
@@ -938,8 +781,9 @@ impl ChatView {
         match row.text {
             // A block of a message: its own markdown, cached while it does not change.
             Some(text) => {
-                let theme = cx.theme();
-                let last = matches!(self.thread.entries.get(row.entry), Some(Entry::Agent { text }) if row.end == text.len());
+                let (fg, primary) = (cx.theme().foreground, cx.theme().primary);
+                // The answer's own Copy is under it, always there.
+                let last = matches!(self.thread.entries.get(row.entry), Some(Entry::Agent { text }) if row.end == text.len()) && !self.is_answer(row.entry);
                 let group = SharedString::from(format!("chat-block-{}-{}", row.entry, row.start));
                 let entry = row.entry;
                 div()
@@ -952,19 +796,12 @@ impl ChatView {
                     .w_full()
                     .text_size(px(TEXT))
                     .line_height(px(TEXT_LINE))
-                    .text_color(theme.foreground)
-                    .when(self.found(entry), |d| d.border_l_2().border_color(theme.primary))
-                    .child(gpui_kit::component::text::TextView::markdown(SharedString::from(format!("chat-agent-{}-{}", row.entry, row.start)), text).selectable(true).on_link_click(self.link_opener()))
+                    .text_color(fg)
+                    .when(self.found(entry), |d| d.border_l_2().border_color(primary))
+                    .child(self.markdown(format!("chat-agent-{}-{}", row.entry, row.start).into(), row.entry, row.start, text, cx))
                     .when(last, |d| {
                         d.child(
-                            div().absolute().right_2().bottom_0().opacity(0.).group_hover(group, |s| s.opacity(1.)).child(
-                                Button::new(("chat-copy", entry))
-                                    .xsmall()
-                                    .ghost()
-                                    .label("Copy")
-                                    .tooltip("Copy the whole message, as markdown")
-                                    .on_click(cx.listener(move |this, _, _, cx| this.copy(entry, cx))),
-                            ),
+                            div().absolute().right_4().bottom_0().bg(cx.theme().background).rounded_sm().opacity(0.).group_hover(group, |s| s.opacity(1.)).child(self.copy_button(("chat-copy", entry), entry, cx)),
                         )
                     })
                     .into_any_element()
@@ -1097,12 +934,6 @@ impl ChatView {
     }
 
     /// A message to the clipboard, whole.
-    fn copy(&self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(Entry::Agent { text } | Entry::User { text }) = self.thread.entries.get(ix) {
-            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
-        }
-    }
-
     fn render_entry(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let text = self.text_of(ix);
         let Some(entry) = self.thread.entries.get(ix) else { return div().into_any_element() };
@@ -1110,48 +941,9 @@ impl ChatView {
         let (muted, fg) = (theme.muted_foreground, theme.foreground);
         let row = div().px_4().py_1p5().w_full();
         match entry {
-            Entry::User { .. } => {
-                let group = SharedString::from(format!("chat-user-row-{ix}"));
-                // Beside the prompt, in the room its bubble leaves, on hover.
-                let back = self.can_restore(ix).then(|| {
-                    div().flex_none().opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)).child(
-                        Button::new(("chat-restore", ix))
-                            .xsmall()
-                            .ghost()
-                            .label("↺ Files before this")
-                            .tooltip("Put the task's files back as they were before this prompt: shows what would change first")
-                            .on_click(cx.listener(move |this, _, _, cx| this.ask_restore(ix, cx))),
-                    )
-                });
-                // Yours on the right, as wide as it needs up to most of the
-                // column; the agent's on the left, the whole width.
-                row.group(group)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .justify_end()
-                            .items_start()
-                            .gap_2()
-                            .children(back)
-                            .child(
-                                div()
-                                    .max_w(relative(0.8))
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_lg()
-                                    .bg(theme.muted)
-                                    .text_size(px(TEXT))
-                                    .line_height(px(TEXT_LINE))
-                                    .child(gpui_kit::component::text::TextView::markdown(SharedString::from(format!("chat-user-{ix}")), text.clone()).selectable(true).on_link_click(self.link_opener())),
-                            ),
-                    )
-                    .into_any_element()
-            }
-            Entry::Agent { .. } => row
-                .text_size(px(TEXT))
-                .line_height(px(TEXT_LINE))
-                .child(gpui_kit::component::text::TextView::markdown(SharedString::from(format!("chat-agent-{ix}")), text.clone()).selectable(true).on_link_click(self.link_opener()))
-                .into_any_element(),
+            Entry::User { .. } => self.render_prompt(ix, cx),
+            // In blocks, rows of their own.
+            Entry::Agent { .. } => div().into_any_element(),
             Entry::Thought { .. } => self.render_thought(ix, cx),
             Entry::Tool(_) => self.render_tool(ix, cx),
             Entry::Plan { items } => row
@@ -1174,7 +966,7 @@ impl ChatView {
                 let undo = self.can_restore(ix).then(|| {
                     Button::new(("chat-undo-restore", ix)).xsmall().ghost().label("Undo").tooltip("Put the files back as they were before this").on_click(cx.listener(move |this, _, _, cx| this.ask_restore(ix, cx)))
                 });
-                row.child(h_flex().gap_2().items_start().child(div().flex_1().min_w_0().text_xs().text_color(theme.warning).child(text)).children(undo)).into_any_element()
+                row.child(h_flex().gap_2().items_start().child(div().flex_1().min_w_0().text_xs().text_color(theme.warning).child(crate::copying::text(("chat-notice", ix), text))).children(undo)).into_any_element()
             }
         }
     }
@@ -1204,11 +996,12 @@ impl ChatView {
         if matches!(self.thread.entries.get(ix), Some(Entry::Tool(_))) {
             return SharedString::default();
         }
-        let entries = &self.thread.entries;
+        let (entries, whole) = (&self.thread.entries, self.whole.contains(&ix));
         self.texts
             .entry(ix)
             .or_insert_with(|| match entries.get(ix) {
-                Some(Entry::User { text } | Entry::Agent { text } | Entry::Thought { text } | Entry::Notice { text }) => text.clone().into(),
+                Some(Entry::User { text }) => text::prompt_shown(text, whole).0.into(),
+                Some(Entry::Agent { text } | Entry::Thought { text } | Entry::Notice { text }) => text.clone().into(),
                 _ => SharedString::default(),
             })
             .clone()
@@ -1276,7 +1069,11 @@ impl ChatView {
                     let body = &text[b.start..b.end];
                     match (&b.opens, b.closes) {
                         // Prose: the keys a tracker of the project owns made links, once as it comes.
-                        (None, false) => SharedString::from(ticket_links(body, &self.spec.cwd).unwrap_or_else(|| body.to_string())),
+                        (None, false) => {
+                            let linked = ticket_links(body, &self.spec.cwd);
+                            let body = linked.as_deref().unwrap_or(body);
+                            SharedString::from(text::link_files(body).unwrap_or_else(|| body.to_string()))
+                        }
                         (opens, closes) => SharedString::from(format!("{}{body}{}", opens.as_deref().map(|f| format!("{f}\n")).unwrap_or_default(), if closes { "```\n" } else { "" })),
                     }
                 });
@@ -1314,40 +1111,6 @@ impl ChatView {
         }
         self.rows = rows;
         self.list.reset(self.rows.len());
-    }
-
-    /// The files of the task a prompt mentions as `@path`: sent along as
-    /// links, for agents that read them as such.
-    fn mentioned(&self, text: &str, cx: &App) -> Vec<PathBuf> {
-        let Some(task) = self.task.upgrade() else { return Vec::new() };
-        let task = task.read(cx);
-        text.split_whitespace()
-            .filter_map(|word| word.strip_prefix('@'))
-            .map(|path| path.trim_end_matches([',', '.', ';', ':', ')']))
-            .filter(|path| task.files_tree.tree_files.iter().any(|f| f == path))
-            .map(|path| task.root.join(path))
-            .collect()
-    }
-
-    /// A file of the task, looked for by name, into the prompt as `@path`.
-    fn mention(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(task) = self.task.upgrade() else { return };
-        let (root, files) = {
-            let t = task.read(cx);
-            (t.root.clone(), t.files_tree.tree_files.clone())
-        };
-        let items: Vec<crate::finder::Hit> = files
-            .iter()
-            .map(|rel| {
-                let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel.as_str()));
-                crate::finder::Hit { path: rel.clone(), line: 0, col: 0, text: format!("{name}{}{dir}", crate::finder::DETAIL), ranges: Vec::new() }
-            })
-            .collect();
-        let view = cx.weak_entity();
-        let picked: crate::finder::Picked = Rc::new(move |path, window, cx| {
-            let _ = view.update(cx, |this, cx| this.put(format!("@{path} "), false, window, cx));
-        });
-        crate::finder::Finder::open_pick("Mention a file".into(), root, items, picked, self.task.clone(), window, cx);
     }
 
     /// A choice made here: sent, and kept for the agent's new sessions.
@@ -1662,22 +1425,6 @@ fn answer_key(kind: &str) -> Option<&'static str> {
     }
 }
 
-/// `query` (lowercase) in `text`, case aside: ASCII folded in place, other
-/// text lowercased only when the query needs it.
-fn contains_folded(text: &str, query: &str) -> bool {
-    if query.is_ascii() {
-        let (hay, needle) = (text.as_bytes(), query.as_bytes());
-        return needle.len() <= hay.len() && hay.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle));
-    }
-    // Character by character, nothing copied.
-    let needle: Vec<char> = query.chars().collect();
-    let folded = |c: char| c.to_lowercase().next().unwrap_or(c);
-    text.char_indices().any(|(at, _)| {
-        let mut rest = text[at..].chars();
-        needle.iter().all(|n| rest.next().is_some_and(|c| folded(c) == *n))
-    })
-}
-
 /// What is under the conversation, in its column.
 fn column(content: impl IntoElement) -> Div {
     div().w_full().flex().justify_center().child(div().w_full().max_w(px(COLUMN)).px_4().child(content))
@@ -1725,7 +1472,7 @@ fn diff_lines(diff: &crate::acp::thread::Diff, most: usize) -> DiffLines {
     DiffLines { name: name.into(), path: diff.path.clone(), first, new_file: diff.old.is_none(), added, removed, cut, lines }
 }
 
-fn render_diff(id: usize, diff: &DiffLines, actions: AnyElement, cx: &App) -> AnyElement {
+fn render_diff(id: usize, diff: &DiffLines, actions: AnyElement, open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let lines = diff.lines.iter().enumerate().map(|(n, (sign, text))| {
         let bg = match sign {
@@ -1743,7 +1490,7 @@ fn render_diff(id: usize, diff: &DiffLines, actions: AnyElement, cx: &App) -> An
         .child(
             h_flex()
                 .gap_2()
-                .child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(name))
+                .child(div().id(("chat-diff-name", id)).min_w_0().truncate().text_color(theme.muted_foreground).cursor_pointer().hover(|s| s.underline()).child(name).on_click(open))
                 .children((diff.added > 0).then(|| div().text_color(theme.success).child(format!("+{}", diff.added))))
                 .children((diff.removed > 0).then(|| div().text_color(theme.danger).child(format!("−{}", diff.removed))))
                 .child(div().flex_1())
@@ -1775,7 +1522,7 @@ impl Render for ChatView {
         };
         let queued = self.render_queued(cx);
         let search = self.render_search(cx);
-        let commands = self.render_commands(cx);
+        let commands = self.render_suggest(cx);
         let mut options = self.render_options(cx);
         options.extend(self.render_policy(cx));
         let plan = self.render_plan(cx);
@@ -1819,7 +1566,10 @@ impl Render for ChatView {
             .capture_key_down(cx.listener(Self::scroll_key))
             .capture_action(cx.listener(Self::escape))
             .capture_action(cx.listener(Self::up))
+            .capture_action(cx.listener(Self::down))
+            .capture_action(cx.listener(Self::enter))
             .capture_action(cx.listener(Self::tab))
+            .on_key_down(cx.listener(Self::typed_elsewhere))
             .capture_action(cx.listener(Self::search_action))
             .children(search)
             .when(self.thread.entries.is_empty(), |this| this.child(self.render_empty(cx)))

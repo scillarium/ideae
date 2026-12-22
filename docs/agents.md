@@ -181,21 +181,32 @@ to it). A child session's updates go to a file of its own beside the
 thread's journal, not into the conversation; its row and tab are as a
 terminal agent's subagents' (docs/features.md, Subagents).
 
-**Around the chat.** **@** mentions a file of the task: it goes to the agent
-as a link to it. **Follow** opens the files the agent read or changed
+**Around the chat.** **@** typed in the prompt offers the task's files as
+their names are typed (↑ ↓, Enter; the **@** button opens the finder): one
+goes to the agent as a link to it. `/` offers the agent's own commands the
+same way. ↑ in an empty prompt goes back through your prompts, ↓ forward.
+What is typed while a text or a button of the chat has the keyboard goes
+into the prompt. **Follow** opens the files the agent read or changed
 beside the chat, at their line; when it changes files by a command of its
 own that names none (a script), the file of the task written last while
 the command ran. A picture pasted (Ctrl+V), files dropped on the chat or
 chosen by the paperclip go with the next prompt: pictures in it, for agents
 that take them, the rest written into the worktree's `.ideae/in/` and named
-in the prompt. The plan of the turn stays above the
-prompt until it is done. `/` lists the agent's own commands (Tab
-completes). A message has **Copy** on hover.
+in the prompt. The plan of the turn stays above the prompt until the turn
+is done.
+
+A file the agent names (`src/main.rs:2`, a path in its text, on a step, over
+a diff) opens at its line. A code block has a copy of it alone, and **Run**
+when it is a shell's: in a new terminal of the task. An answer has **Copy**
+under it; a prompt of yours, on hover, a copy, **Change** (into the input,
+its pictures with it) and the files to go back to. Commands, outputs, diffs
+and thoughts are selected with the mouse. Ctrl+F marks the words it finds
+and opens the step they are in.
 
 **Checkpoints.** Before each prompt the task's files are kept as a git
 tree (untracked files too, not ignored ones nor any over 16 MB; the index
-is not touched). Hovering a prompt shows **↺ Files before this**: what
-would change is listed first, then the files go back, and a note in the
+is not touched). Hovering a prompt shows **↺ 3 files**, those that changed
+since it, and nothing when none did: what would change is listed first, then the files go back, and a note in the
 chat has **Undo**. Only the files change: the conversation and what is
 staged stay, and the agent is not told. They are kept by refs under
 `refs/ideae/checkpoints/`, the last 50 of a chat, and dropped with its

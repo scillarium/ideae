@@ -74,6 +74,9 @@ src/task/          one task, a module: what is private to it is seen by all of i
   chat.rs          an ACP agent's tab: the conversation, permission answers, the agent's choices, the prompt; read only, a subagent's transcript
   chat/send.rs     what is sent to it: the prompt and what is attached, the prompts that wait, Retry, the draft kept through a restart
   chat/turns.rs    a turn as it is shown: the line of its steps, those shown under it, a step's line and what is behind it, the files it changed
+  chat/text.rs     what is said as it is drawn: markdown, files it names as links, a code block's Copy and Run, your prompts with their pictures
+  chat/find.rs     Ctrl+F in it: the entries with the words, out of what they are folded in, marked
+  chat/write.rs    the prompt's helpers: commands after `/`, files after `@`, ↑ through those of before, letters typed elsewhere
   child.rs         a subagent's tab: its transcript read as it grows into a read-only chat, what it is, how long it ran
   tell.rs          what a task tells its agent through ideae's MCP server, and its language servers' answers to it
   session.rs       session save/restore, language servers asleep

@@ -76,7 +76,9 @@ fn the_prompt_s_keys(cx: &mut TestAppContext) {
     let (handle, view) = chat(cx);
     view.update(cx, |v, cx| v.hear(vec![ToWindow::Hello { version: crate::acp::wire::VERSION, thread: Box::new(thread(Status::Done, vec![Entry::User { text: "fix it".into() }, Entry::Agent { text: "Fixed.".into() }])) }], cx));
     focus_prompt(cx, handle, &view);
-    cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.input.update(cx, |i, cx| i.set_value("/rev", window, cx)))).unwrap();
+    for key in ["/", "r", "e", "v"] {
+        press(cx, handle, key);
+    }
     press(cx, handle, "tab");
     let (value, focused) = cx.update_window(handle, |_, window, cx| (view.read(cx).input.read(cx).text().to_string(), view.read(cx).focus_handle(cx).is_focused(window))).unwrap();
     assert_eq!((value.as_str(), focused), ("/review ", true));
@@ -174,7 +176,7 @@ fn pages_turn_from_the_prompt(cx: &mut TestAppContext) {
     press(cx, handle, "pageup");
     draw(cx, handle);
     let read = at(cx);
-    assert!(!read.2 && read.0 < 23, "{read:?}");
+    assert!(!read.2 && read.0 < 30, "{read:?}");
     // More of the last answer, and the one in view itself said anew.
     view.update(cx, |v, cx| v.hear(vec![ToWindow::Op { op: Op::Append { ix: 23, text: "more ".repeat(400) } }, ToWindow::Op { op: Op::Push { entry: Entry::Agent { text: "and more".into() } } }], cx));
     draw(cx, handle);
@@ -326,4 +328,109 @@ fn rows_do_not_go_by_how_changes_come(cx: &mut TestAppContext) {
         assert_eq!(one_by_one, at_once, "after {n}");
         assert_eq!(count, at_once.len());
     }
+}
+
+fn value(cx: &mut TestAppContext, view: &Entity<ChatView>) -> String {
+    view.read_with(cx, |v, cx| v.input.read(cx).value().to_string())
+}
+
+/// Commands after `/`: gone through with ↑ and ↓, one taken by Enter, one
+/// typed whole sent by it.
+#[gpui_kit::test]
+fn commands_are_offered_as_they_are_typed(cx: &mut TestAppContext) {
+    let (handle, view) = chat(cx);
+    let command = |name: &str| SlashCommand { name: name.into(), description: String::new() };
+    hello(cx, &view, Thread { commands: vec![command("review"), command("compact"), command("resume")], ..thread(Status::Done, Vec::new()) });
+    focus_prompt(cx, handle, &view);
+    for key in ["/", "r", "e"] {
+        press(cx, handle, key);
+    }
+    draw(cx, handle);
+    press(cx, handle, "down");
+    press(cx, handle, "enter");
+    assert_eq!(value(cx, &view), "/resume ");
+    assert!(view.read_with(cx, |v, _| v.sent.borrow().is_empty() && v.suggest.is_none()), "taken, not sent");
+    for key in ["ctrl-a", "/", "c"] {
+        press(cx, handle, key);
+    }
+    press(cx, handle, "escape");
+    assert!(view.read_with(cx, |v, _| v.suggest.is_none()), "Esc puts the list away");
+    for key in ["o", "m", "p", "a", "c", "t", "enter"] {
+        press(cx, handle, key);
+    }
+    assert!(view.read_with(cx, |v, _| v.sent.borrow().iter().any(|m| matches!(m, ToHost::Prompt { text, .. } if text == "/compact"))));
+}
+
+/// ↑ goes back through your prompts, ↓ forward; what is typed elsewhere in
+/// the chat goes into the prompt.
+#[gpui_kit::test]
+fn prompts_of_before_come_back(cx: &mut TestAppContext) {
+    let (handle, view) = chat(cx);
+    let user = |t: &str| Entry::User { text: t.into() };
+    hello(cx, &view, thread(Status::Done, vec![user("first"), Entry::Agent { text: "ok".into() }, user("second")]));
+    focus_prompt(cx, handle, &view);
+    let mut said = Vec::new();
+    for key in ["up", "up", "up", "down", "down"] {
+        press(cx, handle, key);
+        said.push(value(cx, &view));
+    }
+    assert_eq!(said, ["second", "first", "first", "second", ""]);
+    press(cx, handle, "up");
+    press(cx, handle, "x");
+    press(cx, handle, "up");
+    assert_eq!(value(cx, &view), "secondx", "changed, it is yours");
+    // The search has the keyboard, then nothing in the chat but the chat.
+    cx.update_window(handle, |_, window, cx| {
+        let other = cx.focus_handle();
+        view.update(cx, |v, cx| v.input.update(cx, |i, cx| i.set_value("", window, cx)));
+        other.focus(window, cx);
+        view.update(cx, |v, cx| {
+            let stroke = Keystroke { key_char: Some("h".into()), ..Keystroke::parse("h").unwrap() };
+            v.typed_elsewhere(&gpui_kit::KeyDownEvent { keystroke: stroke, is_held: false, prefer_character_input: false }, window, cx)
+        });
+    })
+    .unwrap();
+    assert_eq!(value(cx, &view), "h");
+    assert!(cx.update_window(handle, |_, window, cx| view.read(cx).focus_handle(cx).is_focused(window)).unwrap());
+}
+
+/// Words found come out of the steps they are folded in, marked.
+#[gpui_kit::test]
+fn found_words_are_shown(cx: &mut TestAppContext) {
+    let (handle, view) = chat(cx);
+    let Entry::Tool(tool) = step("t", "execute", "make", "completed") else { unreachable!() };
+    let output = format!("needle here\n{}", "more\n".repeat(60));
+    let said = Entry::Agent { text: "Look for the **Needle** in it.".into() };
+    hello(cx, &view, thread(Status::Done, vec![Entry::User { text: "find".into() }, Entry::Tool(Tool { output, ..tool }), said]));
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.open_search(window, cx);
+            let input = v.search.as_ref().unwrap().input.clone();
+            input.update(cx, |i, cx| i.set_value("needle", window, cx));
+            v.find(cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(view.read_with(cx, |v, _| v.search.as_ref().map(|s| (s.hits.clone(), s.at))), Some((vec![1, 2], 1)));
+    view.update(cx, |v, cx| v.next_hit(-1, cx));
+    draw(cx, handle);
+    view.read_with(cx, |v, _| {
+        assert!(v.rows.iter().any(|r| r.entry == 1), "its step is there");
+        assert!(v.texts[&1].starts_with("needle"), "the part of its output that was cut too");
+    });
+}
+
+/// "↺" is offered where something differs from before the prompt.
+#[gpui_kit::test]
+fn files_go_back_only_where_some_changed(cx: &mut TestAppContext) {
+    use crate::acp::thread::{Changed, FileChange, Turn};
+    let (_, view) = chat(cx);
+    let changed = |names: &[&str]| Turn { changed: Some(Changed { files: names.iter().map(|n| FileChange { status: 'M', file: n.to_string(), added: 1, removed: 0 }).collect(), more: 0 }), ..Default::default() };
+    let user = || Entry::User { text: "q".into() };
+    let mut t = thread(Status::Done, (0..4).map(|_| user()).collect());
+    t.turns = [(0, Turn::default()), (1, changed(&["a", "b"])), (2, changed(&["b"])), (3, changed(&[]))].into();
+    hello(cx, &view, t);
+    let undo = view.read_with(cx, |v, _| (0..4).map(|ix| v.undo.get(&ix).copied()).collect::<Vec<_>>());
+    assert_eq!(undo, [Some(None), Some(Some(2)), Some(Some(1)), None]);
 }
