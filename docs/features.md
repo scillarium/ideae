@@ -877,8 +877,9 @@ requests to start from. While presenting, a request as it went is not shown.
 ## Plans and their steps
 
 An agent that keeps a plan shows it over its tab: "Plan 3/7" and the step in
-hand, all of it in the tooltip, and whole in the side's **Plan** panel
-(Alt+8); its row in the sidebar says "3/7 steps". The plan is taken from
+hand, all of it in the tooltip and, on a click, under the line, and whole in
+the side's **Plan** panel (Alt+8), the same for an agent in a terminal and in a
+chat; its row in the sidebar says "3/7 steps". The plan is taken from
 whatever its agent keeps it with: ideae's own `update_plan` tool, which every
 agent ideae starts is offered through its MCP server and told to keep a plan
 of more than a couple of steps with (Claude Code has no todo list of its own
