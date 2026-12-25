@@ -178,7 +178,7 @@ impl VersionsView {
                     };
                     let aside = match &taken {
                         Some((taken, others)) => git::span_misses(&root, taken, others)?,
-                        None => (0, 0),
+                        None => git::Misses::default(),
                     };
                     Some((with_languages(DiffFile::parse(&patch).unwrap_or_default(), &root), aside))
                 })
@@ -351,16 +351,15 @@ impl VersionsView {
     }
 }
 
-/// Versions together, made on parallel branches: those the diff has not, and those it has beside them.
-fn beside((left_out, others): (usize, usize)) -> Option<SharedString> {
+/// Versions together, made on parallel branches: what the diff has otherwise than chosen.
+fn beside(git::Misses { left_out, beside, undone }: git::Misses) -> Option<SharedString> {
     let versions = |n: usize| if n == 1 { "1 version".to_string() } else { format!("{n} versions") };
-    let told = match (left_out, others) {
-        (0, 0) => return None,
-        (left_out, 0) => format!("Made on parallel branches: {} of those chosen not in this diff.", versions(left_out)),
-        (0, others) => format!("Made on parallel branches: {} not chosen in this diff too.", versions(others)),
-        (left_out, others) => format!("Made on parallel branches: {} of those chosen not in this diff, {} not chosen in it.", versions(left_out), versions(others)),
-    };
-    Some(told.into())
+    let told: Vec<String> = [(left_out, "chosen but not in this diff"), (beside, "in it but not chosen"), (undone, "taken back by it")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{} {what}", versions(n)))
+        .collect();
+    (!told.is_empty()).then(|| format!("Made on parallel branches: {}.", told.join(", ")).into())
 }
 
 /// Whether the row at `ix` is one of those chosen.

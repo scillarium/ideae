@@ -295,10 +295,8 @@ pub fn file_versions(root: &Path, path: &str, limit: usize) -> Option<FileVersio
     let count = format!("-n{limit}");
     let out = git(root, &["--literal-pathspecs", "log", "--follow", count.as_str(), "--name-status", "-z", VERSION_FORMAT, "--", &name])?;
     let mut read = 0;
-    // When each was committed: the order git lists them in.
-    let mut at = vec![i64::MAX; list.len()];
     let (mut names, mut whole) = (vec![name], true);
-    for (commit, committed, _, changed) in out.split('\x1e').skip(1).filter_map(version_record) {
+    for (commit, _, changed) in out.split('\x1e').skip(1).filter_map(version_record) {
         read += 1;
         let mut changed = changed.trim_start_matches(['\0', '\n']).split('\0').filter(|n| !n.is_empty());
         let (Some(status), Some(first)) = (changed.next(), changed.next()) else { continue };
@@ -311,32 +309,40 @@ pub fn file_versions(root: &Path, path: &str, limit: usize) -> Option<FileVersio
             names.push(before.clone());
         }
         list.push(FileVersion { commit: Some(commit), path, before });
-        at.push(committed);
         if copied {
             whole = false;
             break;
         }
     }
     let more = whole && read >= limit;
-    // Past the oldest read (or the copy) a merge is of what is not listed.
-    let oldest = if more || !whole { at.last().copied().unwrap_or(i64::MIN) } else { i64::MIN };
-    for (version, committed) in merged_versions(root, &names)? {
-        if committed >= oldest {
-            let ix = at.iter().position(|&at| at <= committed).unwrap_or(at.len());
-            list.insert(ix, version);
-            at.insert(ix, committed);
-        }
+    let (merges, order) = merged_versions(root, &names)?;
+    if !merges.is_empty() {
+        // Each where git lists it, a child before its parents; one git does not list, after the one it was after.
+        let place = |version: &FileVersion| version.commit.as_ref().and_then(|c| order.get(&c.hash)).copied();
+        let mut last = 0;
+        let mut placed: Vec<(usize, FileVersion)> = list
+            .into_iter()
+            .map(|version| {
+                last = if version.commit.is_some() { place(&version).map_or(last, |at| at + 1) } else { 0 };
+                (last, version)
+            })
+            .collect();
+        // Past the oldest read, or the copy, a merge is of what is not listed.
+        let oldest = if more || !whole { placed.iter().map(|(at, _)| *at).max().unwrap_or(0) } else { usize::MAX };
+        placed.extend(merges.into_iter().filter_map(|version| Some((place(&version)? + 1, version))).filter(|(at, _)| *at <= oldest));
+        placed.sort_by_key(|(at, _)| *at);
+        list = placed.into_iter().map(|(_, version)| version).collect();
     }
     Some(FileVersions { list, more })
 }
 
-const VERSION_FORMAT: &str = "--format=%x1e%H%x1f%h%x1f%an%x1f%at%x1f%ct%x1f%s%x1f%P%x1f";
+const VERSION_FORMAT: &str = "--format=%x1e%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%P%x1f";
 
-/// A record of `VERSION_FORMAT`: the commit, when it was committed, its
-/// parents, and what git says after it.
-fn version_record(record: &str) -> Option<(Commit, i64, Vec<&str>, &str)> {
-    let fields: Vec<&str> = record.splitn(8, '\x1f').collect();
-    let &[hash, short, author, time, committed, subject, parents, rest] = fields.as_slice() else { return None };
+/// A record of `VERSION_FORMAT`: the commit, its parents, and what git says
+/// after it.
+fn version_record(record: &str) -> Option<(Commit, Vec<&str>, &str)> {
+    let fields: Vec<&str> = record.splitn(7, '\x1f').collect();
+    let &[hash, short, author, time, subject, parents, rest] = fields.as_slice() else { return None };
     let parents: Vec<&str> = parents.split_whitespace().collect();
     let commit = Commit {
         hash: hash.to_string(),
@@ -349,20 +355,28 @@ fn version_record(record: &str) -> Option<(Commit, i64, Vec<&str>, &str)> {
         merge: parents.len() > 1,
     }
     .dated();
-    Some((commit, committed.trim().parse().unwrap_or(0), parents, rest))
+    Some((commit, parents, rest))
 }
 
 /// The merges that left the file as none of their parents had it (a
-/// conflict resolved), by the names it has had, the latest first. Asked
-/// apart: `--follow` passes them over, or lists every merge there is.
-fn merged_versions(root: &Path, names: &[String]) -> Option<Vec<(FileVersion, i64)>> {
-    let mut args = vec!["--literal-pathspecs", "log", "--merges", "--full-history", "-z", VERSION_FORMAT, "HEAD", "--"];
+/// conflict resolved), by the names it has had, the latest first; and the
+/// place of each commit of those names in git's order. Asked apart:
+/// `--follow` passes merges over, or lists every one there is.
+fn merged_versions(root: &Path, names: &[String]) -> Option<(Vec<FileVersion>, std::collections::HashMap<String, usize>)> {
+    let mut args = vec!["--literal-pathspecs", "log", "--full-history", "--date-order", "-z", VERSION_FORMAT, "HEAD", "--"];
     args.extend(names.iter().map(String::as_str));
     let out = git(root, &args)?;
-    let merges: Vec<_> = out.split('\x1e').skip(1).filter_map(version_record).collect();
+    let mut order = std::collections::HashMap::new();
+    let mut merges = Vec::new();
+    for (commit, parents, _) in out.split('\x1e').skip(1).filter_map(version_record) {
+        order.insert(commit.hash.clone(), order.len());
+        if commit.merge {
+            merges.push((commit, parents));
+        }
+    }
     // The file in each merge and its parents, by every name it has had: asked in one go.
     let mut asked = String::new();
-    for (commit, _, parents, _) in &merges {
+    for (commit, parents) in &merges {
         for rev in std::iter::once(commit.hash.as_str()).chain(parents.iter().copied()) {
             for name in names {
                 asked += &format!("{rev}:{name}\n");
@@ -370,24 +384,24 @@ fn merged_versions(root: &Path, names: &[String]) -> Option<Vec<(FileVersion, i6
         }
     }
     if asked.is_empty() {
-        return Some(Vec::new());
+        return Some((Vec::new(), order));
     }
     let told = Git::new(root, &["cat-file", "--batch-check"]).read_only().input(asked.as_bytes()).text().ok()?;
     let mut told = told.lines();
     let mut found = Vec::new();
-    for (commit, committed, parents, _) in merges {
+    for (commit, parents) in merges {
         // The latest of its names that is there, and its text's hash.
         let mut sides = (0..=parents.len()).map(|_| {
             let there: Vec<&str> = told.by_ref().take(names.len()).collect();
-            names.iter().zip(there).find(|(_, line)| !line.ends_with(" missing")).map(|(name, line)| (name.clone(), line.split(' ').next().unwrap_or_default().to_string()))
+            names.iter().zip(there).find(|(_, line)| line.split(' ').nth(1) == Some("blob")).map(|(name, line)| (name.clone(), line.split(' ').next().unwrap_or_default().to_string()))
         });
         let merged = sides.next().flatten();
         let had: Vec<_> = sides.collect();
         let Some((path, _)) = merged.filter(|(_, blob)| !had.iter().flatten().any(|(_, was)| was == blob)) else { continue };
         let before = had.into_iter().next().flatten().map_or_else(|| path.clone(), |(name, _)| name);
-        found.push((FileVersion { commit: Some(commit), path, before }, committed));
+        found.push(FileVersion { commit: Some(commit), path, before });
     }
-    Some(found)
+    Some((found, order))
 }
 
 /// What the file at `path` was called before the changes of a
@@ -423,25 +437,43 @@ pub fn file_span_patch(root: &Path, older: &FileVersion, newer: &FileVersion, to
     sides_patch(root, (&from, before), newer.commit.as_ref().map(|c| c.hash.as_str()), &newer.path)
 }
 
-/// Of the versions taken together, the first the newest: how many the diff
-/// has not, and how many of the `others` it has beside them. Those of
-/// parallel branches are listed by date, not by what came of what.
-pub fn span_misses(root: &Path, taken: &[FileVersion], others: &[FileVersion]) -> Option<(usize, usize)> {
+/// What the diff of versions taken together has otherwise than chosen: those
+/// of parallel branches are listed by date, not by what came of what.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Misses {
+    /// Chosen, and not in it.
+    pub left_out: usize,
+    /// Not chosen, and in it.
+    pub beside: usize,
+    /// Taken back by it: before the oldest, and not in the newest.
+    pub undone: usize,
+}
+
+/// `Misses` of the versions `taken`, the first the newest, among the `others` listed.
+pub fn span_misses(root: &Path, taken: &[FileVersion], others: &[FileVersion]) -> Option<Misses> {
     let hashes = |versions: &[FileVersion]| versions.iter().filter_map(|v| v.commit.as_ref().map(|c| c.hash.clone())).collect::<Vec<_>>();
     let taken_hashes = hashes(taken);
-    let Some(oldest) = taken_hashes.last() else { return Some((0, 0)) };
+    let Some(oldest) = taken_hashes.last() else { return Some(Misses::default()) };
     let newest = taken.first().and_then(|v| v.commit.as_ref()).map_or("HEAD", |c| c.hash.as_str());
     let parent = parent_of(root, oldest)?;
-    let not = format!("^{parent}");
-    let mut args = vec!["rev-list", newest];
-    if parent != EMPTY_TREE {
-        args.push(&not);
-    }
-    args.push("--");
-    let out = git(root, &args)?;
-    let there: std::collections::HashSet<&str> = out.lines().collect();
-    let left_out = taken_hashes.iter().filter(|hash| !there.contains(hash.as_str())).count();
-    Some((left_out, hashes(others).iter().filter(|hash| there.contains(hash.as_str())).count()))
+    let first = parent == EMPTY_TREE;
+    let reached = |from: &str, but: &str| -> Option<std::collections::HashSet<String>> {
+        let not = format!("^{but}");
+        let mut args = vec!["rev-list", from];
+        if but != EMPTY_TREE {
+            args.push(&not);
+        }
+        args.push("--");
+        Some(git(root, &args)?.lines().map(str::to_string).collect())
+    };
+    let there = reached(newest, &parent)?;
+    let gone = if first { Default::default() } else { reached(&parent, newest)? };
+    let others = hashes(others);
+    Some(Misses {
+        left_out: taken_hashes.iter().filter(|hash| !there.contains(*hash)).count(),
+        beside: others.iter().filter(|hash| there.contains(*hash)).count(),
+        undone: others.iter().chain(&taken_hashes).filter(|hash| gone.contains(*hash)).count(),
+    })
 }
 
 /// The commit before `hash`, the first of a merge's; the empty tree before the first of all.
@@ -458,19 +490,26 @@ fn commit_or_none(root: &Path, rev: &str) -> Option<String> {
 /// or in the worktree. The two texts themselves: whatever else has either
 /// name, and whether git follows the file or ignores it, does not matter.
 fn sides_patch(root: &Path, (from, before): (&str, &str), to: Option<&str>, path: &str) -> Option<String> {
-    let size = |rev: &str, path: &str| Some(git(root, &["ls-tree", "-l", "-z", rev, "--", path])?.split('\t').next().filter(|entry| !entry.is_empty()).map(|entry| entry.split_whitespace().last().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0)));
-    let there = size(from, before)?;
+    // Its size, and whether it is a submodule; none: not there.
+    let entry = |rev: &str, path: &str| -> Option<Option<(u64, bool)>> {
+        let out = git(root, &["ls-tree", "-l", "-z", rev, "--", path])?;
+        let fields: Vec<&str> = out.split('\t').next().unwrap_or_default().split_whitespace().collect();
+        Some((fields.len() > 1).then(|| (fields.last().and_then(|n| n.parse().ok()).unwrap_or(0), fields[1] == "commit")))
+    };
+    let there = entry(from, before)?;
     let here = match to {
-        Some(to) => size(to, path)?,
+        Some(to) => entry(to, path)?,
         None => match crate::hostfs::stat(&root.join(path)) {
-            Ok(stat) => Some(stat.len),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Ok(stat) => Some((stat.len, false)),
+            // A folder it was in may be a file now.
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => None,
             Err(_) => return None,
         },
     };
+    let module = there.is_some_and(|(_, module)| module) || here.is_some_and(|(_, module)| module);
     let mut args = vec!["--literal-pathspecs", "diff"];
     args.extend(diff_args());
-    if there.max(here).unwrap_or(0) <= WHOLE_FILE_BYTES {
+    if there.max(here).map_or(0, |(size, _)| size) <= WHOLE_FILE_BYTES {
         // After the usual three: the last one counts.
         args.push("--unified=100000000");
     }
@@ -478,16 +517,29 @@ fn sides_patch(root: &Path, (from, before): (&str, &str), to: Option<&str>, path
     let new = to.map(|to| format!("{to}:{path}"));
     match (there, here, to) {
         (None, None, _) => return Some(String::new()),
-        (None, Some(_), None) => {
+        // Its texts are commits of another repository: git tells which, by the path.
+        _ if module => {
+            args.push(from);
+            args.extend(to);
+            args.extend(["--", before]);
+            if before != path {
+                args.push(path);
+            }
+        }
+        (None, Some(_), None) if git(root, &["--literal-pathspecs", "ls-files", "-z", "--", path])?.is_empty() => {
             let mut patch = String::new();
             new_file_patch(root, path, true, &mut patch);
             return Some(patch);
         }
         (Some(_), Some(_), Some(_)) => args.extend([old.as_str(), new.as_deref().unwrap_or_default()]),
         (Some(_), Some(_), None) => args.extend([old.as_str(), "--", path]),
-        (None, Some(_), Some(to)) => args.extend([from, to, "--", path]),
-        (Some(_), None, Some(to)) => args.extend([from, to, "--", before]),
-        (Some(_), None, None) => args.extend([from, "--", before]),
+        // On one side alone: against nothing, not against another file that has its name there.
+        (None, Some(_), to) => {
+            args.push(EMPTY_TREE);
+            args.extend(to);
+            args.extend(["--", path]);
+        }
+        (Some(_), None, _) => args.extend([from, EMPTY_TREE, "--", before]),
     }
     git(root, &args)
 }

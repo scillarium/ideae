@@ -76,10 +76,10 @@ fn merges_and_copies_in_a_file_s_history() {
     // Main's and the side's, one under the other in the list: the diff of the two has not the side's.
     let of = |subject: &str| list.iter().position(|v| v.commit.as_ref().unwrap().subject == subject).unwrap();
     assert_eq!((of("main"), of("side")), (2, 3));
-    assert_eq!(span_misses(&root, &list[2..4], &[]), Some((1, 0)));
+    assert_eq!(span_misses(&root, &list[2..4], &[]), Some(Misses { left_out: 1, ..Default::default() }));
     // From main's to the merge: the side's comes with it, chosen or not.
-    assert_eq!(span_misses(&root, &list[1..3], &list[3..]), Some((0, 1)));
-    assert_eq!(span_misses(&root, &list, &[]), Some((0, 0)));
+    assert_eq!(span_misses(&root, &list[1..3], &list[3..]), Some(Misses { beside: 1, ..Default::default() }));
+    assert_eq!(span_misses(&root, &list, &[]), Some(Misses::default()));
     let copy = file_versions(&root, "copy", 100).unwrap().list;
     assert_eq!(subjects(&copy), ["copied"]);
     assert!(file_version_patch(&root, &copy[0]).unwrap().contains("+BOTH"));
@@ -151,7 +151,7 @@ fn a_file_is_followed_where_names_mislead() {
     let through = file_span_patch(&root, &list[moved + 1], &list[0], true).unwrap();
     assert!(through.contains("+BOTH") && through.contains("+five") && !through.contains("stub"), "{through}");
 
-    assert_eq!(span_misses(&root, &list[..], &[]), Some((0, 0)));
+    assert_eq!(span_misses(&root, &list[..], &[]), Some(Misses::default()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -170,5 +170,67 @@ fn a_version_s_diff_with_what_is_on_the_disk() {
     let list = file_versions(&new, "f", 100).unwrap().list;
     assert!(file_version_patch(&new, &list[0]).unwrap().contains("+a"));
     assert!(file_version_patch(&dir.join("gone"), &list[0]).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every commit of one second: a merge is still listed after what was made
+/// on it. A diff of parallel branches tells what it takes back.
+#[test]
+fn versions_of_one_second_are_in_order() {
+    let dir = crate::testing::fresh("versions-second");
+    crate::testing::new_repo(&dir, "export GIT_COMMITTER_DATE=2026-01-01T00:00:00Z
+        printf '1\\n2\\n3\\n' > f; git add .; git commit -qm first
+        git checkout -qb side; printf '1\\n2\\nS\\n' > f; git commit -qam side1; printf '1\\n2\\nSS\\n' > f; git commit -qam side2
+        git checkout -q main; printf '1\\n2\\nM\\n' > f; git commit -qam main
+        git merge side >/dev/null || true; printf '1\\n2\\nBOTH\\n' > f; git commit -qam resolved
+        printf '1\\n2\\nAFTER\\n' > f; git commit -qam after");
+    let root = dir.join("repo");
+    let list = file_versions(&root, "f", 100).unwrap().list;
+    let subjects: Vec<_> = list.iter().map(|v| v.commit.as_ref().unwrap().subject.as_str()).collect();
+    assert!(subjects.len() == 6 && subjects[..2] == ["after", "resolved"] && subjects[5] == "first", "{subjects:?}");
+    let of = |subject: &str| list[subjects.iter().position(|s| *s == subject).unwrap()].clone();
+    assert_eq!(span_misses(&root, &[of("main"), of("side2")], &[of("side1")]), Some(Misses { left_out: 1, beside: 0, undone: 1 }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Where a name is another thing at another time: another file's, a
+/// folder's, a submodule's; and a new file git holds that is not UTF-8.
+#[test]
+fn a_name_that_was_another_thing() {
+    let dir = crate::testing::fresh("versions-things");
+    crate::testing::new_repo(&dir, "printf 'unrelated\\n' > b; git add .; git commit -qm b
+        printf 'x\\ny\\n' > a; git add .; git commit -qm a; git rm -q b; git commit -qm gone; git mv a b; git commit -qm renamed");
+    let root = dir.join("repo");
+    let list = file_versions(&root, "b", 100).unwrap().list;
+    let subject = |v: &FileVersion| v.commit.as_ref().map_or(String::new(), |c| c.subject.clone());
+    assert_eq!(list.iter().map(subject).collect::<Vec<_>>()[..2], ["renamed", "a"]);
+    let patch = file_span_patch(&root, &list[1], &list[0], true).unwrap();
+    assert!(patch.contains("+x") && !patch.contains("unrelated"), "{patch}");
+
+    // A folder, both sides of a merge at work in it, then a file of its name.
+    crate::testing::sh(&root, "mkdir lib; printf '1\\n2\\n3\\n' > lib/run; git add .; git commit -qm run
+        git checkout -qb side; echo s > lib/s; git add .; git commit -qm s; git checkout -q main; echo m > lib/m; git add .; git commit -qm m
+        git merge -q --no-edit side; git mv lib/run run; git rm -qr lib; git commit -qm out; git mv run lib; git commit -qm in");
+    let list = file_versions(&root, "lib", 100).unwrap().list;
+    assert!(list.iter().all(|v| !v.commit.as_ref().unwrap().merge), "{:?}", list.iter().map(subject).collect::<Vec<_>>());
+
+    // A file where its folder was: gone, not unread.
+    crate::testing::sh(&root, "mkdir d; echo in > d/f; git add .; git commit -qm d; rm -r d; echo file > d");
+    let list = file_versions(&root, "d/f", 100).unwrap().list;
+    assert!(list[0].commit.is_none() && file_version_patch(&root, &list[0]).unwrap().contains("-in"));
+
+    // Staged, in Latin-1.
+    crate::testing::sh(&root, "printf 'caf\\351\\n' > latin; git add latin");
+    let list = file_versions(&root, "latin", 100).unwrap().list;
+    assert!(file_version_patch(&root, &list[0]).unwrap().contains("+caf"));
+
+    // A submodule: which commit it is at.
+    crate::testing::sh(&root, "git init -q sub; git -C sub -c user.name=t -c user.email=t@t commit -q --allow-empty -m one; git add sub 2>/dev/null; git commit -qm sub
+        git -C sub -c user.name=t -c user.email=t@t commit -q --allow-empty -m two");
+    let list = file_versions(&root, "sub", 100).unwrap().list;
+    assert_eq!(list.len(), 2);
+    for version in &list {
+        assert!(file_version_patch(&root, version).unwrap().contains("+Subproject commit"));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
