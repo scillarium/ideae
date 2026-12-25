@@ -299,6 +299,7 @@ impl TaskView {
         self.seen.viewed.retain(|path, _| changed.contains(path.as_str()));
         self.changed_paths = Rc::new(changed);
         self.diffs.uncommitted = ScopeDiff::of(files, first_lines, hashes, hunks);
+        self.sync_versions(cx);
         self.refresh_scope(DiffScope::Uncommitted, cx);
         if retest {
             self.tests_changed(cx);
@@ -732,6 +733,7 @@ impl TaskView {
             }
         }
         self.branch_info = info;
+        self.sync_versions(cx);
         self.sync_commits(cx);
         // Pushed meanwhile: what is pushed is not amended.
         if !self.can_amend() {

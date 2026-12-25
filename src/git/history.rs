@@ -248,3 +248,81 @@ pub fn commit_patch(root: &Path, hash: &str) -> String {
     args.extend_from_slice(&[hash, "--"]);
     git(root, &args).unwrap_or_default()
 }
+
+/// A file as a commit left it, or as it is now, not committed.
+#[derive(Clone, Debug)]
+pub struct FileVersion {
+    /// None: what the worktree has that HEAD has not.
+    pub commit: Option<Commit>,
+    /// Its name then, and the one it had before that change.
+    pub path: String,
+    pub before: String,
+}
+
+/// The versions of the file at `path` (from the worktree's root), newest
+/// first, through its renames: what is not committed, then `limit` commits.
+pub fn file_versions(root: &Path, path: &str, limit: usize) -> Vec<FileVersion> {
+    let mut versions = Vec::new();
+    let changed = git(root, &["diff", "HEAD", "--name-status", "--find-renames", "-z"]).unwrap_or_default();
+    let mut names = changed.split('\0');
+    let mut start = path.to_string();
+    while let Some(status) = names.next().filter(|s| !s.is_empty()) {
+        let Some(before) = names.next() else { break };
+        let now = if status.starts_with(['R', 'C']) { names.next().unwrap_or(before) } else { before };
+        if now == path {
+            start = before.to_string();
+            versions.push(FileVersion { commit: None, path: path.to_string(), before: start.clone() });
+            break;
+        }
+    }
+    if versions.is_empty() && git(root, &["--literal-pathspecs", "ls-files", "--others", "-z", "--", path]).is_some_and(|out| !out.is_empty()) {
+        versions.push(FileVersion { commit: None, path: path.to_string(), before: path.to_string() });
+    }
+    let limit = format!("-n{limit}");
+    let out = git(root, &["--literal-pathspecs", "log", "--follow", limit.as_str(), "--name-status", "-z", "--format=%x1e%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%P%x1f", "--", &start]).unwrap_or_default();
+    let mut name = start;
+    versions.extend(out.split('\x1e').filter_map(|record| {
+        let mut fields = record.splitn(7, '\x1f');
+        let commit = Commit {
+            hash: fields.next().filter(|h| !h.is_empty())?.to_string(),
+            short: fields.next()?.to_string(),
+            author: fields.next()?.to_string(),
+            time: fields.next()?.trim().parse().unwrap_or(0),
+            date: String::new(),
+            subject: fields.next()?.to_string(),
+            refs: String::new(),
+            merge: fields.next()?.split_whitespace().count() > 1,
+        }
+        .dated();
+        // A merge names no files: the file is called there as after it.
+        let mut names = fields.next()?.trim_start_matches(['\0', '\n']).split('\0').skip(1).filter(|n| !n.is_empty());
+        let before = names.next().map_or_else(|| name.clone(), str::to_string);
+        let path = names.next().map_or_else(|| before.clone(), str::to_string);
+        name = before.clone();
+        Some(FileVersion { commit: Some(commit), path, before })
+    }));
+    versions
+}
+
+/// What a version changed in the file, with all of the file around it
+/// unless it is too large for that.
+pub fn file_version_patch(root: &Path, version: &FileVersion) -> String {
+    let mut paths = vec![version.before.as_str(), version.path.as_str()];
+    paths.dedup();
+    let whole = match &version.commit {
+        Some(commit) => whole_commit_file_patch(root, &commit.hash, &paths),
+        None => whole_file_patch(root, &["HEAD"], &paths),
+    };
+    if let Some(Whole::Patch(patch)) = whole {
+        return patch;
+    }
+    let mut args = vec!["--literal-pathspecs"];
+    match &version.commit {
+        Some(commit) => args.extend(["show", "--format=", "--patch", "--first-parent", "-m", commit.hash.as_str()]),
+        None => args.extend(["diff", "HEAD"]),
+    }
+    args.extend(diff_args());
+    args.push("--");
+    args.extend(paths);
+    git(root, &args).unwrap_or_default()
+}
