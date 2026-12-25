@@ -106,6 +106,23 @@ fn a_file_s_history_is_a_tab_of_its_versions(cx: &mut TestAppContext) {
     wait(cx, "the whole commit in History", &|cx| history.read_with(cx, |h, cx| h.diff.read(cx).files().len() == 2));
     assert!(task.read_with(cx, |t, _| matches!(t.tabs[t.focused_ix().unwrap()].kind, TabKind::History)));
 
+    // Asked for a commit the list has not, and the list read first: not its newest in place of the one asked for.
+    let all = history.read_with(cx, |h, _| h.commits.to_vec());
+    let both = all.iter().find(|c| c.subject == "both").unwrap().hash.clone();
+    let subject = |cx: &mut TestAppContext| history.read_with(cx, |h, _| h.selected.map(|ix| h.commits[ix].subject.clone()));
+    for listed in [all.clone(), all[..1].to_vec()] {
+        history.update(cx, |h, cx| {
+            // As before it was ever drawn.
+            h.selected = None;
+            h.show_commits(Vec::new(), cx);
+            assert!(h.commits.is_empty());
+            h.select_hash(&both, cx);
+            h.show_commits(listed, cx);
+        });
+        wait(cx, "the commit asked for", &|cx| subject(cx).is_some());
+        assert_eq!(subject(cx).as_deref(), Some("both"));
+    }
+
     // Asked again: the same tab.
     cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.show_file_history("f.txt".into(), window, cx))).unwrap();
     assert_eq!(task.read_with(cx, |t, _| t.tabs.iter().filter(|t| matches!(t.kind, TabKind::Versions(_))).count()), 1);

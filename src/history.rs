@@ -60,8 +60,8 @@ pub struct HistoryView {
     /// Held: a global's observer is dropped only when the global changes next.
     _whitespace: gpui_kit::Subscription,
     root: PathBuf,
-    commits: Rc<Vec<git::Commit>>,
-    selected: Option<usize>,
+    pub(crate) commits: Rc<Vec<git::Commit>>,
+    pub(crate) selected: Option<usize>,
     /// HEAD when the list was loaded; a new commit reloads it.
     head: String,
     pub(crate) diff: Entity<DiffState>,
@@ -86,6 +86,9 @@ pub struct HistoryView {
     /// A commit shown from elsewhere that the list does not reach: put back
     /// when the list is read again while it is the one looked at.
     brought: Option<git::Commit>,
+    /// One asked for from elsewhere and not shown yet: a list read meanwhile
+    /// does not show its first in its place.
+    pub(crate) wanted: Option<String>,
     /// On: every branch, with its lanes.
     graph: Option<Graph>,
     _graph: Task<()>,
@@ -150,6 +153,7 @@ impl HistoryView {
             _load: Task::ready(()),
             _show: Task::ready(()),
             brought: None,
+            wanted: None,
             graph: None,
             _graph: Task::ready(()),
             body: None,
@@ -342,7 +346,7 @@ impl HistoryView {
         Some(input)
     }
 
-    fn show_commits(&mut self, mut commits: Vec<git::Commit>, cx: &mut Context<Self>) {
+    pub(crate) fn show_commits(&mut self, mut commits: Vec<git::Commit>, cx: &mut Context<Self>) {
         // Keep the selection on the same commit when it is still listed.
         let selected_hash = self.selected.and_then(|ix| self.commits.get(ix)).map(|c| c.hash.clone());
         // One brought from beyond the list is still the one looked at: it stays first.
@@ -353,6 +357,17 @@ impl HistoryView {
         }
         self.commits = Rc::new(commits);
         self.mark_edge();
+        if let Some(wanted) = self.wanted.clone() {
+            self.selected = None;
+            if let Some(ix) = self.commits.iter().position(|c| c.hash.starts_with(&wanted)) {
+                self.jump_to(ix, cx);
+            }
+            if self.graph.is_some() {
+                self.find_in_graph(cx);
+            }
+            cx.notify();
+            return;
+        }
         let ix = selected_hash
             .and_then(|h| self.commits.iter().position(|c| c.hash == h))
             .or((!self.commits.is_empty()).then_some(0));
@@ -377,9 +392,17 @@ impl HistoryView {
         }
         // Older than the list goes: asked of git, off the UI thread.
         let (root, hash) = (self.root.clone(), hash.to_string());
+        self.wanted = Some(hash.clone());
         self._show = cx.spawn(async move |this, cx| {
-            let Some(commit) = cx.background_spawn(async move { git::commit_info(&root, &hash) }).await else { return };
+            let commit = cx.background_spawn(async move { git::commit_info(&root, &hash) }).await;
             let _ = this.update(cx, |this, cx| {
+                this.wanted = None;
+                let Some(commit) = commit else {
+                    if this.selected.is_none() && !this.commits.is_empty() {
+                        this.select(0, cx);
+                    }
+                    return;
+                };
                 let mut commits = (*this.commits).clone();
                 this.brought = Some(commit.clone());
                 commits.insert(0, commit);
@@ -397,6 +420,7 @@ impl HistoryView {
         }
         let Some(commit) = self.commits.get(ix) else { return };
         self.selected = Some(ix);
+        self.wanted = None;
         let (root, hash) = (self.root.clone(), commit.hash.clone());
         self._show = cx.spawn(async move |this, cx| {
             let (files, lines) = cx
