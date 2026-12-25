@@ -19,18 +19,25 @@ pub(crate) struct VersionsView {
     pub(super) diff: Entity<DiffState>,
     scroll: UniformListScrollHandle,
     limit: usize,
-    /// HEAD and the file's uncommitted diff as last read: other ones read it again.
-    known: (String, Option<u64>),
+    /// HEAD and the file on the disk as last seen: other ones read it again.
+    known: Option<Seen>,
     /// Read when drawn: a tab behind another costs nothing.
     stale: bool,
     loaded: bool,
+    /// There may be versions older than those read.
+    more: bool,
+    /// Git did not answer: asked again at the next refresh.
+    failed: bool,
     _load: Task<()>,
     _show: Task<()>,
     _whitespace: Subscription,
 }
 
+/// HEAD, and the file's time and size (none: it is gone).
+type Seen = (String, Option<(u128, u64)>);
+
 impl VersionsView {
-    fn new(root: PathBuf, path: String, known: (String, Option<u64>), task: WeakEntity<TaskView>, cx: &mut Context<Self>) -> Self {
+    fn new(root: PathBuf, path: String, task: WeakEntity<TaskView>, cx: &mut Context<Self>) -> Self {
         let mode = if crate::state::with_settings(|s| s.diff_unified) { DiffMode::Unified } else { DiffMode::Split };
         let diff = cx.new(|cx| DiffState::new([], cx).with_mode(mode).with_file_frames(crate::style::look().plates));
         cx.observe(&diff, |_, _, cx| cx.notify()).detach();
@@ -49,18 +56,20 @@ impl VersionsView {
             diff,
             scroll: UniformListScrollHandle::new(),
             limit: FIRST,
-            known,
+            known: None,
             stale: true,
             loaded: false,
+            more: false,
+            failed: false,
             _load: Task::ready(()),
             _show: Task::ready(()),
             _whitespace,
         }
     }
 
-    fn sync(&mut self, known: (String, Option<u64>), cx: &mut Context<Self>) {
-        if self.known != known {
-            self.known = known;
+    fn sync(&mut self, seen: Seen, cx: &mut Context<Self>) {
+        if self.failed || self.known.as_ref() != Some(&seen) {
+            self.known = Some(seen);
             self.stale = true;
             cx.notify();
         }
@@ -71,11 +80,19 @@ impl VersionsView {
         let (root, path, limit) = (self.root.clone(), self.path.clone(), self.limit);
         self._load = cx.spawn(async move |this, cx| {
             let versions = cx.background_spawn(async move { git::file_versions(&root, &path, limit) }).await;
-            let _ = this.update(cx, |this, cx| this.set_versions(versions, cx));
+            let _ = this.update(cx, |this, cx| match versions {
+                Some(versions) => this.set_versions(versions, cx),
+                // What was read before stays.
+                None => {
+                    this.failed = true;
+                    cx.notify();
+                }
+            });
         });
     }
 
-    fn set_versions(&mut self, versions: Vec<git::FileVersion>, cx: &mut Context<Self>) {
+    fn set_versions(&mut self, git::FileVersions { list: versions, more }: git::FileVersions, cx: &mut Context<Self>) {
+        (self.more, self.failed) = (more, false);
         let hash = |v: &git::FileVersion| v.commit.as_ref().map(|c| c.hash.clone());
         // The one read stays the one shown.
         let shown = self.selected.and_then(|ix| self.versions.get(ix)).map(hash);
@@ -140,12 +157,13 @@ impl VersionsView {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(match commits {
+                        _ if self.failed => "Not read: git did not answer".to_string(),
                         _ if !self.loaded => "Reading…".to_string(),
                         0 => "No commits of this file".to_string(),
                         1 => "1 commit".to_string(),
                         n => format!("{n} commits"),
                     })
-                    .when(commits >= self.limit, |row| {
+                    .when(self.more, |row| {
                         row.child(Button::new("older-versions").xsmall().ghost().label("older…").tooltip("Reads further back").on_click(cx.listener(|this, _, _, cx| {
                             this.limit *= 4;
                             this.stale = true;
@@ -295,22 +313,27 @@ impl TaskView {
             return self.activate(ix, window, cx);
         }
         let label = format!("{} · history", path.rsplit('/').next().unwrap_or(&path));
-        let (root, known, task) = (self.root.clone(), self.version_known(&path), cx.weak_entity());
-        let view = cx.new(|cx| VersionsView::new(root, path, known, task, cx));
+        let (root, task) = (self.root.clone(), cx.weak_entity());
+        let view = cx.new(|cx| VersionsView::new(root, path, task, cx));
         self.place_tab(TabItem::new(label, TabKind::Versions(view)), OpenAs::Kept, window, cx);
     }
 
-    fn version_known(&self, path: &str) -> (String, Option<u64>) {
-        (self.branch_info.last_hash.clone(), self.diffs.uncommitted.keys.get(path).copied())
+    /// The histories open, each with its file.
+    pub(super) fn versions_open(&self, cx: &App) -> (Vec<WeakEntity<VersionsView>>, Vec<PathBuf>) {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::Versions(view) => Some((view.downgrade(), self.root.join(&view.read(cx).path))),
+                _ => None,
+            })
+            .unzip()
     }
 
-    /// A commit made, a file changed: the histories open of files it is about are read again.
-    pub(super) fn sync_versions(&mut self, cx: &mut Context<Self>) {
-        for tab in &self.tabs {
-            if let TabKind::Versions(view) = &tab.kind {
-                let known = self.version_known(&view.read(cx).path);
-                view.update(cx, |view, cx| view.sync(known, cx));
-            }
+    /// At each refresh git answered: a history whose file or HEAD is another one now is read again.
+    pub(super) fn sync_versions(&mut self, open: Vec<WeakEntity<VersionsView>>, stats: Vec<Option<(u128, u64)>>, cx: &mut Context<Self>) {
+        for (view, stat) in open.iter().zip(stats) {
+            let seen = (self.branch_info.last_hash.clone(), stat);
+            let _ = view.update(cx, |view, cx| view.sync(seen, cx));
         }
     }
 }

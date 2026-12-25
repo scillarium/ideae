@@ -84,6 +84,19 @@ fn a_file_s_history_is_a_tab_of_its_versions(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.show_file_history("f.txt".into(), window, cx))).unwrap();
     assert_eq!(task.read_with(cx, |t, _| t.tabs.iter().filter(|t| matches!(t.kind, TabKind::Versions(_))).count()), 1);
 
+    // A file git ignores: in none of the diffs, yet followed.
+    crate::testing::sh(&repo, "echo secret.txt >> .git/info/exclude; echo a > secret.txt");
+    cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.show_file_history("secret.txt".into(), window, cx))).unwrap();
+    let secret = task.read_with(cx, |t, _| match &t.tabs[t.focused_ix().unwrap()].kind {
+        TabKind::Versions(view) => view.clone(),
+        _ => panic!("its history in front"),
+    });
+    let added = |cx: &mut TestAppContext| secret.read_with(cx, |v, cx| v.diff.read(cx).files().iter().map(|f| f.additions()).sum::<usize>());
+    wait(cx, "all of it, not committed", &|cx| added(cx) == 1);
+    crate::testing::sh(&repo, "echo b >> secret.txt");
+    task.read_with(cx, |t, _| { let _ = t.refresh_tx.try_send(()); });
+    wait(cx, "its new line", &|cx| added(cx) == 2);
+
     task.update(cx, |t, cx| t.shut_down(cx));
     cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
     let _ = std::fs::remove_dir_all(&dir);
