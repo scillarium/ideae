@@ -18,8 +18,10 @@ pub(crate) struct VersionsView {
     pub(super) selected: Option<usize>,
     /// Another one chosen with it: the diff is of both.
     pub(super) span: Option<Span>,
-    /// What is chosen was read, and nothing differs.
-    same: bool,
+    /// What there is to say in place of a diff, or beside it.
+    pub(super) told: Option<SharedString>,
+    /// The diff was not read, git did not answer: asked again at the next refresh.
+    unread: bool,
     pub(super) diff: Entity<DiffState>,
     scroll: UniformListScrollHandle,
     limit: usize,
@@ -64,7 +66,8 @@ impl VersionsView {
             rows: Rc::default(),
             selected: None,
             span: None,
-            same: false,
+            told: None,
+            unread: false,
             diff,
             scroll: UniformListScrollHandle::new(),
             limit: FIRST,
@@ -84,11 +87,14 @@ impl VersionsView {
             self.known = Some(seen);
             self.stale = true;
             cx.notify();
+        } else if self.unread {
+            self.show(cx);
         }
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
-        self.stale = false;
+        // Not failed while it is asked again: a slow answer is waited for, not asked for anew at each refresh.
+        (self.stale, self.failed) = (false, false);
         let (root, path, limit) = (self.root.clone(), self.path.clone(), self.limit);
         self._load = cx.spawn(async move |this, cx| {
             let versions = cx.background_spawn(async move { git::file_versions(&root, &path, limit) }).await;
@@ -151,25 +157,48 @@ impl VersionsView {
     fn show(&mut self, cx: &mut Context<Self>) {
         let ends = self.ends().map(|(older, newer, span)| (older.clone(), newer.clone(), span.together));
         let Some(version) = ends.as_ref().map(|(_, newer, _)| newer.clone()).or_else(|| self.versions.get(self.selected?).cloned()) else { return };
+        // Versions of parallel branches may not all be in the diff of the two ends: counted, to be told.
+        let taken = ends.as_ref().filter(|(.., together)| *together).and_then(|_| {
+            let (first, at) = (self.selected?, self.span?.at);
+            Some((self.versions.clone(), first.min(at)..first.max(at) + 1))
+        });
+        let taken = taken.map(|(all, range)| (all[range.clone()].to_vec(), all[..range.start].iter().chain(&all[range.end..]).cloned().collect::<Vec<_>>()));
+        let renamed = match &ends {
+            Some((older, newer, together)) => (if *together { &older.before } else { &older.path }) != &newer.path,
+            None => version.before != version.path,
+        };
+        self.unread = false;
         let root = self.root.clone();
         self._show = cx.spawn(async move |this, cx| {
-            let files = cx
+            let read = cx
                 .background_spawn(async move {
-                    let mut files = DiffFile::parse(&match &ends {
-                        Some((older, newer, together)) => git::file_span_patch(&root, older, newer, *together),
-                        None => git::file_version_patch(&root, &version),
-                    })
-                    .unwrap_or_default();
-                    // A name it had may be another file's by then: this one alone.
-                    // Of several versions, rewritten whole as it was renamed: the old one gone and the new one, both.
-                    if ends.is_none() && files.iter().any(|f| f.path().as_ref() == version.path) {
-                        files.retain(|f| f.path().as_ref() == version.path);
-                    }
-                    with_languages(files, &root)
+                    let patch = match &ends {
+                        Some((older, newer, together)) => git::file_span_patch(&root, older, newer, *together)?,
+                        None => git::file_version_patch(&root, &version)?,
+                    };
+                    let aside = match &taken {
+                        Some((taken, others)) => git::span_misses(&root, taken, others)?,
+                        None => (0, 0),
+                    };
+                    Some((with_languages(DiffFile::parse(&patch).unwrap_or_default(), &root), aside))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.same = files.is_empty();
+                let (files, told) = match read {
+                    Some((files, aside)) => {
+                        let told = match files.is_empty() {
+                            true if renamed => Some("Only its name differs.".into()),
+                            true => Some("Nothing differs.".into()),
+                            false => beside(aside),
+                        };
+                        (files, told)
+                    }
+                    None => {
+                        this.unread = true;
+                        (Vec::new(), Some("Not read: git did not answer.".into()))
+                    }
+                };
+                this.told = told;
                 this.diff.update(cx, |d, cx| d.set_files(files, cx));
                 cx.notify();
             });
@@ -322,6 +351,18 @@ impl VersionsView {
     }
 }
 
+/// Versions together, made on parallel branches: those the diff has not, and those it has beside them.
+fn beside((left_out, others): (usize, usize)) -> Option<SharedString> {
+    let versions = |n: usize| if n == 1 { "1 version".to_string() } else { format!("{n} versions") };
+    let told = match (left_out, others) {
+        (0, 0) => return None,
+        (left_out, 0) => format!("Made on parallel branches: {} of those chosen not in this diff.", versions(left_out)),
+        (0, others) => format!("Made on parallel branches: {} not chosen in this diff too.", versions(others)),
+        (left_out, others) => format!("Made on parallel branches: {} of those chosen not in this diff, {} not chosen in it.", versions(left_out), versions(others)),
+    };
+    Some(told.into())
+}
+
 /// Whether the row at `ix` is one of those chosen.
 fn chosen(ix: usize, selected: Option<usize>, span: Option<Span>) -> bool {
     match (selected, span) {
@@ -353,7 +394,7 @@ impl Render for VersionsView {
         let version = self.selected.and_then(|ix| self.versions.get(ix)).cloned();
         // What is not committed is on the disk, not in git.
         let on_disk = self.ends().map(|(_, newer, _)| newer).or(version.as_ref()).is_some_and(|v| v.commit.is_none());
-        let same = self.same && version.is_some();
+        let told = self.told.clone().filter(|_| version.is_some());
         let root = self.root.clone();
         h_flex().size_full().child(self.render_list(cx)).child(
             v_flex()
@@ -361,7 +402,7 @@ impl Render for VersionsView {
                 .min_w_0()
                 .h_full()
                 .children(version.map(|version| self.render_head(&version, cx)))
-                .when(same, |view| view.child(div().id("versions-same").test_support().px_3().py_2().text_sm().text_color(cx.theme().muted_foreground).child("Nothing differs.")))
+                .when_some(told, |view, told| view.child(div().id("versions-told").test_support().px_3().py_2().text_sm().text_color(cx.theme().muted_foreground).child(told)))
                 .child(
                     div()
                         .flex_1()

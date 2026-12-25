@@ -20,17 +20,17 @@ fn a_file_s_versions_go_through_its_renames() {
         ("renamed", "старый файл.txt", "new [1].txt"),
         ("first", "старый файл.txt", "старый файл.txt"),
     ]);
-    assert!(file_version_patch(&root, &versions[0]).contains("+FOUR"));
-    let second = file_version_patch(&root, &versions[1]);
+    assert!(file_version_patch(&root, &versions[0]).unwrap().contains("+FOUR"));
+    let second = file_version_patch(&root, &versions[1]).unwrap();
     assert!(second.contains("+TWO") && !second.contains("other.txt"), "{second}");
-    assert!(file_version_patch(&root, &versions[2]).contains("rename from"));
-    assert!(file_version_patch(&root, &versions[3]).contains("+one"));
+    assert_eq!(file_version_patch(&root, &versions[2]).unwrap(), "", "its name alone");
+    assert!(file_version_patch(&root, &versions[3]).unwrap().contains("+one"));
     let one = of("new [1].txt", 1);
     assert!(one.list.len() == 2 && one.more, "one commit, and what is not committed");
 
     let new = of("untracked.txt", 100).list;
     assert!(new.len() == 1 && new[0].commit.is_none());
-    assert!(file_version_patch(&root, &new[0]).contains("+new"));
+    assert!(file_version_patch(&root, &new[0]).unwrap().contains("+new"));
 
     // Renamed, not committed yet: its history is the old name's.
     crate::testing::sh(&root, "git checkout -q -- .; git mv other.txt moved.txt");
@@ -47,8 +47,8 @@ fn a_plain_rename_keeps_the_history() {
     let root = dir.join("repo");
     let list = file_versions(&root, "b.txt", 100).unwrap().list;
     assert_eq!((list.len(), list[0].before.as_str(), list[1].path.as_str()), (2, "a.txt", "a.txt"));
-    let patch = file_version_patch(&root, &list[0]);
-    assert!(patch.contains("rename from a.txt") && patch.contains("+five") && !patch.contains("+one"), "{patch}");
+    let patch = file_version_patch(&root, &list[0]).unwrap();
+    assert!(patch.contains("+five") && !patch.contains("+one"), "{patch}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -57,13 +57,14 @@ fn a_plain_rename_keeps_the_history() {
 #[test]
 fn merges_and_copies_in_a_file_s_history() {
     let dir = crate::testing::fresh("versions-merge");
-    crate::testing::new_repo(&dir, "printf '1\\n2\\n3\\n' > f; git add f; git commit -qm first
-        git checkout -qb side; printf '1\\n2\\nS\\n' > f; git commit -qam side
-        git checkout -q main; printf '1\\n2\\nM\\n' > f; git commit -qam main
-        git merge side >/dev/null || true; printf '1\\n2\\nBOTH\\n' > f; git commit -qam resolved
-        git checkout -qb later; printf '0\\n1\\n2\\nBOTH\\n' > f; git commit -qam later
-        git checkout -q main; echo x > other; git add other; git commit -qm other; git merge -q --no-edit later
-        cp f copy; git add copy; git commit -qm copied");
+    crate::testing::new_repo(&dir, "n=0; c() { n=$((n+1)); export GIT_COMMITTER_DATE=\"2026-01-01T00:00:0${n}Z\"; git commit -q \"$@\"; }
+        printf '1\\n2\\n3\\n' > f; git add f; c -m first
+        git checkout -qb side; printf '1\\n2\\nS\\n' > f; c -am side
+        git checkout -q main; printf '1\\n2\\nM\\n' > f; c -am main
+        git merge side >/dev/null || true; printf '1\\n2\\nBOTH\\n' > f; c -am resolved
+        git checkout -qb later; printf '0\\n1\\n2\\nBOTH\\n' > f; c -am later
+        git checkout -q main; echo x > other; git add other; c -m other; git merge -q --no-edit later
+        cp f copy; git add copy; c -m copied");
     let root = dir.join("repo");
     let subjects = |list: &[FileVersion]| list.iter().map(|v| v.commit.as_ref().unwrap().subject.clone()).collect::<Vec<_>>();
     let list = file_versions(&root, "f", 100).unwrap().list;
@@ -71,10 +72,17 @@ fn merges_and_copies_in_a_file_s_history() {
     assert_eq!(told[..2], ["later", "resolved"]);
     told[2..].sort();
     assert_eq!(told[2..], ["first", "main", "side"]);
-    assert!(file_version_patch(&root, &list[1]).contains("+BOTH"));
+    assert!(file_version_patch(&root, &list[1]).unwrap().contains("+BOTH"));
+    // Main's and the side's, one under the other in the list: the diff of the two has not the side's.
+    let of = |subject: &str| list.iter().position(|v| v.commit.as_ref().unwrap().subject == subject).unwrap();
+    assert_eq!((of("main"), of("side")), (2, 3));
+    assert_eq!(span_misses(&root, &list[2..4], &[]), Some((1, 0)));
+    // From main's to the merge: the side's comes with it, chosen or not.
+    assert_eq!(span_misses(&root, &list[1..3], &list[3..]), Some((0, 1)));
+    assert_eq!(span_misses(&root, &list, &[]), Some((0, 0)));
     let copy = file_versions(&root, "copy", 100).unwrap().list;
     assert_eq!(subjects(&copy), ["copied"]);
-    assert!(file_version_patch(&root, &copy[0]).contains("+BOTH"));
+    assert!(file_version_patch(&root, &copy[0]).unwrap().contains("+BOTH"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -103,16 +111,64 @@ fn several_versions_are_one_diff() {
     let subjects: Vec<_> = list.iter().map(|v| v.commit.as_ref().map_or("", |c| c.subject.as_str())).collect();
     assert_eq!(subjects, ["", "four", "moved", "three", "two", "one"]);
     let lines = |patch: &str| patch.lines().filter(|l| (l.starts_with('+') || l.starts_with('-')) && !l.starts_with("+++") && !l.starts_with("---")).map(str::to_string).collect::<Vec<_>>();
-    assert_eq!(lines(&file_span_patch(&root, &list[4], &list[3], true)), ["-a", "-b", "+A", "+B"], "with what the oldest changed");
-    assert_eq!(lines(&file_span_patch(&root, &list[4], &list[3], false)), ["-b", "+B"], "from the older as it was left");
-    let through = file_span_patch(&root, &list[4], &list[1], true);
-    assert!(through.contains("rename from old") && lines(&through).len() == 6, "{through}");
-    assert_eq!(lines(&file_span_patch(&root, &list[1], &list[0], false)), ["+e"], "to the worktree");
-    assert_eq!(lines(&file_span_patch(&root, &list[5], &list[4], true)), ["+A", "+b", "+c", "+d"], "from before the first commit");
+    assert_eq!(lines(&file_span_patch(&root, &list[4], &list[3], true).unwrap()), ["-a", "-b", "+A", "+B"], "with what the oldest changed");
+    assert_eq!(lines(&file_span_patch(&root, &list[4], &list[3], false).unwrap()), ["-b", "+B"], "from the older as it was left");
+    let through = file_span_patch(&root, &list[4], &list[1], true).unwrap();
+    assert!(lines(&through).len() == 6, "{through}");
+    assert_eq!(lines(&file_span_patch(&root, &list[1], &list[0], false).unwrap()), ["+e"], "to the worktree");
+    assert_eq!(lines(&file_span_patch(&root, &list[5], &list[4], true).unwrap()), ["+A", "+b", "+c", "+d"], "from before the first commit");
 
     // Renamed again, git not told.
     crate::testing::sh(&root, "mv new newest");
     let list = file_versions(&root, "newest", 100).unwrap().list;
-    assert_eq!(lines(&file_span_patch(&root, &list[1], &list[0], false)), ["+e"]);
+    assert_eq!(lines(&file_span_patch(&root, &list[1], &list[0], false).unwrap()), ["+e"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Git's own following of a file, where it is led astray: the old name taken
+/// by another file, a move that leaves a stub, a merge of a renamed side,
+/// merges that have nothing to do with the file.
+#[test]
+fn a_file_is_followed_where_names_mislead() {
+    let dir = crate::testing::fresh("versions-names");
+    crate::testing::new_repo(&dir, r#"n=0; c() { n=$((n+1)); GIT_AUTHOR_DATE="2026-01-01T00:00:$(printf %02d $n)Z" GIT_COMMITTER_DATE="2026-01-01T00:00:$(printf %02d $n)Z" git commit -q "$@"; }
+        printf '1\n2\n3\n4\n5\n' > foo; git add .; c -m one; printf '1\n2\n3\n4\nfive\n' > foo; c -am two
+        mkdir d; git mv foo d/impl; echo stub > foo; git add .; c -m moved
+        git checkout -qb side; git mv d/impl d/name; printf '1\n2\nS\n4\nfive\n' > d/name; git add .; c -m side
+        git checkout -q main; printf '1\n2\nM\n4\nfive\n' > d/impl; c -am main
+        git merge --no-commit side >/dev/null 2>&1 || true; git rm -q --cached d/impl 2>/dev/null || true; rm -f d/impl; printf '1\n2\nBOTH\n4\nfive\n' > d/name; git add -A; c -m resolved
+        for i in 1 2 3; do git checkout -qb b$i; echo $i > o$i; git add .; c -m o$i; git checkout -q main
+        n=$((n+1)); GIT_COMMITTER_DATE="2026-01-01T00:00:$(printf %02d $n)Z" git merge -q --no-ff --no-edit b$i; done"#);
+    let root = dir.join("repo");
+    let subjects = |list: &[FileVersion]| list.iter().map(|v| v.commit.as_ref().unwrap().subject.clone()).collect::<Vec<_>>();
+    let list = file_versions(&root, "d/name", 100).unwrap().list;
+    let told = subjects(&list);
+    assert!(told.starts_with(&["resolved".to_string()]) && told.ends_with(&["moved".into(), "two".into(), "one".into()]) && told.contains(&"side".into()), "{told:?}");
+    assert!(file_version_patch(&root, &list[0]).unwrap().contains("+BOTH"));
+    assert_eq!(subjects(&file_versions(&root, "d/name", 1).unwrap().list).len(), 2, "three later merges take none of the room");
+    let moved = list.iter().position(|v| v.commit.as_ref().unwrap().subject == "moved").unwrap();
+    assert_eq!(file_version_patch(&root, &list[moved]).unwrap(), "", "moved as it was, whatever took its old name");
+    let through = file_span_patch(&root, &list[moved + 1], &list[0], true).unwrap();
+    assert!(through.contains("+BOTH") && through.contains("+five") && !through.contains("stub"), "{through}");
+
+    assert_eq!(span_misses(&root, &list[..], &[]), Some((0, 0)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Not in the index and ignored, yet on the disk; staged before any commit; no git to ask.
+#[test]
+fn a_version_s_diff_with_what_is_on_the_disk() {
+    let dir = crate::testing::fresh("versions-disk");
+    crate::testing::new_repo(&dir, "echo a > cfg; git add .; git commit -qm one; git rm -q --cached cfg; echo cfg > .gitignore; git add .gitignore; git commit -qm untracked; echo b >> cfg");
+    let root = dir.join("repo");
+    let list = file_versions(&root, "cfg", 100).unwrap().list;
+    assert!(list.len() == 3 && list[0].commit.is_none());
+    let patch = file_span_patch(&root, &list[2], &list[0], false).unwrap();
+    assert!(patch.contains("+b") && !patch.contains("-a"), "{patch}");
+    crate::testing::sh(&dir, "git init -q new; echo a > new/f; cd new; git add f");
+    let new = dir.join("new");
+    let list = file_versions(&new, "f", 100).unwrap().list;
+    assert!(file_version_patch(&new, &list[0]).unwrap().contains("+a"));
+    assert!(file_version_patch(&dir.join("gone"), &list[0]).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
