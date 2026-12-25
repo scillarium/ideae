@@ -48,6 +48,10 @@ impl Workspace {
         if !cfg!(test) {
             gpui_kit::base::input::HUMP_WORDS.store(new.hump_words, std::sync::atomic::Ordering::Relaxed);
         }
+        // Lists changed in Settings or another window: Tickets reads them at its next tick.
+        if (old.tickets, old.tickets_view, &old.ticket_lists) != (new.tickets, new.tickets_view, &new.ticket_lists) {
+            self.tickets.stale = true;
+        }
         if (old.theme.as_str(), old.dark_theme(), old.color_blind) != (new.theme.as_str(), new.dark_theme(), new.color_blind) {
             theme::choose(&new.theme, new.dark_theme(), cx);
             theme::set_color_blind(new.color_blind);
