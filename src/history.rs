@@ -692,7 +692,7 @@ impl HistoryView {
                                     }
                                     // Over the first commit the branch did not make: where it left its base. Drawn over the row, which keeps its height.
                                     let edge_line = (edge == Some(ix)).then(|| div().id("history-base-edge").test_support().absolute().top_0().left_0().right_0().h(px(2.)).bg(accent));
-                                    let row = commit_row(ix, commit, selected == Some(ix), move |cx| {
+                                    let row = commit_row(ix, commit, selected == Some(ix), move |_, cx| {
                                         let _ = owner.update(cx, |this, cx| this.select(ix, cx));
                                     }, cx);
                                     div().relative().w_full().child(commit_menu(ix, commit, row)).children(edge_line).into_any_element()
@@ -1042,7 +1042,7 @@ fn graph_row(
 }
 
 /// A commit in a list, as the window's style has it: all rows of one height.
-pub(crate) fn commit_row(ix: usize, commit: &git::Commit, selected: bool, select: impl Fn(&mut App) + 'static, cx: &App) -> AnyElement {
+pub(crate) fn commit_row(ix: usize, commit: &git::Commit, selected: bool, select: impl Fn(&ClickEvent, &mut App) + 'static, cx: &App) -> AnyElement {
     if crate::style::look().cards {
         return air_card(ix, commit, selected, select, cx);
     }
@@ -1079,13 +1079,13 @@ pub(crate) fn commit_row(ix: usize, commit: &git::Commit, selected: bool, select
                         .child(dated(commit)),
                 ),
         )
-        .on_click(move |_, _, cx| select(cx))
+        .on_click(move |event, _, cx| select(event, cx))
         .into_any_element()
 }
 
 /// Air: a commit as the sidebar's cards are, of their sizes (its zoom in): its subject over its hash,
 /// author and date, round corners and room round it, the one shown filled.
-fn air_card(ix: usize, commit: &git::Commit, selected: bool, select: impl Fn(&mut App) + 'static, cx: &App) -> AnyElement {
+fn air_card(ix: usize, commit: &git::Commit, selected: bool, select: impl Fn(&ClickEvent, &mut App) + 'static, cx: &App) -> AnyElement {
     use crate::sidebar::{AIR_CARD_GAP, AIR_CARD_PAD, AIR_RADIUS, sidebar_px};
     let at = |v: f32| sidebar_px(v, cx);
     let muted = cx.theme().muted_foreground;
@@ -1134,7 +1134,7 @@ fn air_card(ix: usize, commit: &git::Commit, selected: bool, select: impl Fn(&mu
                         .child(div().flex_1().min_w_0().truncate().child(commit.author.clone()))
                         .child(dated(commit).flex_none()),
                 )
-                .on_click(move |_, _, cx| select(cx)),
+                .on_click(move |event, _, cx| select(event, cx)),
         )
         .into_any_element()
 }

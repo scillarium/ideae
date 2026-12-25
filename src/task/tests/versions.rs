@@ -73,8 +73,34 @@ fn a_file_s_history_is_a_tab_of_its_versions(cx: &mut TestAppContext) {
     task.read_with(cx, |t, _| { let _ = t.refresh_tx.try_send(()); });
     wait(cx, "the new commit", &|cx| subjects(cx) == ["third", "both", "base"]);
 
-    cx.update_window(handle.into(), |_, window, cx| window.click(("version", 1usize), cx)).unwrap();
-    wait(cx, "the second version", &|cx| view.read_with(cx, |v, _| v.selected == Some(1)));
+    // Shift: from the one chosen to the one clicked, summed up; a commit made meanwhile keeps them.
+    let press = |cx: &mut TestAppContext, ix: usize, modifiers: gpui_kit::Modifiers| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let position = window.find(("version", ix)).bounds().center();
+            let (button, click_count) = (gpui_kit::MouseButton::Left, 1);
+            window.dispatch_event(gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent { button, position, modifiers, click_count, first_mouse: false }), cx);
+            window.dispatch_event(gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent { button, position, modifiers, click_count }), cx);
+        })
+        .unwrap();
+    };
+    let span = |cx: &mut TestAppContext| view.read_with(cx, |v, _| (v.selected, v.span.map(|s| (s.at, s.together))));
+    let added = |cx: &mut TestAppContext| view.read_with(cx, |v, cx| v.diff.read(cx).files().iter().map(|f| f.additions()).sum::<usize>());
+    press(cx, 0, gpui_kit::Modifiers::default());
+    press(cx, 2, gpui_kit::Modifiers::shift());
+    assert_eq!(span(cx), (Some(0), Some((2, true))));
+    wait(cx, "all three together", &|cx| added(cx) == 3);
+    let secondary = cx.update(|cx| gpui_kit::Modifiers::secondary_key(cx));
+    press(cx, 2, secondary);
+    assert_eq!(span(cx), (Some(0), Some((2, false))));
+    wait(cx, "the two compared", &|cx| added(cx) == 2);
+    crate::testing::sh(&repo, "echo four >> f.txt; git commit -qam fourth");
+    task.read_with(cx, |t, _| { let _ = t.refresh_tx.try_send(()); });
+    wait(cx, "a commit more", &|cx| subjects(cx).len() == 4);
+    assert_eq!(span(cx), (Some(1), Some((3, false))), "the same two");
+    press(cx, 2, gpui_kit::Modifiers::default());
+    assert_eq!(span(cx), (Some(2), None), "a click: that one alone");
+    wait(cx, "its diff again", &|cx| added(cx) == 1);
     cx.update_window(handle.into(), |_, window, cx| window.click("version-commit", cx)).unwrap();
     let history = task.read_with(cx, |t, _| t.history.clone());
     wait(cx, "the whole commit in History", &|cx| history.read_with(cx, |h, cx| h.diff.read(cx).files().len() == 2));

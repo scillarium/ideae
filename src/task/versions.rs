@@ -16,6 +16,10 @@ pub(crate) struct VersionsView {
     /// The versions' rows; what is not committed is one too.
     pub(super) rows: Rc<Vec<git::Commit>>,
     pub(super) selected: Option<usize>,
+    /// Another one chosen with it: the diff is of both.
+    pub(super) span: Option<Span>,
+    /// What is chosen was read, and nothing differs.
+    same: bool,
     pub(super) diff: Entity<DiffState>,
     scroll: UniformListScrollHandle,
     limit: usize,
@@ -33,6 +37,14 @@ pub(crate) struct VersionsView {
     _whitespace: Subscription,
 }
 
+/// The other end of what is chosen, from `selected`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Span {
+    pub(super) at: usize,
+    /// All the versions from one to the other, what they changed summed up; else the two, one against the other.
+    pub(super) together: bool,
+}
+
 /// HEAD, and the file's time and size (none: it is gone).
 type Seen = (String, Option<(u128, u64)>);
 
@@ -42,9 +54,7 @@ impl VersionsView {
         let diff = cx.new(|cx| DiffState::new([], cx).with_mode(mode).with_file_frames(crate::style::look().plates));
         cx.observe(&diff, |_, _, cx| cx.notify()).detach();
         let _whitespace = cx.observe_global::<DiffWhitespace>(|this: &mut Self, cx| {
-            if let Some(ix) = this.selected {
-                this.show(ix, cx);
-            }
+            this.show(cx);
         });
         Self {
             root,
@@ -53,6 +63,8 @@ impl VersionsView {
             versions: Rc::default(),
             rows: Rc::default(),
             selected: None,
+            span: None,
+            same: false,
             diff,
             scroll: UniformListScrollHandle::new(),
             limit: FIRST,
@@ -96,48 +108,76 @@ impl VersionsView {
         let hash = |v: &git::FileVersion| v.commit.as_ref().map(|c| c.hash.clone());
         // The one read stays the one shown.
         let shown = self.selected.and_then(|ix| self.versions.get(ix)).map(hash);
+        let other = self.span.and_then(|span| Some((hash(self.versions.get(span.at)?), span.together)));
         self.rows = Rc::new(versions.iter().map(|v| v.commit.clone().unwrap_or_else(not_committed)).collect());
         self.versions = Rc::new(versions);
         self.loaded = true;
-        let kept = shown.as_ref().and_then(|shown| self.versions.iter().position(|v| hash(v) == *shown));
+        let find = |wanted: &Option<String>| self.versions.iter().position(|v| hash(v) == *wanted);
+        let kept = shown.as_ref().and_then(find);
+        let span = other.as_ref().filter(|_| kept.is_some()).and_then(|(other, together)| Some(Span { at: find(other)?, together: *together }));
+        let whole = kept.is_some() && span.is_some() == other.is_some();
         self.selected = kept.or((!self.versions.is_empty()).then_some(0));
-        match self.selected {
-            // A commit's diff does not change; the worktree's does.
-            Some(ix) if kept.is_none() || self.versions[ix].commit.is_none() => self.show(ix, cx),
-            Some(_) => {}
-            None => self.diff.update(cx, |d, cx| d.set_files(Vec::new(), cx)),
+        self.span = span;
+        // Commits' diffs do not change; the worktree's does.
+        let of_worktree = [self.selected, span.map(|s| s.at)].into_iter().flatten().any(|ix| self.versions[ix].commit.is_none());
+        if self.selected.is_none() {
+            self.diff.update(cx, |d, cx| d.set_files(Vec::new(), cx));
+        } else if !whole || of_worktree {
+            self.show(cx);
         }
         cx.notify();
     }
 
-    fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.selected != Some(ix) {
-            self.selected = Some(ix);
-            self.show(ix, cx);
+    /// A click: that version alone. With Shift, all from the one chosen before to it, summed up; with Cmd (Ctrl),
+    /// the two against each other.
+    fn choose(&mut self, ix: usize, together: bool, pair: bool, cx: &mut Context<Self>) {
+        let chosen = match self.selected {
+            Some(first) if together || pair => (Some(first), (first != ix).then_some(Span { at: ix, together })),
+            _ => (Some(ix), None),
+        };
+        if (self.selected, self.span) != chosen {
+            (self.selected, self.span) = chosen;
+            self.show(cx);
             cx.notify();
         }
     }
 
-    fn show(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(version) = self.versions.get(ix).cloned() else { return };
+    /// The older and the newer of the two ends chosen: the list is newest first.
+    fn ends(&self) -> Option<(&git::FileVersion, &git::FileVersion, Span)> {
+        let (first, span) = (self.selected?, self.span?);
+        Some((self.versions.get(first.max(span.at))?, self.versions.get(first.min(span.at))?, span))
+    }
+
+    fn show(&mut self, cx: &mut Context<Self>) {
+        let ends = self.ends().map(|(older, newer, span)| (older.clone(), newer.clone(), span.together));
+        let Some(version) = ends.as_ref().map(|(_, newer, _)| newer.clone()).or_else(|| self.versions.get(self.selected?).cloned()) else { return };
         let root = self.root.clone();
         self._show = cx.spawn(async move |this, cx| {
             let files = cx
                 .background_spawn(async move {
-                    let mut files = DiffFile::parse(&git::file_version_patch(&root, &version)).unwrap_or_default();
+                    let mut files = DiffFile::parse(&match &ends {
+                        Some((older, newer, together)) => git::file_span_patch(&root, older, newer, *together),
+                        None => git::file_version_patch(&root, &version),
+                    })
+                    .unwrap_or_default();
                     // A name it had may be another file's by then: this one alone.
-                    if files.iter().any(|f| f.path().as_ref() == version.path) {
+                    // Of several versions, rewritten whole as it was renamed: the old one gone and the new one, both.
+                    if ends.is_none() && files.iter().any(|f| f.path().as_ref() == version.path) {
                         files.retain(|f| f.path().as_ref() == version.path);
                     }
                     with_languages(files, &root)
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| this.diff.update(cx, |d, cx| d.set_files(files, cx)));
+            let _ = this.update(cx, |this, cx| {
+                this.same = files.is_empty();
+                this.diff.update(cx, |d, cx| d.set_files(files, cx));
+                cx.notify();
+            });
         });
     }
 
     fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (rows, selected, owner) = (self.rows.clone(), self.selected, cx.weak_entity());
+        let (rows, selected, span, owner) = (self.rows.clone(), self.selected, self.span, cx.weak_entity());
         let commits = self.versions.iter().filter(|v| v.commit.is_some()).count();
         v_flex()
             .w(relative(0.35))
@@ -181,8 +221,10 @@ impl VersionsView {
                             range
                                 .map(|ix| {
                                     let (commit, owner) = (&rows[ix], owner.clone());
-                                    let row = crate::history::commit_row(ix, commit, selected == Some(ix), move |cx| {
-                                        let _ = owner.update(cx, |this, cx| this.select(ix, cx));
+                                    let row = crate::history::commit_row(ix, commit, chosen(ix, selected, span), move |event, cx| {
+                                        let keys = event.modifiers();
+                                        let (together, pair) = (keys.shift, keys.secondary(cx));
+                                        let _ = owner.update(cx, |this, cx| this.choose(ix, together, pair, cx));
                                     }, cx);
                                     let row = if commit.hash.is_empty() { row } else { crate::history::commit_menu(ix, commit, row) };
                                     div().id(("version", ix)).test_support().w_full().child(row).into_any_element()
@@ -194,19 +236,48 @@ impl VersionsView {
                     )
                     .child(Scrollbar::vertical(&self.scroll)),
             )
+            .when(self.versions.len() > 1, |list| {
+                let pair = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+                list.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("Shift+click: several versions together. {pair}+click: compare two.")),
+                )
+            })
     }
 
     fn render_head(&self, version: &git::FileVersion, cx: &mut Context<Self>) -> AnyElement {
         let mode = self.diff.read(cx).mode();
         let muted = cx.theme().muted_foreground;
-        let (subject, meta) = match &version.commit {
-            Some(c) => (c.subject.clone(), format!("{} · {} · {} · {}", c.short, c.author, c.date, c.when())),
-            None => ("Not committed".to_string(), "What the file has that the last commit has not".to_string()),
-        };
-        let named = if version.before != version.path {
-            Some(format!("{} → {}", version.before, version.path))
+        let ends = self.ends();
+        let (subject, meta) = if let Some((older, newer, span)) = ends {
+            let name = |v: &git::FileVersion| v.commit.as_ref().map_or("not committed".to_string(), |c| c.short.clone());
+            let told = format!("{} → {}", name(older), name(newer));
+            if span.together {
+                let count = self.selected.unwrap_or(0).abs_diff(span.at) + 1;
+                (format!("{told} · {count} versions together"), "The file before the oldest of them against the file after the newest".to_string())
+            } else {
+                (told, "The older version against the newer".to_string())
+            }
         } else {
-            (version.path != self.path).then(|| format!("then {}", version.path))
+            match &version.commit {
+                Some(c) => (c.subject.clone(), format!("{} · {} · {} · {}", c.short, c.author, c.date, c.when())),
+                None => ("Not committed".to_string(), "What the file has that the last commit has not".to_string()),
+            }
+        };
+        let (before, path) = match ends {
+            Some((older, newer, span)) => (if span.together { &older.before } else { &older.path }, &newer.path),
+            None => (&version.before, &version.path),
+        };
+        let named = if before != path {
+            Some(format!("{before} → {path}"))
+        } else {
+            (*path != self.path).then(|| format!("then {path}"))
         };
         v_flex()
             .px_3()
@@ -222,7 +293,7 @@ impl VersionsView {
                     .flex_wrap()
                     .gap_x_1()
                     .ml(px(-6.))
-                    .when_some(version.commit.as_ref(), |row, commit| {
+                    .when_some(version.commit.as_ref().filter(|_| ends.is_none()), |row, commit| {
                         let (task, hash) = (self.task.clone(), commit.hash.clone());
                         row.child(Button::new("version-commit").xsmall().ghost().label("Show commit").tooltip("All that this commit changed, in History").on_click(move |_, window, cx| {
                             let _ = task.update(cx, |t, cx| t.show_commit(&hash, window, cx));
@@ -251,6 +322,15 @@ impl VersionsView {
     }
 }
 
+/// Whether the row at `ix` is one of those chosen.
+fn chosen(ix: usize, selected: Option<usize>, span: Option<Span>) -> bool {
+    match (selected, span) {
+        (Some(first), Some(Span { at, together: true })) => (first.min(at)..=first.max(at)).contains(&ix),
+        (Some(first), Some(Span { at, .. })) => ix == first || ix == at,
+        (first, _) => first == Some(ix),
+    }
+}
+
 /// The row of what is not committed, of a commit's height.
 fn not_committed() -> git::Commit {
     git::Commit {
@@ -272,7 +352,8 @@ impl Render for VersionsView {
         }
         let version = self.selected.and_then(|ix| self.versions.get(ix)).cloned();
         // What is not committed is on the disk, not in git.
-        let on_disk = version.as_ref().is_some_and(|v| v.commit.is_none());
+        let on_disk = self.ends().map(|(_, newer, _)| newer).or(version.as_ref()).is_some_and(|v| v.commit.is_none());
+        let same = self.same && version.is_some();
         let root = self.root.clone();
         h_flex().size_full().child(self.render_list(cx)).child(
             v_flex()
@@ -280,6 +361,7 @@ impl Render for VersionsView {
                 .min_w_0()
                 .h_full()
                 .children(version.map(|version| self.render_head(&version, cx)))
+                .when(same, |view| view.child(div().id("versions-same").test_support().px_3().py_2().text_sm().text_color(cx.theme().muted_foreground).child("Nothing differs.")))
                 .child(
                     div()
                         .flex_1()

@@ -369,3 +369,40 @@ pub fn file_version_patch(root: &Path, version: &FileVersion) -> String {
     args.extend(paths);
     git(root, &args).unwrap_or_default()
 }
+
+/// The file from one of its versions to a later one: `together`, all that
+/// the older one and those after it changed; else the two against each other.
+pub fn file_span_patch(root: &Path, older: &FileVersion, newer: &FileVersion, together: bool) -> String {
+    let Some(from) = &older.commit else { return String::new() };
+    let (from, before) = if together {
+        // The first commit of all has none before it.
+        let parent = git(root, &["rev-parse", "--verify", "-q", &format!("{}^", from.hash)]).map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+        (parent.unwrap_or_else(|| EMPTY_TREE.to_string()), older.before.as_str())
+    } else {
+        (from.hash.clone(), older.path.as_str())
+    };
+    let to = match &newer.commit {
+        Some(commit) => Some(commit.hash.clone()),
+        // Not known to git by this name: a diff against the worktree would say it is gone.
+        None if git(root, &["--literal-pathspecs", "ls-files", "-z", "--", &newer.path]).is_some_and(|out| out.is_empty()) => worktree_snapshot(root, true),
+        None => None,
+    };
+    let size = |rev: &str, path: &str| git(root, &["cat-file", "-s", &format!("{rev}:{path}")]).and_then(|size| size.trim().parse::<u64>().ok()).unwrap_or(0);
+    let now = match &to {
+        Some(to) => size(to, &newer.path),
+        None => crate::hostfs::stat(&root.join(&newer.path)).map_or(0, |stat| stat.len),
+    };
+    let mut args = vec!["--literal-pathspecs", "diff", from.as_str()];
+    args.extend(to.as_deref());
+    args.extend(diff_args());
+    // One file by whatever name, however much of it changed on the way.
+    args.push("--find-renames=1%");
+    if size(&from, before).max(now) <= WHOLE_FILE_BYTES {
+        args.push("--unified=100000000");
+    }
+    args.extend(["--", before]);
+    if before != newer.path {
+        args.push(&newer.path);
+    }
+    git(root, &args).unwrap_or_default()
+}

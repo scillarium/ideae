@@ -88,3 +88,31 @@ fn git_that_does_not_answer_is_told_apart() {
     assert!(new.len() == 1 && new[0].commit.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Several versions together, from before the oldest of them; two against
+/// each other; through a rename that kept little of the text, to the worktree.
+#[test]
+fn several_versions_are_one_diff() {
+    let dir = crate::testing::fresh("versions-span");
+    crate::testing::new_repo(&dir, "printf 'a\\nb\\nc\\nd\\n' > old; git add .; git commit -qm one
+        printf 'A\\nb\\nc\\nd\\n' > old; git commit -qam two
+        printf 'A\\nB\\nc\\nd\\n' > old; git commit -qam three; git mv old new; git commit -qm moved
+        printf 'A\\nB\\nC\\nd\\n' > new; git commit -qam four; echo e >> new");
+    let root = dir.join("repo");
+    let list = file_versions(&root, "new", 100).unwrap().list;
+    let subjects: Vec<_> = list.iter().map(|v| v.commit.as_ref().map_or("", |c| c.subject.as_str())).collect();
+    assert_eq!(subjects, ["", "four", "moved", "three", "two", "one"]);
+    let lines = |patch: &str| patch.lines().filter(|l| (l.starts_with('+') || l.starts_with('-')) && !l.starts_with("+++") && !l.starts_with("---")).map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(lines(&file_span_patch(&root, &list[4], &list[3], true)), ["-a", "-b", "+A", "+B"], "with what the oldest changed");
+    assert_eq!(lines(&file_span_patch(&root, &list[4], &list[3], false)), ["-b", "+B"], "from the older as it was left");
+    let through = file_span_patch(&root, &list[4], &list[1], true);
+    assert!(through.contains("rename from old") && lines(&through).len() == 6, "{through}");
+    assert_eq!(lines(&file_span_patch(&root, &list[1], &list[0], false)), ["+e"], "to the worktree");
+    assert_eq!(lines(&file_span_patch(&root, &list[5], &list[4], true)), ["+A", "+b", "+c", "+d"], "from before the first commit");
+
+    // Renamed again, git not told.
+    crate::testing::sh(&root, "mv new newest");
+    let list = file_versions(&root, "newest", 100).unwrap().list;
+    assert_eq!(lines(&file_span_patch(&root, &list[1], &list[0], false)), ["+e"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
