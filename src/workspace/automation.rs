@@ -352,7 +352,7 @@ impl Workspace {
         if let TaskEvent::WebWaits(title, told) = event {
             let root = view.read(cx).root.clone();
             let in_view = self.active.as_deref() == Some(root.as_path());
-            let shows_itself = view.update(cx, |t, cx| t.web_ask_in_sight(in_view, window, cx)) && in_view;
+            let shows_itself = in_view;
             let by = self.find(&root).map(|(pi, ti)| self.task_title(pi, ti, cx)).unwrap_or_default();
             return self.tell_waiting(&root, title, format!("{by}: {told}"), shows_itself, window, cx);
         }

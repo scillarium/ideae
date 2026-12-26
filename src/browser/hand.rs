@@ -4,8 +4,7 @@
 //! and the keyboard a person would use. `hand.js` looks and finds in each
 //! frame, in a world of its own that the page's scripts do not see; here
 //! are the frames, the input, and the rules of a page with the user's
-//! logins ([`Limits`]): which sites, whether it may act, and which presses
-//! are the user's to allow ([`gate`]).
+//! logins ([`Limits`]): which sites, and whether it may act there.
 //!
 //! All of it runs on a thread of its own and talks to the page as its tab
 //! does (`Out`), so the user's pages stay with no port. [`Hand`] is what the
@@ -117,6 +116,32 @@ struct Work {
     /// Up to which of the page's errors it was told.
     told_problems: u64,
     network: bool,
+    shown: Option<Shown>,
+}
+
+/// The picture the agent was last given: what it points at is a place in it.
+#[derive(Clone, Debug, PartialEq)]
+struct Shown {
+    doc: u64,
+    url: String,
+    /// The page's viewport and where it was scrolled to.
+    view: [f64; 4],
+    /// The part of the viewport it is of.
+    clip: [f64; 4],
+    /// Its pixels to one of the page's.
+    by: f64,
+}
+
+impl Shown {
+    /// Where in the viewport `at` of the picture is.
+    fn place(&self, (x, y): (f64, f64)) -> Result<(f64, f64), String> {
+        let [left, top, w, h] = self.clip;
+        let (dx, dy) = (x / self.by, y / self.by);
+        if !(0. ..w).contains(&dx) || !(0. ..h).contains(&dy) {
+            return Err(format!("{x}, {y} is out of the last picture, which is {} by {}", (w * self.by).round(), (h * self.by).round()));
+        }
+        Ok((left + dx, top + dy))
+    }
 }
 
 /// Shared by a page's reader, its tab and the thread that works in it.
@@ -125,6 +150,8 @@ pub struct Hand {
     state: Mutex<State>,
     work: Mutex<Work>,
     busy: AtomicUsize,
+    /// The user worked in the page since an agent last did.
+    used: AtomicBool,
     tab: Mutex<Option<async_channel::WeakSender<In>>>,
 }
 
@@ -166,9 +193,14 @@ impl Hand {
 
     /// The user's own click or key in the page: the agent's next step waits.
     pub fn touch(&self) {
+        self.used.store(true, Ordering::SeqCst);
         if self.acting() {
             lock(&self.state).touched = Some(Instant::now());
         }
+    }
+
+    pub fn used(&self) -> bool {
+        self.used.load(Ordering::SeqCst)
     }
 
     /// Whether the agent waits for the user to be done with the page.
@@ -180,7 +212,12 @@ impl Hand {
         lock(&self.state).touch = touch;
     }
 
-    /// Once the agent is done: whether the tab is to give the page its scale again.
+    /// Whether the page is at the screen's scale for the agent, who does nothing there now.
+    pub(super) fn evened(&self) -> bool {
+        !self.acting() && lock(&self.state).evened
+    }
+
+    /// Whether the tab is to give the page its scale again, now that the agent has rested.
     pub(super) fn uneven(&self) -> bool {
         !self.acting() && std::mem::take(&mut lock(&self.state).evened)
     }
@@ -304,6 +341,7 @@ impl Busy {
         if hand.busy.fetch_add(1, Ordering::SeqCst) == 0 {
             let mut state = lock(&hand.state);
             (state.touched, state.chooser) = (None, None);
+            hand.used.store(false, Ordering::SeqCst);
         }
         hand.tell_tab();
         Self(hand.clone())
@@ -327,8 +365,6 @@ pub struct Touched {
     n: u32,
     pub label: String,
     pub old: String,
-    /// As the agent left it, for when the page cannot be asked.
-    new: String,
 }
 
 /// What an agent may in a page with the user's logins, as they allowed it.
@@ -338,11 +374,11 @@ pub struct Limits {
     pub hosts: Vec<String>,
     /// Those of them where it may press and write, not only look.
     pub acts: Vec<String>,
-    /// Something was written, chosen or switched since the user last allowed a press.
-    pub dirty: bool,
     pub touched: Vec<Touched>,
-    /// Buttons they said to ask no more of, by [`key_of`].
-    pub free: HashSet<String>,
+    /// The changes last put down as sent: the same are not put down with each request after.
+    pub noted: Vec<Change>,
+    /// What is changed in the page's fields and not known as sent, as last read: a page that asks before it saves cannot be read then.
+    pub seen: Vec<Change>,
     /// The page's password field is no sign-in's: they said so of its address.
     pub not_signin: HashSet<String>,
     /// The page's errors before this are not the agent's to read.
@@ -358,9 +394,10 @@ impl Limits {
         self.acts.iter().any(|h| h == host)
     }
 
-    fn cleared(&mut self) {
-        self.dirty = false;
-        self.touched.clear();
+    /// What is changed as read `now`, with what was before and is not on the page any more.
+    fn see(&mut self, now: Vec<Change>) {
+        self.seen.retain(|was| !now.iter().any(|c| (&c.label, &c.old) == (&was.label, &was.old)));
+        self.seen.extend(now);
     }
 }
 
@@ -381,7 +418,7 @@ fn advert(url: &str) -> bool {
     host_of(url).is_some_and(|host| ADS.iter().any(|ad| host == *ad || host.strip_suffix(ad).is_some_and(|rest| rest.ends_with('.'))))
 }
 
-/// An element as `hand.js` tells it, for [`gate`].
+/// An element as `hand.js` tells it.
 #[derive(Deserialize, Default, Clone, Debug, PartialEq)]
 #[serde(default)]
 struct Judged {
@@ -393,8 +430,6 @@ struct Judged {
     kind: String,
     href: String,
     away: bool,
-    submits: bool,
-    asks: bool,
     search: bool,
     menu: bool,
     many: bool,
@@ -405,12 +440,8 @@ struct Judged {
     off: bool,
     frame: bool,
     on: bool,
-    /// A link to the page it is on: a button by another name.
-    here: bool,
     /// Keys change a value in it.
     takes: bool,
-    /// The words of the row or the dialog it is in: which "Delete" it is.
-    around: String,
     n: u32,
 }
 
@@ -420,9 +451,9 @@ impl Judged {
         if self.name.is_empty() { role.to_string() } else { format!("{role} {:?}", self.name) }
     }
 
-    /// The same element in the same place, the clocks around it going on.
+    /// The same element, whatever its state.
     fn same_as(&self, other: &Judged) -> bool {
-        steady(&self.around) == steady(&other.around) && Judged { around: String::new(), ..self.clone() } == Judged { around: String::new(), ..other.clone() }
+        (&self.role, &self.name, &self.tag, &self.href) == (&other.role, &other.name, &other.tag, &other.href)
     }
 
     fn toggles(&self) -> bool {
@@ -430,150 +461,21 @@ impl Judged {
     }
 }
 
-/// Whether a step of the agent's goes at once in a page with the user's logins.
-#[derive(Clone, Debug, PartialEq)]
-enum Gate {
-    Free,
-    /// The user is asked first, for this reason; `once` for all of the job, if they like, unless it is a word that says harm.
-    Ask { why: String, may_free: bool },
-    /// Not while the agent may only look.
-    LookOnly,
+/// Whether `it` may be pressed. Let act at a site, an agent does there all the user could: what a button does is
+/// not told by its words, in any language, so ideae does not make as if it knew. Only looking, it follows links (gone
+/// to, not pressed: `Page::step`) and opens what folds.
+fn may_press(it: &Judged, limits: &Limits, host: &str) -> bool {
+    limits.may_act(host) || !it.href.is_empty() && limits.allows(&it.href) || matches!(it.role.as_str(), "tab" | "summary") || it.menu
 }
 
-/// Words of a button whose press is always asked about, by the start of a
-/// word: a seatbelt, not a wall (a page may name its buttons as it likes).
-const HARMS: &[&str] = &[
-    "delet", "remov", "pay", "purchas", "buy", "publish", "send", "invit", "transfer", "withdraw", "revok", "deactivat", "disabl", "reset", "approv", "order", "unsubscrib", "subscri", "terminat", "erase", "merge", "deploy", "grant", "удал", "оплат", "купи", "опублик", "отправ", "приглас",
-    "перевести", "вывести", "отозв", "отключ", "сброс", "видал", "сплат", "надісл", "lösch", "entfern", "bezahl", "kauf", "veröffentlich", "senden", "einlad", "supprim", "payer", "achet", "publi", "envoy", "elimin", "borrar", "pagar", "compra", "envia", "exclu", "acquist", "invia", "dzēst",
-    "maksā", "nosūt", "usuń", "zapła", "kup", "wyśl",
-];
-/// The same in scripts that part no words.
-const HARMS_IN: &[&str] = &["删除", "支付", "购买", "发布", "发送", "削除", "支払", "購入", "公開", "送信", "삭제", "결제", "구매", "보내기"];
-/// Words of a button that keeps what was changed: asked about even when the agent changed nothing it knows of.
-const KEEPS: &[&str] = &["sav", "apply", "submit", "confirm", "creat", "updat", "post", "сохран", "примен", "подтверд", "созда", "зберег", "speicher", "bestätig", "enregistr", "confirm", "guardar", "salva", "saglab", "zapis", "保存", "确认", "確認", "저장"];
-/// A button that only leaves: named so and nothing more.
-const LEAVES: &[&str] = &["cancel", "close", "back", "dismiss", "отмена", "закрыть", "назад", "скасувати", "закрити", "abbrechen", "schließen", "zurück", "annuler", "fermer", "cancelar", "cerrar", "annulla", "chiudi", "atcelt", "aizvērt", "anuluj", "zamknij", "取消", "キャンセル", "취소", "×", "✕"];
-
-/// Words of an address that does something when it is gone to.
-const LEAVING: &[&str] = &["logout", "signout", "delete", "unsubscribe"];
-
-fn says(name: &str, words: &[&str]) -> bool {
-    let name = name.to_lowercase();
-    words.iter().any(|w| if w.is_ascii() || w.chars().all(|c| c.is_alphabetic() && !is_cjk(c)) { name.split(|c: char| !c.is_alphanumeric()).any(|part| part.starts_with(w)) } else { name.contains(w) })
-}
-
-fn is_cjk(c: char) -> bool {
-    matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}')
-}
-
-/// A button as "ask no more of it in this job" remembers it.
-fn key_of(host: &str, it: &Judged) -> String {
-    format!("{host}\n{}\n{}", it.role, it.name)
-}
-
-/// Whether pressing `it` goes at once. What keeps or sends is told apart by
-/// what the agent did before (it wrote something: the next press that is no
-/// field's is asked about), by what the element is, and by its words last.
-fn gate(it: &Judged, limits: &Limits, host: &str) -> Gate {
-    let harm = says(&it.name, HARMS) || HARMS_IN.iter().any(|w| it.name.contains(w));
-    let act = limits.may_act(host);
-    let link = it.role == "link" && !it.href.is_empty();
-    let path = if !it.href.is_empty() { it.href.split_once("://").and_then(|(_, rest)| rest.split_once('/')).map_or(String::new(), |(_, path)| path.replace(['-', '_'], "")) } else { String::new() };
-    let harm = harm || says(&path, LEAVING);
-    // Gone to in a page only looked at, whatever it is called, not pressed (see `Page::step`).
-    if !act && !it.href.is_empty() && limits.allows(&it.href) && !says(&path, LEAVING) {
-        return Gate::Free;
-    }
-    // An address of an allowed site followed; one that leads nowhere is a button.
-    let leads = link && limits.allows(&it.href) && !it.here;
-    if leads && !harm && !(limits.dirty && says(&it.name, KEEPS)) {
-        return Gate::Free;
-    }
-    let opens = matches!(it.role.as_str(), "tab" | "summary") || it.menu;
-    if !act {
-        return if opens && !harm { Gate::Free } else { Gate::LookOnly };
-    }
-    // "Orders" and "Payments" name a page as often as an act: such a link may be asked about once.
-    if harm && !(leads && limits.free.contains(&key_of(host, it))) {
-        return Gate::Ask { why: format!("{:?} may change something for good, or for others", it.name), may_free: leads && !says(&path, LEAVING) || limits.free.contains(&key_of(host, it)) };
-    }
-    if it.editable || it.select || it.picked || it.toggles() || opens {
-        return Gate::Free;
-    }
-    let bare = it.name.trim().to_lowercase();
-    if LEAVES.contains(&bare.as_str()) || limits.free.contains(&key_of(host, it)) {
-        return Gate::Free;
-    }
-    if it.role == "switch" {
-        return Gate::Ask { why: "a switch often takes effect at once".into(), may_free: true };
-    }
-    if it.name.is_empty() {
-        return Gate::Ask { why: "it has no name: ideae cannot tell what it does".into(), may_free: false };
-    }
-    if limits.dirty && !(it.submits && it.asks) {
-        return Gate::Ask { why: "the agent changed something on the page, and this may save it".into(), may_free: true };
-    }
-    if says(&it.name, KEEPS) || (it.submits && !it.asks && !it.search) {
-        return Gate::Ask { why: "it may save or send something".into(), may_free: true };
-    }
-    Gate::Free
-}
-
-/// Words without what goes on by itself: times, "42 s ago", percents.
-fn steady(text: &str) -> String {
-    let number = |w: &str| w.starts_with(|c: char| c.is_ascii_digit());
-    let unit = |w: &str| {
-        let w = w.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase();
-        ["s", "m", "h", "d", "ago", "с", "ч", "назад"].contains(&w.as_str()) || ["sec", "min", "hour", "day", "сек", "мин", "час", "дн", "день", "дня"].iter().any(|u| w.starts_with(u))
-    };
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let passes = |ix: usize| {
-        let w = words[ix];
-        number(w) && (w.ends_with('%') || w.contains(':') || unit(w) || words.get(ix + 1).is_some_and(|next| unit(next) || *next == "%")) || unit(w)
-    };
-    (0..words.len()).filter(|ix| !passes(*ix)).map(|ix| words[ix]).collect::<Vec<_>>().join(" ")
+/// The same of a key, `it` what has the keyboard: only looking, those that move about.
+fn may_key(key: &str, it: Option<&Judged>, limits: &Limits, host: &str) -> bool {
+    let moves = matches!(key, "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" | "PageUp" | "PageDown" | "Home" | "End");
+    limits.may_act(host) || leaves_as_is(key) || moves && !it.is_some_and(|it| it.takes)
 }
 
 fn leaves_as_is(key: &str) -> bool {
     matches!(key, "Tab" | "Shift+Tab" | "Escape" | "Esc")
-}
-
-/// The same for a key pressed: `it` is what has the keyboard, if anything has.
-fn gate_key(key: &str, it: Option<&Judged>, limits: &Limits, host: &str) -> Gate {
-    let act = limits.may_act(host);
-    // An arrow chooses in a list, a slider, a number.
-    let moves = matches!(key, "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" | "PageUp" | "PageDown" | "Home" | "End") && (act || !it.is_some_and(|it| it.takes));
-    if moves || leaves_as_is(key) {
-        return Gate::Free;
-    }
-    if !act {
-        return Gate::LookOnly;
-    }
-    let field = it.is_some_and(|it| it.editable);
-    match key {
-        "Backspace" | "Delete" | "Control+a" if field => Gate::Free,
-        "Enter" if it.is_some_and(|it| it.search || it.asks || it.role == "combobox") => Gate::Free,
-        "Enter" => Gate::Ask { why: "Enter may send what was written".into(), may_free: true },
-        _ => Gate::Ask { why: "a key may be one of the page's shortcuts".into(), may_free: true },
-    }
-}
-
-/// A press that waits for the user's word, as ideae read it from the page itself.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Commit {
-    /// What is pressed: "button \"Save\"", "Enter in …".
-    pub what: String,
-    pub why: String,
-    pub may_free: bool,
-    pub fields: Vec<Change>,
-    pub url: String,
-    /// They said yes to it as it was, and it changed since.
-    pub again: bool,
-    /// The row or the dialog it is in, in words.
-    pub around: String,
-    doc: u64,
-    it: Judged,
-    key: String,
 }
 
 /// A field's value before the agent and now.
@@ -586,11 +488,20 @@ pub struct Change {
 
 // ------------------------------------------------------------------ steps
 
+/// What a step of the mouse is at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Spot {
+    Element(u32),
+    /// A place in the picture the agent was last given, in its pixels.
+    At(f64, f64),
+}
+
 /// One thing the agent does in a page.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
-    Click { n: u32, times: u32, right: bool },
-    Hover(u32),
+    Click { on: Spot, times: u32, right: bool },
+    Hover(Spot),
+    Drag { from: Spot, to: Spot },
     Type { n: u32, text: String, enter: bool },
     Press(String),
     Choose { n: u32, options: Vec<String> },
@@ -603,6 +514,20 @@ pub enum Do {
     Dialog { accept: bool, text: Option<String> },
     Upload { n: u32, paths: Vec<String> },
 }
+
+impl Do {
+    /// Whether a picture of the page is still of it after: only pointed at, it is the agent's to say.
+    fn keeps_picture(&self) -> bool {
+        matches!(self, Do::Click { on: Spot::At(..), .. } | Do::Drag { .. } | Do::Hover(_) | Do::Wait { .. })
+    }
+
+    /// Whether it may have the page do something, as looking about does not.
+    fn presses(&self) -> bool {
+        !matches!(self, Do::Hover(_) | Do::Scroll { .. } | Do::Wait { .. } | Do::Go(_) | Do::Back | Do::Reload)
+    }
+}
+
+const LOOK_ONLY: &str = "the user let you look only. Ask them to let you act with browser_open, act: true";
 
 /// `e12`, `12` or `[e12]` as an element's number.
 pub fn number_of(value: &Value) -> Option<u32> {
@@ -629,9 +554,18 @@ fn step_of(step: &Value) -> Result<Do, String> {
     let kind = step["do"].as_str().unwrap_or_default();
     let element = || number_of(&step["ref"]).ok_or_else(|| format!("{kind} needs ref, an element's number as browser_look gives it (e12)"));
     let word = |name: &str| step[name].as_str().map(str::to_string);
+    let spot = |by_ref: &str, by_at: &str| {
+        if !step[by_at].is_null() {
+            let at = step[by_at].as_array().filter(|at| at.len() == 2).and_then(|at| Some((at[0].as_f64()?, at[1].as_f64()?)));
+            let (x, y) = at.ok_or_else(|| format!("{by_at} is [x, y], a place in the last picture, in its pixels"))?;
+            return Ok(Spot::At(x, y));
+        }
+        number_of(&step[by_ref]).map(Spot::Element).ok_or_else(|| format!("{kind} needs {by_ref}, an element's number as browser_look gives it (e12), or {by_at}, [x, y] in the last picture"))
+    };
     Ok(match kind {
-        "click" => Do::Click { n: element()?, times: if step["double"] == true { 2 } else { 1 }, right: step["right"] == true },
-        "hover" => Do::Hover(element()?),
+        "drag" => Do::Drag { from: spot("ref", "at")?, to: spot("onto", "onto_at")? },
+        "click" => Do::Click { on: spot("ref", "at")?, times: if step["double"] == true { 2 } else { 1 }, right: step["right"] == true },
+        "hover" => Do::Hover(spot("ref", "at")?),
         "type" => Do::Type { n: element()?, text: word("text").ok_or("type needs text")?, enter: step["enter"] == true },
         "press" => Do::Press(word("key").ok_or("press needs key: Enter, Escape, ArrowDown, Control+a")?),
         "choose" => {
@@ -673,7 +607,7 @@ fn step_of(step: &Value) -> Result<Do, String> {
             }
             Do::Upload { n: element()?, paths }
         }
-        other => return Err(format!("no step {other:?}: click, type, choose, check, press, hover, scroll, wait, go, back, reload, dialog, upload")),
+        other => return Err(format!("no step {other:?}: click, type, choose, check, press, hover, drag, scroll, wait, go, back, reload, dialog, upload")),
     })
 }
 
@@ -706,8 +640,6 @@ pub enum End {
     Done,
     /// A step did not go: why. Those before it did.
     Failed(String),
-    /// A press that is the user's to allow.
-    Held(Box<Commit>),
     /// The page is at a host they did not allow.
     Off(String),
     /// The page asks to sign in.
@@ -719,9 +651,12 @@ pub enum End {
     Stopped,
 }
 
-/// A press the user allowed, done: what it sent, and how the page looked after.
+/// A step that had the page send something to its site: what was changed before it, and how the page looked after.
 #[derive(Clone, Debug)]
 pub struct Saved {
+    /// Which of the lines told it is; after the last, a step that did not go.
+    pub line: usize,
+    pub fields: Vec<Change>,
     pub sent: Vec<String>,
     pub after: Option<Vec<u8>>,
 }
@@ -733,7 +668,7 @@ pub struct Ran {
     /// The step it stopped at.
     pub at: usize,
     pub end: End,
-    pub saved: Option<Saved>,
+    pub saved: Vec<Saved>,
 }
 
 /// What of the page to tell.
@@ -1279,37 +1214,39 @@ impl Page {
                 Some(self.point(&frames, n, false).map_err(|e| End::Failed(e.told()))?.1)
             }
         };
-        let shot = self.shot(clip, limits).map_err(|e| End::Failed(e.told()))?;
+        let (shot, shown) = self.shot(clip, limits).map_err(|e| End::Failed(e.told()))?;
         self.stands(limits)?;
         if self.docs() != doc {
             return Err(End::Failed("the page loaded another while its picture was taken: look again".into()));
         }
+        lock(&self.hand.work).shown = Some(Shown { doc, url: self.url(), ..shown });
         Ok(shot)
     }
 
     /// `clip` in the viewport's CSS pixels; no wider than an agent's eyes are.
     /// What is in frames closed to the agent is painted over.
-    fn shot(&self, clip: Option<[f64; 4]>, limits: Option<&Limits>) -> Result<Vec<u8>, Fail> {
+    fn shot(&self, clip: Option<[f64; 4]>, limits: Option<&Limits>) -> Result<(Vec<u8>, Shown), Fail> {
         let main = lock(&self.hand.state).main.clone();
         let view = self.in_main(&main, "__hand.view()")?;
-        let of = |i: usize| view[i].as_f64().unwrap_or(1.);
-        let (w, h, ratio) = (of(0).max(1.), of(1).max(1.), of(2).max(0.1));
+        let of = |i: usize| view[i].as_f64().unwrap_or_default();
+        let (w, h) = (of(0).max(1.), of(1).max(1.));
         let [x, y, cw, ch] = clip.unwrap_or([0., 0., w, h]);
         let (x, y) = (x.clamp(0., w - 1.), y.clamp(0., h - 1.));
         let (cw, ch) = (cw.clamp(1., w - x), ch.clamp(1., h - y));
-        let scale = (1400. / cw).min(1.) / ratio;
-        let clip = json!({ "x": x + of(3), "y": y + of(4), "width": cw, "height": ch, "scale": scale });
         let mut closed = self.closed_areas(limits)?;
-        let shot = self.ask_in(None, "Page.captureScreenshot", json!({ "format": "jpeg", "quality": 80, "clip": clip }), Duration::from_secs(10))?;
+        // All that is in view, cut and made small here: asked for a part or a scale, Chrome gives the page
+        // another size for a moment, and the user sees it jump.
+        let shot = self.ask_in(None, "Page.captureScreenshot", json!({ "format": "jpeg", "quality": 90 }), Duration::from_secs(10))?;
         let bytes = base64::engine::general_purpose::STANDARD.decode(shot["data"].as_str().unwrap_or_default()).map_err(|e| Fail::Told(e.to_string()))?;
         // The page may have moved meanwhile.
         closed.extend(self.closed_areas(limits)?);
         closed.retain(|[_, _, w, h]| *w > 0. && *h > 0.);
-        if closed.is_empty() {
-            return Ok(bytes);
-        }
-        let mut picture = image::load_from_memory(&bytes).map_err(|e| Fail::Told(e.to_string()))?.to_rgb8();
-        let (pw, ph) = picture.dimensions();
+        let whole = image::load_from_memory(&bytes).map_err(|e| Fail::Told(e.to_string()))?.to_rgb8();
+        let dense = f64::from(whole.width()) / w;
+        let px = |v: f64| (v * dense).round() as u32;
+        let (pw, ph) = (cw.min(1400.).round().max(1.) as u32, (ch * (1400. / cw).min(1.)).round().max(1.) as u32);
+        let part = image::imageops::crop_imm(&whole, px(x), px(y), px(cw).max(1), px(ch).max(1)).to_image();
+        let mut picture = if part.dimensions() == (pw, ph) { part } else { image::imageops::resize(&part, pw, ph, image::imageops::FilterType::Triangle) };
         let by = f64::from(pw) / cw;
         for [left, top, width, height] in closed {
             let at = |v: f64, most: u32| v.clamp(0., f64::from(most)) as u32;
@@ -1321,7 +1258,7 @@ impl Page {
         }
         let mut out = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(&picture).map_err(|e| Fail::Told(e.to_string()))?;
-        Ok(out)
+        Ok((out, Shown { doc: 0, url: String::new(), view: [w, h, of(3), of(4)], clip: [x, y, cw, ch], by }))
     }
 
     /// Where in the page's viewport the frames are that `limits` do not let the agent into.
@@ -1357,13 +1294,6 @@ impl Page {
             *value = said["result"]["value"][at].as_f64().ok_or_else(|| Fail::Told("a frame's place in the page is not known".into()))?;
         }
         Ok(rect)
-    }
-
-    /// Around an element, for the user to see what is to be pressed.
-    fn around(&self, area: [f32; 4], limits: &Limits) -> Option<Vec<u8>> {
-        let [x, y, w, h] = area.map(f64::from);
-        let (cw, ch) = ((w + 80.).max(720.), (h + 60.).max(300.));
-        self.shot(Some([(x + w / 2. - cw / 2.).max(0.), (y + h / 2. - ch * 0.7).max(0.), cw, ch]), Some(limits)).ok()
     }
 
     // --------------------------------------------------------------- acts
@@ -1432,7 +1362,7 @@ impl Page {
 
     fn mouse(&self, kind: &str, (x, y): (f64, f64), button: &str, clicks: u32) -> Result<(), Fail> {
         let bits = match (kind, button) {
-            ("mousePressed", "left") => 1,
+            ("mousePressed" | "mouseMoved", "left") => 1,
             ("mousePressed", "right") => 2,
             _ => 0,
         };
@@ -1457,6 +1387,59 @@ impl Page {
             pressed.and(released)?;
         }
         Ok(())
+    }
+
+    /// From one place to another, held all the way, as a hand goes: a page hears of it by the moves in between.
+    fn drag(&self, from: (f64, f64), to: (f64, f64)) -> Result<(), Fail> {
+        const MOVES: u32 = 16;
+        let touch = lock(&self.hand.state).touch;
+        let finger = |kind: &str, at: Option<(f64, f64)>| {
+            let points: Vec<Value> = at.iter().map(|(x, y)| json!({ "x": x, "y": y })).collect();
+            json!({ "type": kind, "touchPoints": points })
+        };
+        let touched = |kind: &str, at: Option<(f64, f64)>| match self.ask_in(None, "Input.dispatchTouchEvent", finger(kind, at), Duration::from_secs(8)) {
+            Ok(_) | Err(Fail::Dialog) => Ok(()),
+            Err(e) => Err(e),
+        };
+        let moved = (|| {
+            if touch {
+                touched("touchStart", Some(from))?;
+            } else {
+                self.mouse("mouseMoved", from, "none", 0)?;
+                self.mouse("mousePressed", from, "left", 1)?;
+            }
+            for step in 1..=MOVES {
+                let part = f64::from(step) / f64::from(MOVES);
+                let at = (from.0 + (to.0 - from.0) * part, from.1 + (to.1 - from.1) * part);
+                if touch { touched("touchMove", Some(at))? } else { self.mouse("mouseMoved", at, "left", 0)? }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            // A list makes room for what is over it before it is let go.
+            std::thread::sleep(Duration::from_millis(120));
+            if touch { Ok(()) } else { self.mouse("mouseMoved", to, "left", 0) }
+        })();
+        if moved.is_err() {
+            // Stopped in the midst: put back where it was, not dropped where it is.
+            if touch {
+                let _ = self.out.send(Out::Command("Input.dispatchTouchEvent", finger("touchCancel", None)));
+            } else {
+                let back = |kind: &str, bits: u32| json!({ "type": kind, "x": from.0, "y": from.1, "button": "left", "buttons": bits, "clickCount": 1 });
+                let _ = self.out.send(Out::Command("Input.dispatchMouseEvent", back("mouseMoved", 1)));
+                let _ = self.out.send(Out::Command("Input.dispatchMouseEvent", back("mouseReleased", 0)));
+            }
+        }
+        let done = moved.and_then(|()| if touch { touched("touchEnd", None) } else { self.mouse("mouseReleased", to, "left", 1) });
+        if touch {
+            self.finger_again();
+        }
+        done
+    }
+
+    /// Chrome gives up making touches of the mouse once it was given one: the user's is a finger again.
+    fn finger_again(&self) {
+        for enabled in [false, true] {
+            let _ = self.out.send(Out::Command("Emulation.setEmitTouchEventsForMouse", json!({ "enabled": enabled, "configuration": "mobile" })));
+        }
     }
 
     /// Chrome makes touches of a mouse on a phone's page, but never says a press of it is done:
@@ -1487,10 +1470,7 @@ impl Page {
                 }
             }
         }
-        // Chrome gives up making touches of the mouse once it was given one: the user's is a finger again.
-        for enabled in [false, true] {
-            let _ = self.out.send(Out::Command("Emulation.setEmitTouchEventsForMouse", json!({ "enabled": enabled, "configuration": "mobile" })));
-        }
+        self.finger_again();
         done
     }
 
@@ -1517,17 +1497,81 @@ impl Page {
         Some((said["name"].as_str()?.to_string(), said["value"].as_str()?.to_string()))
     }
 
+    /// The number of the element `ask` finds, a new one from the start it is given where it had none.
+    fn number(&self, frame: &Frame, ask: impl Fn(u32) -> String) -> Result<Option<u32>, Fail> {
+        let start = lock(&self.hand.work).next.max(1);
+        let n = self.eval(frame, &ask(start))?.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0);
+        if let Some(n) = n.filter(|n| *n >= start) {
+            let mut work = lock(&self.hand.work);
+            work.next = n + 1;
+            work.given.push((start, n + 1, frame.id.clone(), frame.loader.clone()));
+        }
+        Ok(n)
+    }
+
+    /// What is under a place in the viewport, down to the frame it is in; not in one closed to the agent.
+    fn hit(&self, frames: &[Frame], at: (f64, f64)) -> Result<u32, Fail> {
+        let (mut ix, (mut x, mut y)) = (0, at);
+        loop {
+            let n = self.number(&frames[ix], |start| format!("__hand.hit({x}, {y}, {start})"))?.ok_or_else(|| Fail::Told("nothing of the page is there".into()))?;
+            if !self.judged(frames, n)?.frame {
+                return Ok(n);
+            }
+            let inside = (1..frames.len()).find(|f| frames[*f].parent == Some(ix) && self.owner(frames, *f) == Some(n));
+            let Some(inside) = inside.filter(|f| frames[*f].allowed) else {
+                return Err(Fail::Told("a frame that is closed to you is there: an advertisement's, or of a site you were not let into".into()));
+            };
+            let inner = self.eval(&frames[ix], &format!("__hand.inner({n})"))?;
+            if (inner[3].as_f64().unwrap_or(1.) - 1.).abs() > 0.01 {
+                return Err(Fail::Told("a frame drawn larger or smaller than it is is there: work in it by the elements' numbers".into()));
+            }
+            (x, y) = (x - inner[0].as_f64().unwrap_or_default(), y - inner[1].as_f64().unwrap_or_default());
+            ix = inside;
+        }
+    }
+
+    /// The last picture is of the page no more, or was another agent's.
+    pub fn forget_picture(&self) {
+        lock(&self.hand.work).shown = None;
+    }
+
+    /// Where in the viewport a place in the last picture is now.
+    fn pointed(&self, x: f64, y: f64) -> Result<(f64, f64), Fail> {
+        let shown = lock(&self.hand.work).shown.clone().ok_or_else(|| Fail::Told("you have no picture of the page as it is now to point in: browser_look with picture: true first".into()))?;
+        let main = lock(&self.hand.state).main.clone();
+        let view = self.in_main(&main, "__hand.view()")?;
+        let of = |i: usize| view[i].as_f64().unwrap_or_default();
+        let now = [of(0), of(1), of(3), of(4)];
+        if shown.doc != self.docs() || shown.url != self.url() || shown.view.iter().zip(now).any(|(then, now)| (then - now).abs() > 1.) {
+            return Err(Fail::Told("the page is another, or scrolled elsewhere, since your last picture of it: take a new one and point in that".into()));
+        }
+        shown.place((x, y)).map_err(Fail::Told)
+    }
+
+    /// The element a step of the mouse is at, and the place where it was pointed at one.
+    #[allow(clippy::type_complexity)]
+    fn spot(&self, frames: &[Frame], spot: Spot) -> Result<(u32, Option<(f64, f64)>), Fail> {
+        match spot {
+            Spot::Element(n) => Ok((n, None)),
+            Spot::At(x, y) => {
+                let at = self.pointed(x, y)?;
+                Ok((self.hit(frames, at)?, Some(at)))
+            }
+        }
+    }
+
+    /// Where to work a spot, and what to show the user of it.
+    fn at(&self, frames: &[Frame], (n, at): (u32, Option<(f64, f64)>), press: bool) -> Result<((f64, f64), [f64; 4]), Fail> {
+        match at {
+            Some(at) => Ok((at, [at.0 - 10., at.1 - 10., 20., 20.])),
+            None => self.point(frames, n, press),
+        }
+    }
+
     fn focused(&self, frames: &[Frame]) -> Result<Focus, Fail> {
         let (mut found, mut holder) = (Focus::Nothing, None);
         for frame in frames.iter().filter(|f| f.allowed) {
-            let start = lock(&self.hand.work).next.max(1);
-            let n = self.eval(frame, &format!("__hand.focused({start})"))?.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0);
-            let Some(n) = n else { continue };
-            if n >= start {
-                let mut work = lock(&self.hand.work);
-                work.next = n + 1;
-                work.given.push((start, n + 1, frame.id.clone(), frame.loader.clone()));
-            }
+            let Some(n) = self.number(frame, |start| format!("__hand.focused({start})"))? else { continue };
             // A frame has it for what is in it.
             match self.judged(frames, n) {
                 Ok(it) if it.frame => holder = Some(n),
@@ -1557,12 +1601,11 @@ impl Page {
 
     /// Does the steps from `from` on, until one is not to be done (or not
     /// yet). `limits`: those of a page with the user's logins, kept up with
-    /// what is done. `allowed`: the press the user said yes to, the first
-    /// of these. Files for a page are of the folder `files`.
-    pub fn run(&self, steps: &[Do], from: usize, mut limits: Option<&mut Limits>, mut allowed: Option<Commit>, files: Option<&Path>) -> Ran {
+    /// what is done. Files for a page are of the folder `files`.
+    pub fn run(&self, steps: &[Do], from: usize, mut limits: Option<&mut Limits>, files: Option<&Path>) -> Ran {
         let _busy = Busy::new(&self.hand);
         let started = Instant::now();
-        let mut ran = Ran { told: Vec::new(), at: from, end: End::Done, saved: None };
+        let mut ran = Ran { told: Vec::new(), at: from, end: End::Done, saved: Vec::new() };
         for (ix, step) in steps.iter().enumerate().skip(from) {
             ran.at = ix;
             if self.stop.load(Ordering::SeqCst) {
@@ -1578,48 +1621,67 @@ impl Page {
                 return ran;
             }
             let doc = self.docs();
-            let allowed = allowed.take();
+            // Read before the step: after it they may be gone with their page.
+            if let Some(l) = limits.as_deref_mut().filter(|_| step.presses()) {
+                l.see(self.changed(l));
+            }
             let before = lock(&self.hand.state).seq;
-            match self.step(step, limits.as_deref_mut(), allowed.as_ref(), files) {
+            let done = self.step(step, limits.as_deref_mut(), files);
+            if !step.keeps_picture() {
+                self.forget_picture();
+            }
+            // What the step itself changed, if the page is still there to tell.
+            if let Some(l) = limits.as_deref_mut().filter(|_| step.presses() && self.docs() == doc) {
+                l.see(self.changed(l));
+            }
+            match done {
                 Ok(told) => {
                     ran.told.push(told);
                 }
                 Err(end) => {
+                    if let Some(l) = limits.as_deref_mut().filter(|_| step.presses()) {
+                        self.sent_since(before, l, ran.told.len(), &mut ran.saved);
+                    }
                     ran.end = end;
                     return ran;
                 }
             }
             let last = ix + 1 == steps.len();
-            self.settle(Duration::from_secs(if last || allowed.is_some() { 8 } else { 4 }));
+            self.settle(Duration::from_secs(if last { 8 } else { 4 }));
             if matches!(step, Do::Click { .. }) && lock(&self.hand.state).chooser.take().is_some() {
                 if let Some(told) = ran.told.last_mut() {
-                    told.push_str(": it asks for a file, which {do: \"upload\"} with the same ref gives it");
+                    told.push_str(": it asks for a file, which {do: \"upload\"} with its ref gives it");
                 }
             }
             if let Some(limits) = limits.as_deref_mut() {
+                if step.presses() {
+                    self.sent_since(before, limits, ran.told.len() - 1, &mut ran.saved);
+                }
                 if self.docs() != doc {
                     // What was written on the page before is not on this one.
-                    limits.cleared();
-                }
-                if let Some(allowed) = &allowed {
-                    let sent: Vec<String> = lock(&self.hand.state).sent.iter().filter(|(at, _)| *at > before).map(|(_, s)| s.clone()).collect();
-                    // Kept with that press, if it is one that keeps: a wizard's "Next" may ask its server too.
-                    let to_site = sent.iter().filter_map(|s| s.split_once(' ')).any(|(_, to)| host_of(&format!("https://{to}")).is_some_and(|h| limits.hosts.contains(&h)));
-                    if to_site && allowed.it.role != "switch" && (allowed.it.submits || says(&allowed.it.name, KEEPS)) {
-                        limits.cleared();
-                    }
-                    let after = if self.stands(Some(limits)).is_ok() { self.shot(None, Some(limits)).ok() } else { None };
-                    ran.saved = Some(Saved { sent, after });
-                    // Told of before anything else is done.
-                    if !last {
-                        ran.at = ix + 1;
-                        return ran;
-                    }
+                    limits.touched.clear();
+                    limits.noted.clear();
+                    limits.seen.clear();
                 }
             }
         }
         ran.at = steps.len();
         ran
+    }
+
+    /// What the page sent to the sites allowed since `before`, put down with what was changed.
+    fn sent_since(&self, before: u64, limits: &mut Limits, line: usize, saved: &mut Vec<Saved>) {
+        let allowed = |said: &String| said.split_once(' ').and_then(|(_, to)| host_of(&format!("https://{to}"))).is_some_and(|h| limits.hosts.contains(&h));
+        let sent: Vec<String> = lock(&self.hand.state).sent.iter().filter(|(at, _)| *at > before).map(|(_, s)| s.clone()).filter(allowed).collect();
+        if sent.is_empty() {
+            return;
+        }
+        let fields = if limits.seen == limits.noted { Vec::new() } else { limits.seen.clone() };
+        if !fields.is_empty() {
+            limits.noted.clone_from(&fields);
+        }
+        let after = if self.stands(Some(limits)).is_ok() { self.shot(None, Some(limits)).ok().map(|(shot, _)| shot) } else { None };
+        saved.push(Saved { line, fields, sent, after });
     }
 
     /// What the steps left on the page: what is new on it, or all of a new one.
@@ -1656,51 +1718,32 @@ impl Page {
         Ok(format!("{head}{problems}\nWhat changed on the page (+ is there now, - is not):\n\n{}{more}", fenced(&text)))
     }
 
-    /// The press of `it` as the user is asked for it, its fields read from the page.
-    fn commit(&self, frames: &[Frame], what: String, why: String, may_free: bool, it: &Judged, limits: &Limits, key: String) -> Commit {
-        let fields = limits
-            .touched
-            .iter()
-            .filter_map(|t| {
-                let (label, new) = self.read(frames, t.n).unwrap_or_else(|| (t.label.clone(), if frames.is_empty() { t.new.clone() } else { "(no longer on the page)".into() }));
-                (new != t.old).then(|| Change { label: if label.is_empty() { t.label.clone() } else { label }, old: t.old.clone(), new })
-            })
-            .collect();
-        Commit { what, why, may_free, fields, url: without_secrets(&self.url()), again: false, around: it.around.clone(), doc: self.docs(), it: it.clone(), key }
-    }
-
-    /// Whether what is about to be done is the user's to allow first, and they have not (or not as it is now).
-    fn asked(&self, frames: &[Frame], gate: Gate, what: String, it: &Judged, limits: &Limits, allowed: Option<&Commit>, key: String) -> Result<(), End> {
-        let (why, may_free) = match gate {
-            Gate::Free => return Ok(()),
-            Gate::LookOnly => return Err(End::Failed(format!("{what}: the user let you look only. Ask them to let you act with browser_open, act: true"))),
-            Gate::Ask { why, may_free } => (why, may_free),
-        };
-        let now = self.commit(frames, what, why, may_free, it, limits, key);
-        match allowed {
-            Some(allowed) if allowed.doc == now.doc && allowed.it.same_as(&now.it) && allowed.fields == now.fields && allowed.key == now.key => Ok(()),
-            Some(_) => Err(End::Held(Box::new(Commit { again: true, ..now }))),
-            None => Err(End::Held(Box::new(now))),
+    /// What the agent changed in the page's fields, as it is now.
+    fn changed(&self, limits: &Limits) -> Vec<Change> {
+        if limits.touched.is_empty() || lock(&self.hand.state).dialog.is_some() {
+            return Vec::new();
         }
+        let Ok(frames) = self.frames(Some(limits)) else { return Vec::new() };
+        let of = |t: &Touched| {
+            let (label, new) = self.read(&frames, t.n)?;
+            (new != t.old).then(|| Change { label: if label.is_empty() { t.label.clone() } else { label }, old: t.old.clone(), new })
+        };
+        limits.touched.iter().filter_map(of).collect()
     }
 
-    fn step(&self, step: &Do, mut limits: Option<&mut Limits>, allowed: Option<&Commit>, files: Option<&Path>) -> Result<String, End> {
+    fn step(&self, step: &Do, mut limits: Option<&mut Limits>, files: Option<&Path>) -> Result<String, End> {
         let failed = |e: Fail| match e {
             Fail::Stopped => End::Stopped,
             e => End::Failed(e.told()),
         };
         if let Do::Dialog { accept, text } = step {
-            let Some((kind, message)) = lock(&self.hand.state).dialog.clone() else { return Err(End::Failed("the page shows no dialog now".into())) };
+            let Some((kind, _)) = lock(&self.hand.state).dialog.clone() else { return Err(End::Failed("the page shows no dialog now".into())) };
             if let Some(limits) = limits.as_deref_mut() {
                 self.site_stands(limits)?;
-                // An alert only tells; a yes to a question may do what it asks about, or lose what the user wrote.
-                let own = kind == "beforeunload" && limits.dirty;
-                if *accept && kind != "alert" && !own {
-                    let it = Judged { role: "dialog".into(), name: message.clone(), ..Default::default() };
-                    let host = host_of(origin(&self.url())).unwrap_or_default();
-                    let gate = if limits.may_act(&host) { Gate::Ask { why: "the page asks whether to go on".into(), may_free: false } } else { Gate::LookOnly };
-                    // The page's scripts are held by it: its fields are told as the agent left them.
-                    self.asked(&[], gate, format!("OK in the page's dialog {message:?}"), &it, limits, allowed, String::new())?;
+                // An alert only tells.
+                let host = host_of(origin(&self.url())).unwrap_or_default();
+                if *accept && kind != "alert" && !limits.may_act(&host) {
+                    return Err(End::Failed(LOOK_ONLY.into()));
                 }
             }
             let mut params = json!({ "accept": accept });
@@ -1716,12 +1759,19 @@ impl Page {
         }
         self.stands(limits.as_deref())?;
         let frames = self.frames(limits.as_deref()).map_err(failed)?;
+        let spot = match step {
+            Do::Click { on: spot, .. } | Do::Hover(spot) | Do::Drag { from: spot, .. } => self.spot(&frames, *spot).map_err(failed)?,
+            _ => (0, None),
+        };
         // The site of what is acted on: a frame's own.
         let host = match step {
-            Do::Click { n, .. } | Do::Hover(n) | Do::Type { n, .. } | Do::Choose { n, .. } | Do::Check { n, .. } | Do::Upload { n, .. } => self.frame_of(&frames, *n).map_err(failed)?.1.site.clone(),
+            Do::Click { .. } | Do::Hover(_) | Do::Drag { .. } => self.frame_of(&frames, spot.0).map_err(failed)?.1.site.clone(),
+            Do::Type { n, .. } | Do::Choose { n, .. } | Do::Check { n, .. } | Do::Upload { n, .. } => self.frame_of(&frames, *n).map_err(failed)?.1.site.clone(),
             _ => frames[0].site.clone(),
         };
         let may_act = limits.as_deref().is_none_or(|l| l.may_act(&host));
+        // Only looking, it presses what it may where that is pressed, not a part of it with a doing of its own.
+        let spot = if may_act { spot } else { (spot.0, None) };
         // As it was judged, scrolled to: a list may show another row in the same place.
         let same = |it: &Judged| match self.judged(&frames, it.n).map_err(failed)? {
             now if limits.is_none() || now.same_as(it) => Ok(()),
@@ -1732,19 +1782,17 @@ impl Page {
             if let Some(limits) = limits.as_deref_mut() {
                 if !limits.touched.iter().any(|t| t.n == n) {
                     let (label, old) = self.read(&frames, n).unwrap_or_default();
-                    limits.touched.push(Touched { n, label, new: old.clone(), old });
+                    limits.touched.push(Touched { n, label, old });
                 }
             }
         };
-        let left = |limits: &mut Option<&mut Limits>, n: u32, value: &str| {
-            if let Some(touched) = limits.as_deref_mut().and_then(|l| l.touched.iter_mut().find(|t| t.n == n)) {
-                touched.new = value.to_string();
-            }
-        };
-        let look_only = || End::Failed("the user let you look only. Ask them to let you act with browser_open, act: true".into());
+        // Pointed at, an element is told with its number: the agent sees what it hit.
+        let named = |it: &Judged| if spot.1.is_some() { format!("{} [e{}]", it.told(), it.n) } else { it.told() };
+        let look_only = || End::Failed(LOOK_ONLY.into());
         let done = match step {
             Do::Dialog { .. } => String::new(),
-            Do::Click { n, times, right } => {
+            Do::Click { times, right, .. } => {
+                let n = &spot.0;
                 let it = self.judged(&frames, *n).map_err(failed)?;
                 if it.off {
                     return Err(End::Failed(format!("{} is disabled", it.told())));
@@ -1758,15 +1806,13 @@ impl Page {
                 if it.frame {
                     return Err(End::Failed(format!("e{n} is a frame: act on what is in it")));
                 }
-                if let Some(limits) = limits.as_deref() {
-                    let what = format!("{}{}", if *right { "with the right button, " } else if *times > 1 { "twice, " } else { "" }, it.told());
-                    let key = format!("{}{}", key_of(&host, &it), if *right || *times > 1 { "\notherwise" } else { "" });
-                    self.asked(&frames, gate(&it, limits, &host), what, &it, limits, allowed, key)?;
+                if limits.as_deref().is_some_and(|l| !may_press(&it, l, &host)) {
+                    return Err(look_only());
                 }
                 // Only looked at, a page's link is gone to, not pressed: nothing hears it.
                 if !may_act && !it.href.is_empty() {
                     let (ix, frame) = self.frame_of(&frames, *n).map_err(failed)?;
-                    self.point(&frames, *n, false).map(|(_, area)| self.show(area, &it.told())).map_err(failed)?;
+                    self.at(&frames, spot, false).map(|(_, area)| self.show(area, &it.told())).map_err(failed)?;
                     if ix > 0 {
                         self.ask_in(frame.session.as_deref(), "Page.navigate", json!({ "url": it.href, "frameId": frame.id }), Duration::from_secs(10)).map_err(failed)?;
                     } else {
@@ -1776,37 +1822,58 @@ impl Page {
                 }
                 // A link for a tab of its own opens here: another tab would not be the agent's.
                 if limits.is_some() && it.away && !right && it.href.starts_with("http") {
-                    self.point(&frames, *n, false).map(|(_, area)| self.show(area, &it.told())).map_err(failed)?;
+                    self.at(&frames, spot, false).map(|(_, area)| self.show(area, &it.told())).map_err(failed)?;
                     self.go(&it.href)?;
                     return Ok(format!("opened {}", it.told()));
                 }
-                let (at, area) = self.point(&frames, *n, true).map_err(failed)?;
+                let (at, area) = self.at(&frames, spot, true).map_err(failed)?;
                 same(&it)?;
                 self.show(area, &it.told());
                 if it.toggles() {
                     note(&mut limits, *n);
                 }
-                let url = self.url();
                 self.click(at, *times, *right).map_err(failed)?;
-                if let Some(limits) = limits.as_deref_mut() {
-                    limits.dirty |= it.toggles();
-                    if it.role.is_empty() {
-                        // Something with no role pressed that led nowhere may have chosen something.
-                        self.settle(Duration::from_secs(2));
-                        limits.dirty |= may_act && self.url() == url;
-                    }
-                }
-                format!("{} {}", if *right { "right-clicked" } else if *times > 1 { "double-clicked" } else { "clicked" }, it.told())
+                format!("{} {}", if *right { "right-clicked" } else if *times > 1 { "double-clicked" } else { "clicked" }, named(&it))
             }
             Do::Hover(_) if lock(&self.hand.state).touch => {
                 return Err(End::Failed("a phone's or a tablet's page has no pointer to hover with: look at it in another size, or click".into()));
             }
-            Do::Hover(n) => {
-                let it = self.judged(&frames, *n).map_err(failed)?;
-                let (at, area) = self.point(&frames, *n, false).map_err(failed)?;
+            Do::Hover(_) => {
+                let it = self.judged(&frames, spot.0).map_err(failed)?;
+                let (at, area) = self.at(&frames, spot, false).map_err(failed)?;
                 self.show(area, &it.told());
                 self.mouse("mouseMoved", at, "none", 0).map_err(failed)?;
-                format!("the pointer is over {}", it.told())
+                format!("the pointer is over {}", named(&it))
+            }
+            Do::Drag { from: held, to: to_ } => {
+                let onto = self.spot(&frames, *to_).map_err(failed)?;
+                let there = &self.frame_of(&frames, onto.0).map_err(failed)?.1.site;
+                if !may_act || limits.as_deref().is_some_and(|l| !l.may_act(there)) {
+                    return Err(look_only());
+                }
+                let (it, other) = (self.judged(&frames, spot.0).map_err(failed)?, self.judged(&frames, onto.0).map_err(failed)?);
+                if let Some(frame) = [&it, &other].into_iter().find(|it| it.frame) {
+                    return Err(End::Failed(format!("e{} is a frame: act on what is in it", frame.n)));
+                }
+                // Each scrolled to, then both seen where they stay: the one may have moved the other away.
+                self.at(&frames, onto, false).map_err(failed)?;
+                let (from, area) = self.at(&frames, spot, true).map_err(failed)?;
+                let (to, _) = self.at(&frames, onto, false).map_err(failed)?;
+                let (now, _) = self.at(&frames, spot, true).map_err(failed)?;
+                if (now.0 - from.0).abs() > 2. || (now.1 - from.1).abs() > 2. {
+                    return Err(End::Failed("the two are not in view together: scroll so that both are, or make the page's screen larger (browser_look, size)".into()));
+                }
+                // The one scrolled to may have moved the page from under a place pointed at: refused then.
+                for spot in [held, to_] {
+                    self.spot(&frames, *spot).map_err(failed)?;
+                }
+                for at in [from, to] {
+                    self.hit(&frames, at).map_err(failed)?;
+                }
+                same(&it)?;
+                self.show(area, &it.told());
+                self.drag(from, to).map_err(failed)?;
+                format!("dragged {} onto {}{}", named(&it), other.told(), if onto.1.is_some() { format!(" [e{}]", onto.0) } else { String::new() })
             }
             Do::Type { n, text, enter } => {
                 let it = self.judged(&frames, *n).map_err(failed)?;
@@ -1819,40 +1886,24 @@ impl Page {
                 if it.secret && limits.is_some() {
                     return Err(End::Failed(format!("{} is a password's, a code's or a card's: the user fills it in", it.told())));
                 }
-                // Allowed already, only its Enter is left to do.
-                let written = *enter && allowed.is_some();
                 // Words looked for are nothing changed.
-                let keeps = !(it.search || it.asks);
-                if !written {
-                    if keeps {
-                        note(&mut limits, *n);
+                if !it.search {
+                    note(&mut limits, *n);
+                }
+                if it.picked {
+                    let set = self.in_element(&frames, *n, &format!("__hand.set({n}, {})", json!(text))).map_err(failed)?;
+                    if let Some(why) = set["why"].as_str() {
+                        return Err(End::Failed(why.into()));
                     }
-                    if it.picked {
-                        let set = self.in_element(&frames, *n, &format!("__hand.set({n}, {})", json!(text))).map_err(failed)?;
-                        if let Some(why) = set["why"].as_str() {
-                            return Err(End::Failed(why.into()));
-                        }
-                    } else if it.editable {
-                        self.write(&frames, *n, &it, text).map_err(failed)?;
-                    } else {
-                        return Err(End::Failed(format!("{} is no field to write in", it.told())));
-                    }
-                    left(&mut limits, *n, text);
-                    if let Some(limits) = limits.as_deref_mut() {
-                        limits.dirty |= keeps;
-                    }
+                } else if it.editable {
+                    self.write(&frames, *n, &it, text).map_err(failed)?;
+                } else {
+                    return Err(End::Failed(format!("{} is no field to write in", it.told())));
                 }
                 let into = format!("wrote {:?} into {}", ideae_core::text::ellipsized(text, 80), it.told());
                 if !enter {
                     into
                 } else {
-                    if let Some(limits) = limits.as_deref() {
-                        let it = self.judged(&frames, *n).map_err(failed)?;
-                        // Not what may be free of it later: Enter in this field alone.
-                        let key = format!("{host}\nEnter\n{}", it.name);
-                        let gate = if limits.free.contains(&key) { Gate::Free } else { gate_key("Enter", Some(&it), limits, &host) };
-                        self.asked(&frames, gate, format!("Enter in {}", it.told()), &it, limits, allowed, key)?;
-                    }
                     // The user may have pressed elsewhere since it was written.
                     let mut held = self.in_element(&frames, *n, &format!("__hand.focus({n}, true)")).map_err(failed)?;
                     if held["held"] != true {
@@ -1863,43 +1914,30 @@ impl Page {
                     if held["held"] != true {
                         return Err(End::Failed(format!("{} does not take the keyboard", it.told())));
                     }
+                    if let Some(l) = limits.as_deref_mut() {
+                        l.see(self.changed(l));
+                    }
                     self.key("Enter").map_err(failed)?;
-                    if written { format!("pressed Enter in {}", it.told()) } else { format!("{into} and pressed Enter") }
+                    format!("{into} and pressed Enter")
                 }
             }
             Do::Press(key) => {
                 key_events(key).map_err(End::Failed)?;
-                let (mut field, mut picks) = (None, false);
-                if let Some(limits) = limits.as_deref() {
+                if let Some(l) = limits.as_deref() {
                     let (it, host) = match self.focused(&frames).map_err(failed)? {
                         Focus::Nothing => (None, host.clone()),
                         Focus::In(it, host) => (Some(*it), host),
                         Focus::Closed if leaves_as_is(key) => (None, host.clone()),
                         Focus::Closed => return Err(End::Failed("the keyboard is in a frame that is closed to you: press Tab or Escape, or click elsewhere, first".into())),
                     };
-                    // What a list of the page's own holds is not told by its element.
-                    picks = key == "Enter" && it.as_ref().is_some_and(|it| it.role == "combobox" && !it.search && !it.asks);
-                    field = it.as_ref().filter(|it| it.takes && !leaves_as_is(key)).map(|it| it.n);
-                    let free = format!("{host}\n{key}\n{}", it.as_ref().map(|it| it.name.as_str()).unwrap_or_default());
-                    let gate = if limits.free.contains(&free) { Gate::Free } else { gate_key(key, it.as_ref(), limits, &host) };
-                    let what = match &it {
-                        Some(it) => format!("{key} in {}", it.told()),
-                        None => format!("the key {key}"),
-                    };
-                    self.asked(&frames, gate, what, &it.unwrap_or_default(), limits, allowed, free)?;
+                    if !may_key(key, it.as_ref(), l, &host) {
+                        return Err(look_only());
+                    }
+                    if let Some(it) = it.filter(|it| it.takes && !it.search && !leaves_as_is(key)) {
+                        note(&mut limits, it.n);
+                    }
                 }
-                let was = field.and_then(|n| {
-                    note(&mut limits, n);
-                    self.read(&frames, n)
-                });
                 self.key(key).map_err(failed)?;
-                if let Some(limits) = limits.as_deref_mut() {
-                    limits.dirty |= picks;
-                }
-                if let (Some(n), Some(was), Some(limits)) = (field, was, limits.as_deref_mut()) {
-                    std::thread::sleep(Duration::from_millis(60));
-                    limits.dirty |= self.read(&frames, n).is_none_or(|now| now != was);
-                }
                 format!("pressed {key}")
             }
             Do::Choose { n, options } => {
@@ -1915,10 +1953,6 @@ impl Page {
                 if let Some(why) = set["why"].as_str() {
                     return Err(End::Failed(format!("{}: {why}", it.told())));
                 }
-                left(&mut limits, *n, set["value"].as_str().unwrap_or_default());
-                if let Some(limits) = limits.as_deref_mut() {
-                    limits.dirty = true;
-                }
                 format!("chose {:?} in {}", set["value"].as_str().unwrap_or_default(), it.told())
             }
             Do::Check { n, on } => {
@@ -1929,18 +1963,14 @@ impl Page {
                 if it.off {
                     return Err(End::Failed(format!("{} is disabled", it.told())));
                 }
-                if let Some(limits) = limits.as_deref() {
-                    self.asked(&frames, gate(&it, limits, &host), it.told(), &it, limits, allowed, key_of(&host, &it))?;
+                if !may_act {
+                    return Err(look_only());
                 }
                 let (at, area) = self.point(&frames, *n, true).map_err(failed)?;
                 same(&it)?;
                 self.show(area, &it.told());
                 note(&mut limits, *n);
                 self.click(at, 1, false).map_err(failed)?;
-                left(&mut limits, *n, if *on { "on" } else { "off" });
-                if let Some(limits) = limits.as_deref_mut() {
-                    limits.dirty = true;
-                }
                 std::thread::sleep(Duration::from_millis(60));
                 match self.judged(&frames, *n) {
                     Ok(now) if now.on != *on => return Err(End::Failed(format!("{} was clicked and is still {}", it.told(), if *on { "off" } else { "on" }))),
@@ -2014,15 +2044,10 @@ impl Page {
                 let it = self.judged(&frames, *n).map_err(failed)?;
                 let Some(root) = files else { return Err(End::Failed("files of another machine's worktree are not given to a page here".into())) };
                 let files = paths.iter().map(|p| file_of(root, p)).collect::<Result<Vec<_>, _>>().map_err(End::Failed)?;
-                if let Some(limits) = limits.as_deref() {
-                    let gate = if may_act { Gate::Ask { why: "files of your worktree go to the site".into(), may_free: false } } else { Gate::LookOnly };
-                    let what = format!("the files {} given to {}", paths.join(", "), it.told());
-                    self.asked(&frames, gate, what.clone(), &it, limits, allowed, what)?;
+                if !may_act {
+                    return Err(look_only());
                 }
                 self.upload(&frames, *n, &it, &files).map_err(failed)?;
-                if let Some(limits) = limits.as_deref_mut() {
-                    limits.dirty = true;
-                }
                 format!("gave {} to {}", paths.join(", "), it.told())
             }
         };
@@ -2125,30 +2150,6 @@ impl Page {
         }
     }
 
-    /// The element a press waits for, shown on the page and as a picture around it.
-    pub fn show_held(&self, step: &Do, limits: &Limits) -> Option<Vec<u8>> {
-        let _busy = Busy::new(&self.hand);
-        let n = match step {
-            Do::Click { n, .. } | Do::Type { n, .. } | Do::Check { n, .. } | Do::Upload { n, .. } => *n,
-            _ => 0,
-        };
-        if n == 0 {
-            return self.shot(None, Some(limits)).ok();
-        }
-        let frames = self.frames(Some(limits)).ok()?;
-        let (_, area) = self.point(&frames, n, false).ok()?;
-        self.show(area, "");
-        self.around(area.map(|v| v as f32), limits)
-    }
-}
-
-impl Commit {
-    /// Asked no more of this button in the job.
-    pub fn free(&self, limits: &mut Limits) {
-        if self.may_free {
-            limits.free.insert(self.key.clone());
-        }
-    }
 }
 
 fn counted(n: usize, what: &str) -> String {

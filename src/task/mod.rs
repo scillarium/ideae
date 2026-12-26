@@ -1136,8 +1136,8 @@ impl TaskView {
                 // One an agent's step opened does not take the user's eyes from their work.
                 let by_agent = opener.as_deref().is_some_and(|page| self.web_acts_in(page, cx));
                 self.add_page(crate::browser::Source::Target(target), by_page && !by_agent, user.cloned(), window, cx);
-                if let Some(tab) = self.tabs.last().map(|t| t.id).filter(|_| by_agent) {
-                    self.web_popup(tab);
+                if let (true, Some(tab), Some(page)) = (by_agent, self.tabs.last().map(|t| t.id), &opener) {
+                    self.web_popup(tab, page, cx);
                 }
             }
             crate::browser::PageEvent::Downloaded(path) => {
@@ -2034,6 +2034,7 @@ impl Render for TaskView {
                     true => v_flex().size_full().min_w_0().children(self.render_off_default(cx)).children(self.render_off_own(cx)).child(self.render_branch(cx)),
                     false => v_flex().size_full().min_w_0().child(self.render_branch(cx)).children(self.render_off_default(cx)).children(self.render_off_own(cx)),
                 }
+                .children(self.render_web_strip(cx))
                 .child(div().flex_1().min_h_0().child(content));
                 let held = self.side != [None, None];
                 // Narrow, the side would leave the task too little: it is over it, on asking.

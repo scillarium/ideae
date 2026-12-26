@@ -1094,6 +1094,8 @@ impl TaskView {
     /// own environment.
     pub fn switch_agent(&mut self, who: Who, launch: crate::agents::Launch, then: Then, window: &mut Window, cx: &mut Context<Self>) {
         let task_env = self.terminal_env();
+        // What the user let the one before do in their browser is not the new one's.
+        self.end_web(Some(who), cx);
         // The conversation before was another agent's: not the new one's to go on with.
         match who {
             Who::Main => {

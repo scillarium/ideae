@@ -83,8 +83,9 @@ fn number(text: &str, words: &str) -> String {
     format!("e{}", line.split("[e").nth(1).unwrap().split(']').next().unwrap())
 }
 
-/// An agent in Web tabs: a stand at once; a site only once the user lets it in; what saves held for them, told by
-/// a message where they were away; a sign-in theirs; Stop, and what is kept of it all.
+/// An agent in Web tabs: a stand at once; a site only once the user lets it in, asked over whichever tab is in
+/// front, and told by a message where they were away; then not asked again in the task; a sign-in theirs; Stop, and
+/// what is kept of it all.
 #[gpui_kit::test]
 #[ignore]
 fn an_agent_works_in_web_tabs(cx: &mut TestAppContext) {
@@ -167,33 +168,36 @@ fn an_agent_works_in_web_tabs(cx: &mut TestAppContext) {
     assert!(said.error && said.text.contains("look only"), "{}", said.text);
     let tab = run.task(|t, _, _| t.test_web_tab(Who::Main));
 
-    // Let act there, what saves waits; the user away, the call is answered, and the agent told by a message.
+    // Let act there, the user away: the call is answered, and the agent told by a message.
     let call = run.call("browser_open", json!({ "tab": tab, "goal": "Rename the unit", "act": true }));
     assert_eq!(run.asked(), "open console.test act");
-    run.say(Say::Yes);
-    assert!(!run.told(&call).error);
-    let call = run.call("browser_act", json!({ "steps": [{ "do": "type", "ref": name, "text": "New" }, { "do": "click", "ref": done }, { "do": "wait", "text": "Saved New" }] }));
-    assert_eq!(run.asked(), "press button \"Done\"; Name: Old → New");
+    // Whichever tab is in front, the question is over it.
+    for ix in 0..run.task(|t, _, _| t.tabs.len()) {
+        run.task(|t, window, cx| t.activate(ix, window, cx));
+        assert!(run.frame(|window, _| window.try_find("web-strip").is_some()), "over tab {ix}");
+    }
     for _ in 0..100 {
         run.cx.executor().advance_clock(Duration::from_millis(300));
         run.cx.run_until_parked();
     }
     let said = run.told(&call);
     assert!(said.text.contains("not answered yet"), "{}", said.text);
-    assert!(run.ask("browser_act", json!({ "steps": [{ "do": "click", "ref": done }] })).text.contains("waits for the user's answer"));
+    assert!(run.ask("browser_look", json!({ "tab": tab })).text.contains("waits for the user's answer"));
     run.task(|t, _, _| t.agent.status = crate::agent::AgentStatus::Working);
     run.say(Say::Yes);
     let told = run.until("the message", |t| t.agent.test_queued().map(str::to_string));
-    assert!(told.contains("as the user allowed (sent POST console.test") && told.contains("Saved New"), "{told}");
+    assert!(told.contains("the user's browser") && told.contains("Units"), "{told}");
 
-    // Declined: nothing pressed.
-    let look = run.ask("browser_look", json!({})).text;
-    let call = run.call("browser_act", json!({ "steps": [{ "do": "type", "ref": number(&look, "\"Name\""), "text": "Newer" }, { "do": "click", "ref": done }] }));
-    run.asked();
-    run.say(Say::No);
-    let said = run.told(&call);
-    assert!(said.error && said.text.contains("declined"), "{}", said.text);
-    assert!(run.ask("browser_look", json!({ "find": "Saved" })).text.contains("Saved New"));
+    // It works there and is asked nothing more; what it had sent is told.
+    let said = run.ask("browser_act", json!({ "steps": [{ "do": "type", "ref": name, "text": "New" }, { "do": "click", "ref": done }, { "do": "wait", "text": "Saved New" }] }));
+    assert!(!said.error && said.text.contains("(sent POST console.test") && said.text.contains("Saved New"), "{}", said.text);
+    // Done, and back again: let in still.
+    assert!(!run.ask("browser_act", json!({ "tab": tab, "done": true })).error);
+    assert!(run.ask("browser_look", json!({ "tab": tab })).error);
+    let said = run.ask("browser_open", json!({ "url": site, "goal": "Once more", "act": true }));
+    assert!(said.text.contains(&format!("Tab {tab}, ")), "in the tab it had: {}", said.text);
+    assert!(!said.error && said.text.contains("the user's browser"), "{}", said.text);
+    assert!(run.task(|t, _, _| t.test_web_asks().is_empty()));
 
     // A sign-in: nothing of it told; gone on with once the user is in.
     signed_in.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -224,12 +228,66 @@ fn an_agent_works_in_web_tabs(cx: &mut TestAppContext) {
     });
     let said = run.ask("browser_look", json!({ "tab": tab }));
     assert!(said.error && said.text.contains("not open to you"), "{}", said.text);
-    run.until("the visit written", |_| super::visits::read_all(&repo).first().filter(|(_, v)| v.ended == "You stopped it.").map(|_| ()));
-    let (kept, visit) = super::visits::read_all(&repo).remove(0);
+    let call = run.call("browser_open", json!({ "url": site, "goal": "Again" }));
+    assert_eq!(run.asked(), "open console.test look", "stopped, it is asked about anew");
+    run.say(Say::No);
+    assert!(run.told(&call).text.contains("did not let you"));
+
+    // A tab the user opened is asked for, whatever the agent may in its own; done, its word is taken back all the same.
+    let call = run.call("browser_open", json!({ "url": site, "goal": "Work", "act": true }));
+    run.asked();
+    run.say(Say::Yes);
+    run.told(&call);
+    let own = run.task(|t, _, _| t.test_web_tab(Who::Main));
+    let theirs = run.task(|t, window, cx| {
+        let mark = crate::browser::user_mark(&t.root);
+        t.add_page(crate::browser::Source::Url(site.clone()), false, Some(mark), window, cx);
+        t.tabs.last().unwrap().id
+    });
+    let call = run.call("browser_open", json!({ "tab": theirs, "url": site, "goal": "There", "act": true }));
+    assert_eq!(run.asked(), "open console.test act");
+    run.say(Say::No);
+    run.told(&call);
+    run.ask("browser_act", json!({ "tab": own, "done": true }));
+    let stop = |t: &mut TaskView, word: AgentWord, window: &mut Window, cx: &mut gpui_kit::Context<TaskView>| {
+        let view = t.tabs.iter().find_map(|item| match &item.kind {
+            TabKind::Browser(v) if item.id == own => Some(v.clone()),
+            _ => None,
+        });
+        t.web_word(&view.unwrap(), word, window, cx);
+    };
+    // To look only from now on: to act is asked for again.
+    run.task(|t, window, cx| stop(t, AgentWord::Give(false), window, cx));
+    run.ask("browser_act", json!({ "tab": own, "done": true }));
+    let call = run.call("browser_open", json!({ "url": site, "goal": "Work", "act": true }));
+    assert_eq!(run.asked(), "open console.test act");
+    run.say(Say::No);
+    run.told(&call);
+    assert!(!run.ask("browser_open", json!({ "url": site, "goal": "See" })).error, "to look, it may still");
+    run.ask("browser_act", json!({ "tab": own, "done": true }));
+    run.task(|t, window, cx| stop(t, AgentWord::Stop, window, cx));
+    let call = run.call("browser_open", json!({ "url": site, "goal": "See" }));
+    assert_eq!(run.asked(), "open console.test look");
+    run.say(Say::Yes);
+    run.told(&call);
+    // Its tab closed, it is over too.
+    let own = run.task(|t, _, _| t.test_web_tab(Who::Main));
+    run.task(|t, window, cx| {
+        let ix = t.tabs.iter().position(|i| i.id == own).unwrap();
+        t.close_tab(ix, window, cx);
+    });
+    let call = run.call("browser_open", json!({ "url": site, "goal": "See" }));
+    assert_eq!(run.asked(), "open console.test look");
+    run.say(Say::No);
+    run.told(&call);
+    let (kept, visit) = run.until("the visits written", |_| {
+        let all = super::visits::read_all(&repo);
+        all.iter().any(|(_, v)| v.ended == "You stopped it.").then(|| all.into_iter().find(|(_, v)| v.ended == "The agent said it was done." && v.lines.iter().any(|l| l.text.contains("\"Done\"")))).flatten()
+    });
     let lines: Vec<&str> = visit.lines.iter().map(|l| l.text.as_str()).collect();
-    assert!(lines.iter().any(|l| l.starts_with("you allowed: button \"Done\"")) && lines.iter().any(|l| l.starts_with("you declined")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("\"Done\"; Name: \"Old\" → \"New\" (sent POST console.test")), "{lines:?}");
     let pictures: Vec<_> = visit.lines.iter().flat_map(|l| &l.pictures).collect();
-    assert!(pictures.len() == 2 && pictures.iter().all(|p| kept.join(p).is_file()), "{lines:?}");
+    assert!(!pictures.is_empty() && pictures.iter().all(|p| kept.join(p).is_file()), "{lines:?}");
 
     // Presenting, or turned off: closed.
     crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, web_agents_logins: false, ..Default::default() });

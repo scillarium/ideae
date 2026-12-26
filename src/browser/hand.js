@@ -391,35 +391,23 @@
     return { why: over ? `${saidShort(over)} is over it` : "nothing can be pressed there" };
   };
 
-  // What an element is, for the rules on what is asked of the user before it is pressed.
+  // What an element is, and what it takes.
   const judge = (n) => {
     const el = element(n);
     if (!el) return { gone: true };
-    const link = el.closest("a[href]"), form = el.form || el.closest("form"), type = (el.type || "").toLowerCase();
+    const link = el.closest("a[href]"), type = (el.type || "").toLowerCase();
     const control = el.localName === "label" ? el.control : null;
-    const flat = (url) => url.split("#")[0];
-    // A form that asks for another page, and sends nothing: not one a script takes for its own.
-    const goes = () => {
-      const to = form.getAttribute("action");
-      if (!to || form.method !== "get" || el.hasAttribute("formmethod") || el.hasAttribute("formaction")) return false;
-      try { return flat(new URL(to, document.baseURI).href) !== flat(location.href); } catch { return false; }
-    };
-    const row = el.parentElement?.closest("tr,li,[role=row],[role=listitem],dialog,[role=dialog],article");
     return {
-      here: !!link && flat(link.href) === flat(location.href),
       takes: isField(el) && !HELD.test(type) || /^(slider|spinbutton|listbox|combobox|radio|radiogroup|switch|option|grid|gridcell|tree|treeitem|menuitemradio)$/.test(roleOf(el)),
-      around: row ? wordsOf(row, 240) : "",
       role: control ? roleOf(control) : roleOf(el), name: control ? wordsOf(el, 160) : nameOf(el), tag: el.localName, type: control ? control.type : type,
       href: link && !el.closest("button,[role=button]") ? link.href : "",
       away: !!(link && link.target && !/^_(self|top|parent)$/.test(link.target)),
-      submits: !!form && ((el.localName === "button" && (type === "submit" || !type)) || (el.localName === "input" && (type === "submit" || type === "image"))),
-      asks: !!form && (goes() || !!form.closest("search,[role=search]")),
       search: type === "search" || el.getAttribute("role") === "searchbox" || !!el.closest("search,[role=search]"),
       menu: (el.hasAttribute("aria-haspopup") && el.getAttribute("aria-haspopup") !== "false") || el.hasAttribute("aria-expanded"),
       many: el.localName === "textarea" || el.isContentEditable,
       editable: isField(el) && !HELD.test(type) && !/^(checkbox|radio|file)$/.test(type) && el.localName !== "select",
       select: el.localName === "select", picked: el.localName === "input" && PICKED.test(type), secret: secret(el),
-      off: !!(el.disabled || el.getAttribute("aria-disabled") === "true" || el.matches(":disabled")), frame: el.localName === "iframe",
+      off: !!(el.disabled || el.getAttribute("aria-disabled") === "true" || el.matches(":disabled")), frame: /^i?frame$/.test(el.localName),
       on: control ? control.checked : typeof el.checked === "boolean" && /^(checkbox|radio)$/.test(type) ? el.checked : el.getAttribute("aria-checked") === "true" || el.getAttribute("aria-pressed") === "true",
     };
   };
@@ -436,6 +424,13 @@
     if (typeof el.select === "function") el.select();
     else if (el.isContentEditable) { const range = document.createRange(); range.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(range); }
     return { held: true, empty: !valueOf(el) };
+  };
+  // What is at a place of the viewport: what is worked there, else what is drawn.
+  const hit = (x, y, start) => {
+    next = Math.max(next, start);
+    const el = under(x, y);
+    for (let n = el; n; n = parent(n)) if (n.matches(WORKS + ",iframe,frame,summary,label,[onclick]")) return number(n);
+    return el ? number(el) : 0;
   };
   const focused = (start) => {
     next = Math.max(next, start);
@@ -495,7 +490,7 @@
     };
     return find(document);
   };
-  const inner = (n) => { const el = element(n), b = el?.getBoundingClientRect(); if (!b) return null; const s = getComputedStyle(el), left = parseFloat(s.paddingLeft); return [b.x + el.clientLeft + left, b.y + el.clientTop + parseFloat(s.paddingTop), el.clientWidth - left - parseFloat(s.paddingRight)]; };
+  const inner = (n) => { const el = element(n), b = el?.getBoundingClientRect(); if (!b) return null; const s = getComputedStyle(el), left = parseFloat(s.paddingLeft); return [b.x + el.clientLeft + left, b.y + el.clientTop + parseFloat(s.paddingTop), el.clientWidth - left - parseFloat(s.paddingRight), el.offsetWidth ? b.width / el.offsetWidth : 1]; };
 
   const has = (text) => {
     const wanted = text.toLowerCase();
@@ -512,7 +507,7 @@
   };
 
   globalThis.__hand = {
-    look, place, judge, read, focus, focused, choose, set, scroll, signin, inner, element,
+    look, place, judge, read, hit, focus, focused, choose, set, scroll, signin, inner, element,
     clear: (n, x, y) => under(x, y) === element(n),
     of: (el) => numbers.get(el) || 0,
     has,

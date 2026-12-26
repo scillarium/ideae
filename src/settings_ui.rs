@@ -1034,14 +1034,14 @@ fn browser_page(draft: &Draft, layers: &LayersDraft) -> SettingPage {
                 draft,
                 "web_agents_logins",
                 "Agents may ask to work in your own browser",
-                "For a site you are signed in to, an agent asks to be let into a tab of your browser: you see what for, and let it look, or work there, on that site alone, until it is done. A press that may save, send or delete is asked first, with what it changed; ideae tells such a press by what was changed before it and by the button's words, so a page can still do something you did not expect: let agents in where that would be no harm. They never see a page where you sign in.",
+                "For a site you are signed in to, an agent asks to be let into a tab of your browser: you see what for, and let it look, or work there, on that site alone, until you press Stop, or close its tab or the task. Let to work, it can do there all that you can, saving, deleting and paying too, and is not asked about each press: ideae cannot tell what a button does. They never see a page where you sign in.",
                 |s| s.web_agents_logins,
                 |s, v| s.web_agents_logins = v,
             )).item(switch(
                 draft,
                 "web_visit_pictures",
-                "Keep pictures of what they saved",
-                "What an agent did in your browser is kept on this machine until its task is deleted: its steps, what you allowed, and pictures of the page before and after. Off: the words alone. The bot button of a tab of your browser shows it.",
+                "Keep pictures of what they did",
+                "What an agent did in your browser is kept on this machine until its task is deleted: its steps, what it changed and sent, and pictures of the page after. Off: the words alone. The bot button of a tab of your browser shows it.",
                 |s| s.web_visit_pictures,
                 |s, v| s.web_visit_pictures = v,
             )))
