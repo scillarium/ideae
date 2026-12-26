@@ -357,7 +357,7 @@ mod tests {
         std::fs::write(dir.join("p2"), format!("[{}]", page(2, 100))).unwrap();
         let gh = dir.join("gh");
         let script = format!("#!/bin/sh\necho \"$@\" >> {d}/asked\ncase \"$4\" in *page=1) cat {d}/p1;; *page=2) cat {d}/p2;; *) echo '[]';; esac\n", d = dir.display());
-        ideae_core::fsx::write_atomic_as(&gh, script.as_bytes(), ideae_core::fsx::Mode::Exec).unwrap();
+        crate::testing::script(&gh, script);
         let repos = list_with(&github(), gh.to_str().unwrap()).unwrap();
         assert_eq!(repos.len(), 102);
         assert_eq!(repos[101].path, "o/r101");
@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(asked.lines().count(), 2, "no third page after one not full: {asked}");
         assert!(asked.starts_with("api --hostname github.com user/repos?"), "{asked}");
 
-        ideae_core::fsx::write_atomic_as(&gh, b"#!/bin/sh\necho 'To get started with GitHub CLI, please run:  gh auth login' >&2\nexit 4\n", ideae_core::fsx::Mode::Exec).unwrap();
+        crate::testing::script(&gh, b"#!/bin/sh\necho 'To get started with GitHub CLI, please run:  gh auth login' >&2\nexit 4\n");
         assert!(matches!(list_with(&github(), gh.to_str().unwrap()), Err(IntError::NotSignedIn { .. })));
         let _ = std::fs::remove_dir_all(&dir);
     }

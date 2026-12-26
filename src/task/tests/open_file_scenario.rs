@@ -479,6 +479,12 @@ fn an_open_file_is_drawn_beside_its_text(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let (room, picture) = (window.find("picture-scroll").bounds(), window.find("picture").bounds());
         assert!(picture.size.width > room.size.width, "wider than its room");
+        assert!((picture.center().x - room.center().x).abs() < px(1.), "from its middle: {picture:?} in {room:?}");
+        for back in [point(px(9000.), px(0.)), point(px(0.), px(9000.))] {
+            window.scroll("picture-scroll", gpui_kit::ScrollDelta::Pixels(back), cx);
+            window.render_frame(cx);
+        }
+        let picture = window.find("picture").bounds();
         assert!(picture.left() >= room.left() && picture.top() >= room.top(), "nothing out of reach: {picture:?} in {room:?}");
         let left = picture.left();
         window.scroll("picture-scroll", gpui_kit::ScrollDelta::Pixels(point(px(-500.), px(0.))), cx);
@@ -497,6 +503,25 @@ fn an_open_file_is_drawn_beside_its_text(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let moved = window.find("picture").bounds();
         assert_eq!((moved.left(), moved.top()), (left - px(600.), picture.top()), "Shift+wheel goes sideways only");
+        // The wheel zooms around the pointer; held, the picture goes with it.
+        let at = room.origin + point(px(90.), px(70.));
+        let share = |b: gpui_kit::Bounds<gpui_kit::Pixels>| ((at.x - b.left()) / b.size.width, (at.y - b.top()) / b.size.height);
+        let wheel = |lines: f32| gpui_kit::PlatformInput::Scroll(gpui_kit::ScrollEvent { position: at, delta: gpui_kit::ScrollDelta::Lines(point(0., lines)), ..Default::default() });
+        for lines in [-1., -1., 1.] {
+            window.dispatch_event(wheel(lines), cx);
+            window.render_frame(cx);
+        }
+        let zoomed = window.find("picture").bounds();
+        assert!(zoomed.size.width < moved.size.width, "smaller by the wheel");
+        let (was, is) = (share(moved), share(zoomed));
+        assert!((was.0 - is.0).abs() < 0.002 && (was.1 - is.1).abs() < 0.002, "the same place under the pointer: {was:?}, {is:?}");
+        let to = at - point(px(40.), px(30.));
+        window.dispatch_event(gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent { button: gpui_kit::MouseButton::Left, position: at, click_count: 1, ..Default::default() }), cx);
+        window.dispatch_event(gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent { position: to, pressed_button: Some(gpui_kit::MouseButton::Left), modifiers: Default::default() }), cx);
+        window.dispatch_event(gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent { button: gpui_kit::MouseButton::Left, position: to, click_count: 1, ..Default::default() }), cx);
+        window.render_frame(cx);
+        let dragged = window.find("picture").bounds();
+        assert!((dragged.left() - zoomed.left() + px(40.)).abs() < px(1.) && (dragged.top() - zoomed.top() + px(30.)).abs() < px(1.), "dragged: {zoomed:?} to {dragged:?}");
         window.click("picture-fit", cx);
         window.render_frame(cx);
     })

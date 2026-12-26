@@ -58,6 +58,7 @@ cargo test -- --ignored \
   a_page_opened_by_a_user_tab_goes_to_its_task \
   devtools_without_a_port \
   a_stream_has_the_screen_s_pixels \
+  a_page_another_sizes_is_whole_and_its_own_again \
   a_local_model_predicts_at_the_cursor \
   a_local_model_predicts_the_next_edits \
   two_tasks_share_one_rust_analyzer \
