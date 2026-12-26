@@ -192,6 +192,10 @@ impl Workspace {
                 view.update(cx, |t, cx| t.mcp_present(paths, who, in_view, answer, window, cx));
             }
             "databases" | "run_sql" => self.on_db(request, answer, view, window, cx),
+            "browser_open" | "browser_look" | "browser_act" | "browser_problems" => {
+                let who = crate::task::Who::of_tag(request.agent.as_deref());
+                view.update(cx, |t, cx| t.web_call(&request.tool, &request.args, who, answer, window, cx));
+            }
             other => reply(Answer::error(format!("ideae has no tool {other}"))),
         }
     }
@@ -344,6 +348,13 @@ impl Workspace {
     pub(super) fn on_task_event(&mut self, view: &Entity<TaskView>, event: &TaskEvent, window: &mut Window, cx: &mut Context<Self>) {
         if let TaskEvent::Heard(heard) = event {
             return self.on_hook(heard.clone(), window, cx);
+        }
+        if let TaskEvent::WebWaits(title, told) = event {
+            let root = view.read(cx).root.clone();
+            let in_view = self.active.as_deref() == Some(root.as_path());
+            let shows_itself = view.update(cx, |t, cx| t.web_ask_in_sight(in_view, window, cx)) && in_view;
+            let by = self.find(&root).map(|(pi, ti)| self.task_title(pi, ti, cx)).unwrap_or_default();
+            return self.tell_waiting(&root, title, format!("{by}: {told}"), shows_itself, window, cx);
         }
         if let TaskEvent::Worktrees = event {
             return self.sync_worktrees(window, cx);

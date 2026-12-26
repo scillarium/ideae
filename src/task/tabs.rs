@@ -231,6 +231,9 @@ impl TaskView {
 
     pub(super) fn take_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> TabItem {
         let removed = self.tabs.remove(ix);
+        if matches!(removed.kind, TabKind::Browser(_)) {
+            self.web_tab_gone(removed.id, window, cx);
+        }
         if matches!(removed.kind, TabKind::Changes) {
             self.release_changes(cx);
         }

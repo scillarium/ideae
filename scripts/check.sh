@@ -53,6 +53,8 @@ cargo test -- --ignored \
   a_new_task_s_build_is_cloned \
   an_archived_task \
   a_page_tells_the_tab \
+  an_agent_s_hand \
+  an_agent_works_in_web_tabs \
   a_task_s_browser_wakes_when_called \
   a_user_browser_has_no_port \
   a_new_task_is_signed_in_to_its_stands_only \

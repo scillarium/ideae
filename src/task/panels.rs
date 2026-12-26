@@ -98,7 +98,7 @@ impl TaskView {
                     };
                     let whose = crate::browser::user_mark(&root).name;
                     menu.item(PopupMenuItem::new("The task's browser: for its stands, driven by its agent too").on_click(open(false)))
-                        .item(PopupMenuItem::new(format!("Your own browser ({whose}): your logins, out of agents' reach")).on_click(open(true)))
+                        .item(PopupMenuItem::new(format!("Your own browser ({whose}): your logins; agents only where you let them")).on_click(open(true)))
                 })
         };
         // Air: the task's own, each a tab as the open ones, then a line of the frame's color: what is open after it.
@@ -517,6 +517,9 @@ impl TaskView {
         if matches!(tab.kind, TabKind::Browser(_)) && !tab.shown.is_empty() && tab.shown != "about:blank" {
             // Its start: a page's title is no path, and its end is mostly the site's name.
             label = ideae_core::text::ellipsized(tab.shown.trim(), 28).into_owned().into();
+        }
+        if matches!(tab.kind, TabKind::Browser(_)) && self.web_works_in(tab.id) {
+            label = format!("◆ {label}").into();
         }
         if matches!(tab.kind, TabKind::File(_)) {
             if tab.dirty {

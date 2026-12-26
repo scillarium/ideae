@@ -1123,6 +1123,59 @@ take the whole page; say what to do with them and send them all in one prompt.
   Playwright drives the tab you see; a page it opens shows as a tab behind
   the one you look at.
 
+### An agent in Web tabs
+
+A task's agent works in the pages you see, with tools of ideae's own MCP
+server: `browser_open`, `browser_look` (the page as text, each element with a
+number; a picture, a phone's size, dark colors), `browser_act` (click, type,
+choose, check, press, scroll, wait, upload, answer a dialog; several steps in
+a call) and `browser_problems` (the console's errors, failed requests). No
+Playwright to set up, nothing headless out of sight: its pointer and what it
+is about are drawn on the page, a tab it works in has ◆, and Stop is on the
+page.
+
+- The project's stands and files open in the task's own Chrome, at once and
+  unasked; so does a public page it needs no login for.
+- Another site is asked about first, over the agent's tab: which site, what
+  for in the agent's words, and whether to only look or to work there. You
+  let it work, let it look only, open the page without your logins, or
+  decline. It is let into one tab of your own browser, on those exact hosts,
+  each to look at or to act at as you said, until it says it is done, you
+  press Stop, the tab or the task closes, or half an hour goes by unused. A
+  page it opens there is not open to it. The bot button of such a tab gives
+  it to the agent without waiting to be asked.
+- To look is to read, scroll and follow links: a link is gone to, not
+  pressed, and nothing is written.
+- A press that may save, send or delete is asked about before it is made,
+  with what the agent changed, each field's old and new value read by ideae
+  from the page, and a picture (while a dialog of the page is up, its words
+  and the fields alone). It is told by what was changed before it, by
+  what the button is and by its words; a dialog's OK, a file given to a site
+  and Enter in a form are asked about too. If the page changes before you
+  answer, you are asked again. "Ask no more for it" is for that button until
+  the work ends, never for one that deletes, pays or publishes.
+- You can be away: the question waits with the task under those that need
+  you, and your answer, with what came of it, reaches the agent as a message.
+- Signing in is yours. A page with a password or a code, or one of a site you
+  did not allow, is not shown to the agent; the page says so (Not a sign-in,
+  Let it look here), and the agent goes on by itself once you are through.
+  Fields of passwords, codes and cards are never told nor written, frames of
+  other sites are closed to it and painted over in its pictures, and
+  advertisements' frames are closed everywhere.
+- Your own click or key in the page has the agent wait until you are done.
+- Two agents do not change things at one site in one browser at once.
+- What agents did in your browser is kept with the task, on this machine: its
+  steps, what you allowed and declined, pictures before and after (the bot
+  button → What agents did in your browser…). Each can be deleted, and all go with the task.
+- Settings → Browser → Agents in Web tabs turns it off, whole or for your own
+  browser, or keeps no pictures. For a task on another machine it goes with
+  Agents on other machines drive Chrome here.
+
+This lets you see the work and stop it; it does not make it safe to let an
+agent in where a wrong press would cost dearly. A page may name its buttons
+as it likes, a site may save as you type, and what the agent reads there goes
+to its model.
+
 ### Your own browser
 
 The task's Chrome is its agent's as much as yours: for its stands, not for
@@ -1132,10 +1185,11 @@ in the palette): one Chrome for each space, its logins apart from the other
 spaces', and one for projects in no space. Its mark on the toolbar says
 whose it is.
 
-- No agent reaches it through ideae: it has no DevTools port at all (it is
-  spoken to over a pipe only ideae holds), nothing of it is in a task's
-  terminals or in what the MCP server tells, and its pages are never the
-  task's site to reload. It runs under your own user, as the agent does:
+- An agent reaches it only through ideae and only where you let it in (An
+  agent in Web tabs, above): it has no DevTools port at all (it is spoken to
+  over a pipe only ideae holds), nothing of it is in a task's terminals, its
+  other tabs are not told of, and its pages are never the task's site to
+  reload. It runs under your own user, as the agent does:
   an agent could still read its files, and this is no wall against that.
 - Its cookies are encrypted with a key from the system's keyring (the
   Secret Service on Linux, DPAPI on Windows); where there is none the mark
