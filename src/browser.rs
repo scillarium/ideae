@@ -860,9 +860,13 @@ fn browser_path(version: &Value) -> Option<String> {
 
 /// What the DevTools HTTP endpoint at `port` says of the browser.
 fn devtools_version(port: u16) -> Option<Value> {
+    devtools_version_within(port, Duration::from_secs(2))
+}
+
+fn devtools_version_within(port: u16, wait: Duration) -> Option<Value> {
     use std::io::{Read as _, Write as _};
     let mut stream = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(200)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    stream.set_read_timeout(Some(wait)).ok()?;
     stream.write_all(b"GET /json/version HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").ok()?;
     // Read until the body is whole: Chrome keeps the connection open.
     let (mut answer, mut chunk) = (Vec::new(), [0u8; 4096]);

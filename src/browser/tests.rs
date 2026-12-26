@@ -651,7 +651,8 @@ fn a_task_s_browser_wakes_when_called() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(slot(&owner).chrome.lock().unwrap().is_none(), "no Chrome while the port waits");
-    let version = devtools_version(task_port(&root)).expect("the call answered, by a Chrome started for it");
+    // As long as a call is held while Chrome starts: on a busy machine that takes seconds.
+    let version = devtools_version_within(task_port(&root), Duration::from_secs(20)).expect("the call answered, by a Chrome started for it");
     assert!(version["webSocketDebuggerUrl"].is_string(), "{version}");
     let chrome = slot(&owner).chrome.lock().unwrap().clone().expect("a Chrome again");
     let second = chrome.child.lock().unwrap().id();
