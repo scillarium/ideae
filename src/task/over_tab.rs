@@ -4,7 +4,7 @@
 //! they came; and a question that holds that tab alone (`TabAsk`): its
 //! content dimmed under a card, its keys and pointer the question's, while
 //! the other tabs, tasks and the window stay the user's. An agent's query to
-//! run (`db_ask.rs`), its work in the user's browser (`web_agent.rs`) and a task it proposes (workspace/crew.rs) ask so.
+//! run (`db_ask.rs`) and a task it proposes (workspace/crew.rs) ask so.
 
 use super::*;
 

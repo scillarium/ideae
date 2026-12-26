@@ -2,9 +2,11 @@
 //! server). In the task's own Chrome (its stands, public pages) it works
 //! freely, seen by the user, with Stop. In the user's browser, where their
 //! logins are, it is let in by them: a job, with a goal, for one tab, on
-//! the hosts they allowed, to look or to act; asked over its agent's tab
-//! (`over_tab::TabAsk`), as each press that may save something is, with
-//! what it changed read from the page itself (`browser/hand.rs`).
+//! the hosts they allowed, to look or to act. Asked once for a site in a
+//! task (`Grant`), in a strip over all of the task's tabs, so that it is
+//! seen from whichever is in front. Let act, it is not asked about what it
+//! presses: what a button does cannot be told by its words, and a guess
+//! would only pass for a guard. What it had sent is kept to be read.
 //!
 //! The user may be away: a question outlives the call that asked it
 //! ([`Reply`]): the call is answered in time for its client, and the
@@ -22,9 +24,9 @@ use std::time::Instant;
 use base64::Engine as _;
 use serde_json::Value;
 
-use super::over_tab::{TabAsk, bar};
+use super::over_tab::bar;
 use super::*;
-use crate::browser::hand::{self, Asked, Commit, Do, End, Limits, Page, Ran, Saved};
+use crate::browser::hand::{self, Asked, Do, End, Limits, Page, Ran};
 use crate::browser::{AgentAt, AgentWord, BrowserView, UserBrowser, host_of};
 use crate::mcp::Answer;
 
@@ -107,26 +109,32 @@ struct Away {
     reply: Reply,
 }
 
-/// A question to the user, over the agent's tab.
+/// To be let into the user's browser, or for more there: a question to them.
 struct WebAsk {
     id: u64,
     reply: Reply,
-    what: Question,
+    url: String,
+    tab: Option<usize>,
+    hosts: Vec<String>,
+    act: bool,
+    goal: String,
+    new_page: bool,
 }
 
-enum Question {
-    /// To be let into the user's browser, or for more there.
-    Open { url: String, tab: Option<usize>, hosts: Vec<String>, act: bool, goal: String, new_page: bool },
-    /// To press what may save something.
-    Press { job: u64, commit: Box<Commit>, picture: Option<(Arc<Image>, Vec<u8>)>, rest: Rest },
+/// What the user let an agent do at a site: it stands until they press Stop, close its tabs or the task, the work done or not.
+struct Grant {
+    who: Who,
+    browser: UserBrowser,
+    host: String,
+    act: bool,
+    /// The tabs of it. With the last of them closed it is over: while it stands, one shows it and can take it back.
+    tabs: Vec<usize>,
 }
 
-/// Steps a run stopped at, to go on with once the user says so.
+/// What a call of steps asks for.
 #[derive(Clone)]
 struct Rest {
     steps: Vec<Do>,
-    at: usize,
-    told: Vec<String>,
     picture: bool,
     done: bool,
 }
@@ -143,11 +151,16 @@ struct Run {
 pub(super) struct WebAgents {
     jobs: Vec<Job>,
     asks: Vec<WebAsk>,
+    grants: Vec<Grant>,
     runs: Vec<Run>,
     /// The tab each agent used last.
     last: HashMap<Who, usize>,
     /// Tabs pages opened while an agent worked: told with its next answer.
     opened: Vec<usize>,
+    /// Tabs opened by pages an agent worked in: its own to go on in, where it was let into the site.
+    popups: Vec<(Who, usize)>,
+    /// Whose the last call in a tab was: a picture one was given is not another's to point in.
+    by: HashMap<usize, Who>,
     watching: bool,
 }
 
@@ -156,7 +169,7 @@ enum Work {
     Open(Option<String>),
     /// `resized`: at another size or in other colors than a moment ago.
     Look { asked: Asked, picture: bool, resized: bool },
-    Act { rest: Rest, allowed: Option<Commit> },
+    Act(Rest),
     Problems,
 }
 
@@ -165,15 +178,19 @@ struct Outcome {
     /// Those of a job, and which.
     limits: Option<(u64, Limits)>,
     ran: Option<Ran>,
-    saved: Vec<Saved>,
     text: Result<String, End>,
     picture: Option<Vec<u8>>,
-    held: Option<Vec<u8>>,
     url: String,
 }
 
 fn word<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
     args[name].as_str().map(str::trim).filter(|t| !t.is_empty())
+}
+
+/// What was changed and sent with a step, for the visit.
+fn kept_of(saved: &hand::Saved) -> String {
+    let fields: String = saved.fields.iter().map(|f| format!("; {}: {:?} → {:?}", f.label, f.old, f.new)).collect();
+    format!("{fields} (sent {})", saved.sent.join(", "))
 }
 
 fn numbered(told: &[String]) -> String {
@@ -401,11 +418,26 @@ impl TaskView {
         if goal.is_empty() {
             return Err("Say in goal what you are to do there: the user is asked to let you in, and sees it.".into());
         }
-        if self.web.asks.iter().any(|a| a.reply.who == who && matches!(a.what, Question::Open { .. })) {
+        let browser = match tab.and_then(|tab| self.web_view(tab)) {
+            Some(view) => view.read(cx).user_browser(),
+            None => Some(crate::browser::user_mark(&self.root).browser),
+        };
+        // In a tab of the agent's, or a new one: one the user opened themselves is asked for.
+        let own = |g: &Grant| tab.is_none_or(|tab| g.tabs.contains(&tab) || self.web.popups.contains(&(who, tab)));
+        let granted = |host: &String| self.web.grants.iter().any(|g| g.who == who && Some(&g.browser) == browser.as_ref() && g.host == *host && (g.act || !act) && own(g));
+        if hosts.iter().all(granted) {
+            // Where it was before, unless the user went on with that page.
+            let free = |tab: &usize| self.web_view(*tab).is_some_and(|v| !v.read(cx).used_since()) && !self.web.jobs.iter().any(|j| j.tab == *tab);
+            let before = self.web.grants.iter().find(|g| g.who == who && Some(&g.browser) == browser.as_ref() && g.host == hosts[0]);
+            let tab = tab.or_else(|| before?.tabs.iter().copied().find(free));
+            self.web_enter(url, tab, hosts, act, ideae_core::text::ellipsized(&goal, 600).into_owned(), new_page, reply.clone(), window, cx);
+            return Ok(());
+        }
+        if self.web.asks.iter().any(|a| a.reply.who == who) {
             return Err("You ask the user to let you into their browser already: wait for their answer.".into());
         }
         let goal = ideae_core::text::ellipsized(&goal, 600).into_owned();
-        self.web_ask(reply.clone(), Question::Open { url, tab, hosts, act, goal, new_page }, "Its agent asks to work in your browser", window, cx);
+        self.web_ask(WebAsk { id: next_id(), reply: reply.clone(), url, tab, hosts, act, goal, new_page }, window, cx);
         Ok(())
     }
 
@@ -439,8 +471,8 @@ impl TaskView {
             return Ok(());
         }
         let steps = hand::steps_of(args)?;
-        let rest = Rest { steps, at: 0, told: Vec::new(), picture: args["picture"] == true, done };
-        self.web_run(tab, Work::Act { rest, allowed: None }, reply, window, cx)
+        let rest = Rest { steps, picture: args["picture"] == true, done };
+        self.web_run(tab, Work::Act(rest), reply, window, cx)
     }
 
     // --------------------------------------------------------------- runs
@@ -460,13 +492,7 @@ impl TaskView {
             return Err("The user is presenting now: their own browser stays closed until they are done. Go on with something else.".into());
         }
         let job = self.web.jobs.iter().find(|j| j.tab == tab && j.who == who);
-        let asks = self.web.asks.iter().any(|a| {
-            a.reply.who == who
-                && match &a.what {
-                    Question::Press { job: of, .. } => job.is_some_and(|j| j.id == *of),
-                    Question::Open { tab: of, .. } => *of == Some(tab),
-                }
-        });
+        let asks = self.web.asks.iter().any(|a| a.reply.who == who && a.tab == Some(tab));
         if asks {
             return Err("This tab waits for the user's answer to what you asked last: you are told once they gave it.".into());
         }
@@ -488,7 +514,7 @@ impl TaskView {
             let task = self.list_title.borrow().to_string();
             let Some(job) = self.web.jobs.iter_mut().find(|j| j.tab == tab && j.who == who) else { return Err("This tab is not open to you: ask with browser_open.".into()) };
             job.used = Instant::now();
-            if let Work::Act { rest, .. } = &work {
+            if let Work::Act(rest) = &work {
                 let changes = rest.steps.iter().any(|s| !matches!(s, Do::Scroll { .. } | Do::Hover(_) | Do::Wait { .. } | Do::Go(_) | Do::Back | Do::Reload));
                 if !job.limits.acts.is_empty() && changes {
                     hold(&job.browser, &job.limits.acts, job.id, (self.root.clone(), who), &task)?;
@@ -502,6 +528,9 @@ impl TaskView {
         let id = next_id();
         self.web.runs.push(Run { id, tab, who, stop: stop.clone() });
         let page = view.update(cx, |v, cx| v.for_agent(stop.clone(), window, cx));
+        if self.web.by.insert(tab, who).is_some_and(|before| before != who) {
+            page.forget_picture();
+        }
         self.web_show(cx);
         let files = (!crate::hosts::is_remote(&self.root)).then(|| self.root.clone());
         let reply = reply.clone();
@@ -536,7 +565,7 @@ impl TaskView {
     /// What came of a run: kept, told to the agent, or put to the user.
     #[allow(clippy::too_many_arguments)]
     fn web_came(&mut self, tab: usize, outcome: Outcome, rest: Option<Rest>, looked: bool, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
-        let Outcome { limits, ran, saved, text, picture, held, url } = outcome;
+        let Outcome { limits, ran, text, picture, url } = outcome;
         let who = reply.who;
         let is_user = limits.is_some();
         let job = self.web.jobs.iter_mut().find(|j| limits.as_ref().is_some_and(|(id, _)| *id == j.id));
@@ -546,29 +575,23 @@ impl TaskView {
         }
         let (mut told, mut at, mut count) = (Vec::new(), 0, 0);
         if let Some(rest) = &rest {
-            (told, at, count) = (rest.told.clone(), rest.at, rest.steps.len());
+            count = rest.steps.len();
         }
         if let Some(job) = job {
             job.used = Instant::now();
             // The rest of them is the user's, who may have allowed more meanwhile.
             if let Some((_, limits)) = limits {
-                (job.limits.dirty, job.limits.touched) = (limits.dirty, limits.touched);
+                (job.limits.touched, job.limits.noted, job.limits.seen) = (limits.touched, limits.noted, limits.seen);
             }
-            let mut saved = saved.into_iter();
             if let Some(ran) = &ran {
-                // The press allowed is the first of its run.
-                let mut lines = ran.told.iter();
-                if let (Some(line), Some(s)) = (lines.next(), saved.next()) {
-                    let sent = if s.sent.is_empty() { "nothing seen sent".into() } else { format!("sent {}", s.sent.join(", ")) };
-                    job.book.note(format!("{line} ({sent})"), true, s.after.into_iter().collect(), cx);
-                    told.push(format!("{line}, as the user allowed ({sent})"));
-                } else if let Some(line) = ran.told.first() {
-                    job.book.note(line.clone(), false, Vec::new(), cx);
-                    told.push(line.clone());
+                for (ix, line) in ran.told.iter().enumerate() {
+                    let saved = ran.saved.iter().find(|s| s.line == ix);
+                    let kept = saved.map_or(String::new(), kept_of);
+                    job.book.note(format!("{line}{kept}"), false, saved.and_then(|s| s.after.clone()).into_iter().collect(), cx);
+                    told.push(saved.map_or(line.clone(), |s| format!("{line} (sent {})", s.sent.join(", "))));
                 }
-                for line in lines {
-                    job.book.note(line.clone(), false, Vec::new(), cx);
-                    told.push(line.clone());
+                if let Some(saved) = ran.saved.iter().find(|s| s.line == ran.told.len()) {
+                    job.book.note(format!("a step that did not go{}", kept_of(saved)), false, saved.after.clone().into_iter().collect(), cx);
                 }
             } else if looked && text.is_ok() {
                 job.book.note(format!("looked at {}", crate::browser::without_secrets(&url)), false, Vec::new(), cx);
@@ -622,12 +645,6 @@ impl TaskView {
             Err((End::Stopped, _)) => {
                 self.web_tell(&reply, answer(format!("{done}The user stopped your work in this tab. {}Ask them before you go on there.", left(at)), true), window, cx)
             }
-            Err((End::Held(commit), _)) => {
-                let Some(job) = self.web.jobs.iter().find(|j| j.tab == tab && j.who == who).map(|j| j.id) else { return };
-                let Some(rest) = rest else { return };
-                let picture = held.map(|bytes| (Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes.clone())), bytes));
-                self.web_ask(reply, Question::Press { job, commit, picture, rest: Rest { at, told, ..rest } }, "Its agent asks before it presses", window, cx);
-            }
             Err((end @ (End::Off(_) | End::SignIn), _)) => {
                 let at_ = if let End::Off(host) = end { AgentAt::Off(host) } else { AgentAt::SignIn };
                 let told = match &at_ {
@@ -661,8 +678,10 @@ impl TaskView {
     }
 
     /// A page an agent's page opened: noted for its next answer.
-    pub(super) fn web_popup(&mut self, tab: usize) {
+    pub(super) fn web_popup(&mut self, tab: usize, page: &str, cx: &App) {
         self.web.opened.push(tab);
+        let by = self.web.runs.iter().find(|r| self.web_view(r.tab).is_some_and(|v| v.read(cx).agent_acts_in(page))).map(|r| r.who);
+        self.web.popups.extend(by.map(|who| (who, tab)));
     }
 
     /// Whether an agent works in that page right now: what it opens stays behind what the user looks at.
@@ -769,89 +788,66 @@ impl TaskView {
         cx.notify();
     }
 
-    fn web_ask(&mut self, reply: Reply, what: Question, title: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let id = next_id();
-        let told = match &what {
-            Question::Open { hosts, goal, .. } => format!("{}: {goal}", hosts.first().cloned().unwrap_or_default()),
-            Question::Press { commit, .. } => format!("{} at {}", commit.what, host_of(&commit.url).unwrap_or_default()),
-        };
-        let waiting = "The user has not answered yet; the question waits for them. You get a message with their answer and what came of it: until then, do something else or end your turn, and do not call again for this.".to_string();
-        self.web.asks.push(WebAsk { id, reply: reply.clone(), what });
-        self.put_tab_ask(TabAsk { key: format!("web-{id}").into(), who: reply.who, draw: Rc::new(move |t, cx| t.render_web_ask(id, cx)) }, cx);
+    fn web_ask(&mut self, ask: WebAsk, window: &mut Window, cx: &mut Context<Self>) {
+        let told = format!("{}: {}", ask.hosts.first().cloned().unwrap_or_default(), ask.goal);
+        let reply = ask.reply.clone();
+        self.web.asks.push(ask);
         self.web_show(cx);
-        self.web_patience(&reply, waiting, window, cx);
-        self.web_waits(title, told, cx);
-    }
-
-    /// Whether what waits is before the user; out of view, the asking agent's tab is put in front, for when they come.
-    pub fn web_ask_in_sight(&mut self, in_view: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(ask) = self.web.asks.last() {
-            let (key, who) = (format!("web-{}", ask.id), ask.reply.who);
-            if !in_view {
-                self.front_for_ask(who, window, cx);
-            }
-            return self.tab_ask_in_sight(&key);
-        }
-        self.web.jobs.iter().filter(|j| j.away.is_some()).all(|j| self.is_shown(j.tab))
+        self.web_patience(&reply, "The user has not answered yet; the question waits for them. You get a message with their answer and what came of it: until then, do something else or end your turn, and do not call again for this.".into(), window, cx);
+        self.web_waits("Its agent asks to work in your browser", told, cx);
     }
 
     fn web_take_ask(&mut self, id: u64, cx: &mut Context<Self>) -> Option<WebAsk> {
         let ix = self.web.asks.iter().position(|a| a.id == id)?;
-        self.take_tab_ask(&format!("web-{id}"), cx);
         cx.emit(TaskEvent::Changed);
         cx.notify();
-        let ask = self.web.asks.remove(ix);
-        if let Question::Press { picture: Some((image, _)), .. } = &ask.what {
-            crate::picture::release(&image.clone().into(), cx);
-        }
-        Some(ask)
+        Some(self.web.asks.remove(ix))
     }
 
     /// The user's word on the question `id`.
     fn web_answer(&mut self, id: u64, word: Say, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(WebAsk { reply, what, .. }) = self.web_take_ask(id, cx) else { return };
-        match what {
-            Question::Open { url, tab, hosts, act, goal, new_page } => {
-                let act = act && word != Say::Look;
-                match word {
-                    Say::No => self.web_tell(&reply, Answer::error("The user did not let you into their browser for this. Do not ask again for the same: go on without it, or ask them what they want."), window, cx),
-                    Say::NoLogins => self.web_go(None, url, reply, window, cx),
-                    _ => {
-                        let who = reply.who;
-                        let given = tab.or_else(|| self.web.jobs.iter().find(|j| j.who == who && hosts.first().is_some_and(|h| j.limits.hosts.contains(h))).map(|j| j.tab)).filter(|tab| self.web_view(*tab).is_some());
-                        let made = given.is_none();
-                        let tab = match given {
-                            Some(tab) => tab,
-                            None => self.web_new_tab(url.clone(), Some(crate::browser::user_mark(&self.root)), window, cx),
-                        };
-                        self.web_let_in(tab, who, hosts, act, goal, window, cx);
-                        if let Err(why) = self.web_run(tab, Work::Open((new_page && !made).then_some(url)), &reply, window, cx) {
-                            self.web_tell(&reply, Answer::ok(format!("The user let you in, tab {tab}. Go on there with browser_look once you can: {why}")), window, cx);
-                        }
-                    }
+        let Some(WebAsk { reply, url, tab, hosts, act, goal, new_page, .. }) = self.web_take_ask(id, cx) else { return };
+        match word {
+            Say::No => self.web_tell(&reply, Answer::error("The user did not let you into their browser for this. Do not ask again for the same: go on without it, or ask them what they want."), window, cx),
+            Say::NoLogins => self.web_go(None, url, reply, window, cx),
+            Say::Yes | Say::Look => {
+                if word == Say::Look {
+                    self.web_only_look(reply.who, &hosts);
                 }
-            }
-            Question::Press { job, commit, picture, rest } => {
-                let Some(there) = self.web.jobs.iter_mut().find(|j| j.id == job) else { return };
-                there.used = Instant::now();
-                let tab = there.tab;
-                let fields: String = commit.fields.iter().map(|f| format!("; {}: {:?} → {:?}", f.label, f.old, f.new)).collect();
-                if word == Say::No {
-                    there.book.note(format!("you declined: {}{fields}", commit.what), false, Vec::new(), cx);
-                    let done = numbered(&rest.told);
-                    self.web_tell(&reply, Answer::error(format!("{done}The user declined {}: it was not pressed, nor what comes after it. What you wrote stands in the page, not saved. Ask them what they want instead.", commit.what)), window, cx);
-                } else {
-                    if word == Say::Always {
-                        commit.free(&mut there.limits);
-                    }
-                    there.book.note(format!("you allowed: {}{fields}", commit.what), true, picture.map(|(_, bytes)| bytes).into_iter().collect(), cx);
-                    if let Err(why) = self.web_run(tab, Work::Act { rest, allowed: Some(*commit) }, &reply, window, cx) {
-                        self.web_tell(&reply, Answer::error(why), window, cx);
-                    }
-                }
+                self.web_enter(url, tab, hosts, act && word == Say::Yes, goal, new_page, reply, window, cx)
             }
         }
         self.web_show(cx);
+    }
+
+    /// The user said to look and no more: what they let it do there before is over.
+    fn web_only_look(&mut self, who: Who, hosts: &[String]) {
+        for grant in self.web.grants.iter_mut().filter(|g| g.who == who && hosts.contains(&g.host)) {
+            grant.act = false;
+        }
+        for job in self.web.jobs.iter_mut().filter(|j| j.who == who) {
+            job.limits.acts.retain(|h| !hosts.contains(h));
+            job.book.visit.act = !job.limits.acts.is_empty();
+            if job.limits.acts.is_empty() {
+                let_go(job.id);
+            }
+        }
+    }
+
+    /// Let in: to the tab it asked for, the one it has at that site, or a new one.
+    #[allow(clippy::too_many_arguments)]
+    fn web_enter(&mut self, url: String, tab: Option<usize>, hosts: Vec<String>, act: bool, goal: String, new_page: bool, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
+        let who = reply.who;
+        let given = tab.or_else(|| self.web.jobs.iter().find(|j| j.who == who && hosts.first().is_some_and(|h| j.limits.hosts.contains(h))).map(|j| j.tab)).filter(|tab| self.web_view(*tab).is_some());
+        let made = given.is_none();
+        let tab = match given {
+            Some(tab) => tab,
+            None => self.web_new_tab(url.clone(), Some(crate::browser::user_mark(&self.root)), window, cx),
+        };
+        self.web_let_in(tab, who, hosts, act, goal, window, cx);
+        if let Err(why) = self.web_run(tab, Work::Open((new_page && !made).then_some(url)), &reply, window, cx) {
+            self.web_tell(&reply, Answer::ok(format!("The user let you in, tab {tab}. Go on there with browser_look once you can: {why}")), window, cx);
+        }
     }
 
     /// The tab open to the agent from now on, or for more than it was.
@@ -860,6 +856,17 @@ impl TaskView {
         let Some(view) = self.web_view(tab) else { return };
         let (browser, since) = (view.read(cx).user_browser(), view.read(cx).errors_until());
         let Some(browser) = browser else { return };
+        for host in &hosts {
+            match self.web.grants.iter_mut().find(|g| g.who == who && g.browser == browser && g.host == *host) {
+                Some(there) => {
+                    there.act |= act;
+                    if !there.tabs.contains(&tab) {
+                        there.tabs.push(tab);
+                    }
+                }
+                None => self.web.grants.push(Grant { who, browser: browser.clone(), host: host.clone(), act, tabs: vec![tab] }),
+            }
+        }
         if let Some(job) = self.web.jobs.iter_mut().find(|j| j.tab == tab && j.who == who) {
             let more = hosts.clone();
             for host in hosts {
@@ -883,8 +890,7 @@ impl TaskView {
                 loop {
                     cx.background_executor().timer(Duration::from_secs(30)).await;
                     let more = this.update(cx, |t, cx| {
-                        // While they are asked, the time is theirs.
-                        let idle: Vec<u64> = t.web.jobs.iter().filter(|j| j.used.elapsed() > IDLE && j.away.is_none() && !t.web.runs.iter().any(|r| r.tab == j.tab) && !t.web.asks.iter().any(|a| matches!(&a.what, Question::Press { job, .. } if *job == j.id))).map(|j| j.id).collect();
+                        let idle: Vec<u64> = t.web.jobs.iter().filter(|j| j.used.elapsed() > IDLE && j.away.is_none() && !t.web.runs.iter().any(|r| r.tab == j.tab)).map(|j| j.id).collect();
                         for id in idle {
                             t.web_end_job(id, "Ended: unused for half an hour.", cx);
                         }
@@ -967,11 +973,7 @@ impl TaskView {
         for run in self.web.runs.iter().filter(|r| r.tab == job.tab && r.who == job.who) {
             run.stop.store(true, Ordering::SeqCst);
         }
-        let mut waited: Vec<Reply> = job.away.take().map(|a| a.reply).into_iter().collect();
-        let asks: Vec<u64> = self.web.asks.iter().filter(|a| matches!(&a.what, Question::Press { job, .. } if *job == id)).map(|a| a.id).collect();
-        for ask in asks {
-            waited.extend(self.web_take_ask(ask, cx).map(|a| a.reply));
-        }
+        let waited: Vec<Reply> = job.away.take().map(|a| a.reply).into_iter().collect();
         self.web_show(cx);
         cx.emit(TaskEvent::Changed);
         waited
@@ -983,13 +985,15 @@ impl TaskView {
         for run in self.web.runs.iter().filter(|r| of(r.who)) {
             run.stop.store(true, Ordering::SeqCst);
         }
+        self.web.grants.retain(|g| !of(g.who));
+        self.web.popups.retain(|(w, _)| !of(*w));
         let jobs: Vec<u64> = self.web.jobs.iter().filter(|j| of(j.who)).map(|j| j.id).collect();
         let mut waited: Vec<Reply> = jobs.into_iter().flat_map(|id| self.web_end_job(id, "Ended with the task's agent.", cx)).collect();
         let asks: Vec<u64> = self.web.asks.iter().filter(|a| of(a.reply.who)).map(|a| a.id).collect();
         waited.extend(asks.into_iter().filter_map(|id| self.web_take_ask(id, cx)).map(|a| a.reply));
         for reply in waited {
             if let Some(call) = reply.call.borrow_mut().take() {
-                let _ = call.try_send(Answer::error("The task was paused or closed."));
+                let _ = call.try_send(Answer::error("The task was paused or closed, or another agent took over."));
             }
         }
     }
@@ -999,6 +1003,9 @@ impl TaskView {
         for run in self.web.runs.iter().filter(|r| r.tab == tab) {
             run.stop.store(true, Ordering::SeqCst);
         }
+        self.web_take_back(tab, false);
+        self.web.popups.retain(|(_, t)| *t != tab);
+        self.web.by.remove(&tab);
         let jobs: Vec<u64> = self.web.jobs.iter().filter(|j| j.tab == tab).map(|j| j.id).collect();
         for id in jobs {
             for reply in self.web_end_job(id, "Its tab was closed.", cx) {
@@ -1035,16 +1042,30 @@ impl TaskView {
                 let Some(host) = host_of(&url).filter(|h| !h.is_empty() && url.starts_with("http")) else {
                     return window.push_notification(Notification::info("Open the site first: the agent is let in for the site the tab shows.").title("Not given to the agent"), cx);
                 };
+                if !act {
+                    self.web_only_look(Who::Main, std::slice::from_ref(&host));
+                }
                 if self.agent_ix(Who::Main).is_none() {
                     return window.push_notification(Notification::warning("Start the task's agent first.").title("Not given to the agent"), cx);
                 }
                 self.web_let_in(tab, Who::Main, vec![host.clone()], act, "Given by you from the tab".into(), window, cx);
                 self.web.last.insert(Who::Main, tab);
-                let may = if act { "look and act there; what saves is asked of me first" } else { "look there" };
+                let may = if act { "look and act there" } else { "look there" };
                 self.paste_to(Who::Main, format!("In the browser tab {tab} ({host}, my own login; you may {may}, with ideae's browser_look and browser_act): "), window, cx);
             }
         }
         self.web_show(cx);
+    }
+
+    /// What the user let agents do at the sites of that tab is over: at once where they stop it or close it with an
+    /// agent at work there, else with its last tab.
+    fn web_take_back(&mut self, tab: usize, stopped: bool) {
+        let at_work: Vec<(Who, Vec<String>)> = self.web.jobs.iter().filter(|j| j.tab == tab).map(|j| (j.who, j.limits.hosts.clone())).collect();
+        self.web.grants.retain_mut(|g| {
+            let here = g.tabs.contains(&tab);
+            g.tabs.retain(|t| *t != tab);
+            !(here && (stopped || g.tabs.is_empty()) || at_work.iter().any(|(who, hosts)| *who == g.who && hosts.contains(&g.host)))
+        });
     }
 
     /// Stop: what runs in the tab ends where it is, and the user's browser is closed to the agent.
@@ -1053,6 +1074,7 @@ impl TaskView {
             run.stop.store(true, Ordering::SeqCst);
         }
         let jobs: Vec<u64> = self.web.jobs.iter().filter(|j| j.tab == tab).map(|j| j.id).collect();
+        self.web_take_back(tab, true);
         for id in jobs {
             for reply in self.web_end_job(id, "You stopped it.", cx) {
                 self.web_tell(&reply, Answer::error("The user stopped your work in that tab. Ask them before you go on there."), window, cx);
@@ -1071,11 +1093,12 @@ impl TaskView {
             let at = if self.web.runs.iter().any(|r| r.tab == tab.id) {
                 Some(AgentAt::Working)
             } else {
+                let returns = self.web.grants.iter().any(|g| g.tabs.contains(&tab.id)).then_some(AgentAt::MayReturn);
                 job.map(|job| match &job.away {
                     Some(away) => away.at.clone(),
-                    None if self.web.asks.iter().any(|a| matches!(&a.what, Question::Press { job: of, .. } if *of == job.id)) => AgentAt::Asks,
                     None => AgentAt::Allowed(!job.limits.acts.is_empty()),
                 })
+                .or(returns)
             };
             view.update(cx, |v, cx| v.set_agent(at, cx));
         }
@@ -1107,10 +1130,14 @@ impl TaskView {
         let tab = job.tab;
         let hosts = job.limits.hosts.first().cloned().unwrap_or_default();
         let waits = job.away.is_some();
+        if waits && !self.is_shown(tab) {
+            // Told over all the tabs (`render_web_strip`).
+            return None;
+        }
         let told = match &job.away {
             Some(Away { at: AgentAt::Off(host), .. }) => format!("The agent waits for you: its page went to {host}, which it does not see. Sign in there, or let it look there."),
             Some(_) => format!("The agent waits for you to sign in at {hosts}."),
-            None if !job.limits.acts.is_empty() => format!("The agent works at {hosts} in your browser, with your logins; what saves is asked first."),
+            None if !job.limits.acts.is_empty() => format!("The agent works at {hosts} in your browser, with your logins."),
             None => format!("The agent may look at {hosts} in your browser, with your logins."),
         };
         let shown = self.is_shown(tab);
@@ -1124,16 +1151,10 @@ impl TaskView {
         )
     }
 
-    /// What is asked now: "open host, host" or "press what: old → new", and the answer to it.
+    /// What is asked now: "open host host act" or "… look", and the answer to it.
     #[cfg(all(test, unix))]
     pub(super) fn test_web_asks(&self) -> Vec<(u64, String)> {
-        let told = |ask: &WebAsk| match &ask.what {
-            Question::Open { hosts, act, .. } => format!("open {} {}", hosts.join(" "), if *act { "act" } else { "look" }),
-            Question::Press { commit, picture, .. } => {
-                assert!(picture.is_some());
-                format!("press {}{}", commit.what, commit.fields.iter().map(|f| format!("; {}: {} → {}", f.label, f.old, f.new)).collect::<String>())
-            }
-        };
+        let told = |ask: &WebAsk| format!("open {} {}", ask.hosts.join(" "), if ask.act { "act" } else { "look" });
         self.web.asks.iter().map(|a| (a.id, told(a))).collect()
     }
 
@@ -1148,93 +1169,73 @@ impl TaskView {
         self.web.last[&who]
     }
 
-    fn render_web_ask(&self, id: u64, cx: &mut Context<Self>) -> AnyElement {
-        let Some(ask) = self.web.asks.iter().find(|a| a.id == id) else { return div().into_any_element() };
+    /// Over all the task's tabs, whichever is in front: an agent's question to be let into the user's browser, or
+    /// that its page waits for them.
+    pub(super) fn render_web_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
-        let (muted, ground, border, bad) = (theme.muted_foreground, theme.muted, theme.border, crate::theme::signals(cx).bad);
-        let says = |word: Say| cx.listener(move |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| this.web_answer(id, word, window, cx));
-        let title = |text: String| div().text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(text);
-        let quoted = |goal: &str| {
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let asks = crate::theme::signals(cx).asks;
+        let strip = || {
             v_flex()
+                .id("web-strip")
+                .test_support()
+                .flex_none()
+                .px_3()
+                .py_2()
                 .gap_1()
-                .child(div().text_xs().text_color(muted).child("In the agent's words:"))
-                .child(div().id("web-goal").max_h(px(140.)).overflow_y_scroll().p_2().rounded(px(4.)).bg(ground).text_sm().whitespace_normal().child(goal.to_string()))
+                .border_b_1()
+                .border_color(border)
+                .bg(asks.opacity(0.12))
         };
-        match &ask.what {
-            Question::Open { url, tab, hosts, act, goal, new_page } => {
-                let mark = crate::browser::user_mark(&self.root);
-                let whose = if mark.browser == UserBrowser::Shared { "your shared browser".to_string() } else { format!("your browser of the space {}", mark.name) };
-                let more = tab.is_some_and(|tab| self.web.jobs.iter().any(|j| j.tab == tab));
-                v_flex()
-                    .id("web-ask")
-                    .gap_2()
-                    .child(title(format!("The agent asks {} {} with your logins", if more { "for more:" } else { "to work" }, if more { "to work" } else { "in your browser" })))
+        let Some(ask) = self.web.asks.first() else {
+            let job = self.web.jobs.iter().find(|j| j.away.is_some() && !self.is_shown(j.tab))?;
+            let (tab, who) = (job.tab, job.who);
+            let told = match &job.away {
+                Some(Away { at: AgentAt::Off(host), .. }) => format!("The agent's page went to {host}, which it does not see. Sign in there, or let it look there."),
+                _ => format!("The agent waits for you to sign in at {}.", job.limits.hosts.first().cloned().unwrap_or_default()),
+            };
+            return Some(
+                strip()
                     .child(
                         h_flex()
                             .gap_2()
                             .text_sm()
-                            .flex_wrap()
-                            .children(hosts.iter().map(|h| div().px_2().rounded(px(4.)).border_1().border_color(border).child(h.clone())))
-                            .child(div().text_color(muted).child(whose)),
+                            .child(div().flex_1().min_w_0().whitespace_normal().child(told))
+                            .child(Button::new("web-strip-show").xsmall().primary().label("Show").on_click(cx.listener(move |this, _, window, cx| this.web_beside(tab, who, window, cx))))
+                            .child(Button::new("web-strip-stop").xsmall().ghost().label("Stop").on_click(cx.listener(move |this, _, window, cx| this.web_stop(tab, window, cx)))),
                     )
-                    .child(quoted(goal))
-                    .child(div().text_xs().text_color(muted).whitespace_normal().child(if *act {
-                        "It would see these sites as you do, click and write there. Each press that may save, send or delete is asked first, with what it changed. What it sees goes to its model's servers. You see it work, and can stop it; it does not see pages where you sign in."
-                    } else {
-                        "It would see these sites as you do: read, scroll, follow links; not write or press buttons. What it sees goes to its model's servers. You see it work, and can stop it; it does not see pages where you sign in."
-                    }))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .justify_end()
-                            .flex_wrap()
-                            .child(Button::new("web-no").small().label("Decline").on_click(says(Say::No)))
-                            .when(*new_page && tab.is_none(), |row| {
-                                row.child(Button::new("web-no-logins").small().label("Open without my logins").tooltip(format!("{} in the task's own browser, where you are not signed in", crate::browser::without_secrets(url))).on_click(says(Say::NoLogins)))
-                            })
-                            .when(*act, |row| row.child(Button::new("web-look").small().label("Let it look only").on_click(says(Say::Look))))
-                            .child(Button::new("web-yes").small().primary().label(if *act { "Let it work there" } else { "Let it look" }).on_click(says(Say::Yes))),
-                    )
-                    .into_any_element()
-            }
-            Question::Press { job, commit, picture, .. } => {
-                let job = self.web.jobs.iter().find(|j| j.id == *job);
-                let (tab, goal) = job.map_or((0, String::new()), |j| (j.tab, j.book.visit.goal.clone()));
-                let who = ask.reply.who;
-                let mut fields = v_flex().id("web-fields").max_h(px(200.)).overflow_y_scroll().gap_1().text_sm();
-                for change in &commit.fields {
-                    let short = |t: &str| if t.is_empty() { "(empty)".to_string() } else { ideae_core::text::ellipsized(t, 300).into_owned() };
-                    fields = fields.child(
-                        h_flex()
-                            .items_start()
-                            .gap_2()
-                            .child(div().flex_none().max_w(relative(0.35)).text_color(muted).whitespace_normal().child(if change.label.is_empty() { "A field".to_string() } else { change.label.clone() }))
-                            .child(div().min_w_0().flex_1().whitespace_normal().child(format!("{} → {}", short(&change.old), short(&change.new)))),
-                    );
-                }
-                v_flex()
-                    .id("web-ask")
-                    .gap_2()
-                    .child(title(format!("The agent is about to press {} at {}", commit.what, host_of(&commit.url).unwrap_or_default())))
-                    .when(commit.again, |card| card.child(div().text_sm().text_color(bad).child("The page changed since you were asked: this is how it is now.")))
-                    .child(div().text_xs().text_color(muted).whitespace_normal().child(format!("Asked because {}.", commit.why)))
-                    .when(!commit.around.is_empty(), |card| card.child(div().text_xs().text_color(muted).whitespace_normal().child(format!("It is in: {}", commit.around))))
-                    .when(!commit.fields.is_empty(), |card| card.child(div().text_xs().text_color(muted).child("What it changed, read from the page:")).child(fields))
-                    .when_some(picture.as_ref(), |card, (image, _)| card.child(img(image.clone()).max_h(px(240.)).max_w_full().object_fit(ObjectFit::Contain).rounded(px(4.)).border_1().border_color(border)))
-                    .when(!goal.is_empty(), |card| card.child(quoted(&goal)))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .justify_end()
-                            .flex_wrap()
-                            .child(Button::new("web-see").small().ghost().label("Show the page").on_click(cx.listener(move |this, _, window, cx| this.web_beside(tab, who, window, cx))))
-                            .child(Button::new("web-no").small().label("Decline").on_click(says(Say::No)))
-                            .when(commit.may_free, |row| row.child(Button::new("web-always").small().label("Allow, and ask no more for it").tooltip("This button, on this site, until this work ends").on_click(says(Say::Always))))
-                            .child(Button::new("web-yes").small().map(|b| if commit.may_free { b.primary() } else { b.danger() }).label("Allow").on_click(says(Say::Yes))),
-                    )
-                    .into_any_element()
-            }
-        }
+                    .into_any_element(),
+            );
+        };
+        let id = ask.id;
+        let says = |word: Say| cx.listener(move |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| this.web_answer(id, word, window, cx));
+        let mark = crate::browser::user_mark(&self.root);
+        let whose = if mark.browser == UserBrowser::Shared { "your shared browser".to_string() } else { format!("your browser of the space {}", mark.name) };
+        let more = self.web.asks.len() - 1;
+        let means = if ask.act {
+            "Let to work, it can do there all that you can, without asking: save, send files of this task, delete, pay."
+        } else {
+            "It would read, scroll and follow links; not write or press buttons."
+        };
+        Some(
+            strip()
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(format!("The agent asks to {} at {} with your logins", if ask.act { "work" } else { "look" }, ask.hosts.join(", "))))
+                .child(div().id("web-goal").max_h(px(66.)).overflow_y_scroll().text_sm().whitespace_normal().child(format!("“{}”", ask.goal)))
+                .child(div().text_xs().text_color(muted).whitespace_normal().child(format!("In {whose}, until you press Stop, or close its tab or the task. {means} What it sees goes to its model. Pages where you sign in are not shown to it.")))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(Button::new("web-yes").small().primary().label(if ask.act { "Let it work" } else { "Let it look" }).on_click(says(Say::Yes)))
+                        .when(ask.act, |row| row.child(Button::new("web-look").small().outline().label("Look only").on_click(says(Say::Look))))
+                        .when(ask.new_page && ask.tab.is_none(), |row| {
+                            row.child(Button::new("web-no-logins").small().outline().label("Without my logins").tooltip(format!("{} in the task's own browser, where you are not signed in", crate::browser::without_secrets(&ask.url))).on_click(says(Say::NoLogins)))
+                        })
+                        .child(Button::new("web-no").small().ghost().label("Decline").on_click(says(Say::No)))
+                        .when(more > 0, |row| row.child(div().text_xs().text_color(muted).child(format!("{more} more after this one")))),
+                )
+                .into_any_element(),
+        )
     }
 }
 
@@ -1247,8 +1248,6 @@ pub(super) enum Say {
     Look,
     /// The page without their logins.
     NoLogins,
-    /// Yes, and this button is asked about no more.
-    Always,
 }
 
 fn ran_none(rest: &Option<Rest>) -> bool {
@@ -1264,13 +1263,13 @@ fn why_told(end: &End) -> String {
 
 /// The run itself, on its thread; the steps it goes on with, and whether it only looked.
 fn work_in(page: &Page, work: Work, given: Option<(u64, Limits)>, files: Option<&std::path::Path>) -> (Outcome, Option<Rest>, bool) {
-    let mut out = Outcome { limits: None, ran: None, saved: Vec::new(), text: Ok(String::new()), picture: None, held: None, url: String::new() };
+    let mut out = Outcome { limits: None, ran: None, text: Ok(String::new()), picture: None, url: String::new() };
     let (mut kept, mut looked) = (None, false);
     let (job, mut limits) = given.map_or((0, None), |(job, limits)| (job, Some(limits)));
     if let Err(e) = page.ready(LOAD) {
         out.text = Err(if page.stop.load(Ordering::SeqCst) { End::Stopped } else { End::Failed(e) });
         out.limits = limits.map(|l| (job, l));
-        return (out, if let Work::Act { rest, .. } = work { Some(rest) } else { kept }, looked);
+        return (out, if let Work::Act(rest) = work { Some(rest) } else { kept }, looked);
     }
     page.hear_requests();
     match work {
@@ -1303,32 +1302,13 @@ fn work_in(page: &Page, work: Work, given: Option<(u64, Limits)>, files: Option<
                 None => Ok(page.problems(None)),
             }
         }
-        Work::Act { rest, mut allowed } => {
-            let mut at = rest.at;
-            let mut told = Vec::new();
-            let ran = loop {
-                let mut ran = page.run(&rest.steps, at, limits.as_mut(), allowed.take(), files);
-                told.append(&mut ran.told);
-                out.saved.extend(ran.saved.take());
-                if ran.end == End::Done && ran.at < rest.steps.len() {
-                    at = ran.at;
-                    continue;
+        Work::Act(rest) => {
+            let ran = page.run(&rest.steps, 0, limits.as_mut(), files);
+            if matches!(ran.end, End::Done | End::Failed(_) | End::Long) {
+                out.text = page.after(limits.as_ref());
+                if rest.picture && out.text.is_ok() {
+                    out.picture = page.picture(0, limits.as_ref()).ok();
                 }
-                break Ran { told, ..ran };
-            };
-            match &ran.end {
-                End::Held(_) => {
-                    if let (Some(step), Some(l)) = (rest.steps.get(ran.at), &limits) {
-                        out.held = page.show_held(step, l);
-                    }
-                }
-                End::Done | End::Failed(_) | End::Long => {
-                    out.text = page.after(limits.as_ref());
-                    if rest.picture && out.text.is_ok() {
-                        out.picture = page.picture(0, limits.as_ref()).ok();
-                    }
-                }
-                _ => {}
             }
             out.ran = Some(ran);
             kept = Some(rest);

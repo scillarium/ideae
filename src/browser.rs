@@ -2893,11 +2893,11 @@ pub enum AgentWord {
 /// An agent's work in a page, as the page shows it.
 #[derive(Clone, PartialEq, Debug)]
 pub enum AgentAt {
+    /// Its work here is done; back at the site, it is not asked about.
+    MayReturn,
     Working,
     /// In the user's browser, between its steps: it may look, or act.
     Allowed(bool),
-    /// It waits for the user's answer over its tab.
-    Asks,
     /// It waits for them to sign in.
     SignIn,
     /// It waits: the page is at a host it was not allowed.
@@ -2970,6 +2970,7 @@ pub struct BrowserView {
     /// The page's size when another gave it one.
     other_size: Option<(u32, u32)>,
     _forgotten: Task<()>,
+    _evened: Task<()>,
     /// Frames of a page between two sizes, not shown, in a row.
     passed_over: u32,
     /// Window pixels to each CSS pixel of the page, and how far right of the
@@ -3121,7 +3122,7 @@ impl BrowserView {
     pub fn for_user(&mut self, mark: UserMark, root: &Path) {
         let plain = if user_logins_plain() { " Its logins are kept unencrypted here, as no keyring can be asked for a key." } else { "" };
         self.whose = format!(
-            "{}'s browser: your own, its logins kept apart from other spaces'. An agent works in it only where you said it may, for as long as you let it, and asks before it saves; Pick sends only what you choose.{plain}",
+            "{}'s browser: your own, its logins kept apart from other spaces'. An agent works in it only where you said it may, for as long as you let it; Pick sends only what you choose.{plain}",
             mark.name
         )
         .into();
@@ -3202,6 +3203,11 @@ impl BrowserView {
     }
 
     /// What of an agent's work the page shows.
+    /// Whether the user worked in the page since an agent last did.
+    pub fn used_since(&self) -> bool {
+        self.hand.used()
+    }
+
     pub fn set_agent(&mut self, agent: Option<AgentAt>, cx: &mut Context<Self>) {
         if self.agent != agent {
             self.agent = agent;
@@ -3386,6 +3392,7 @@ impl BrowserView {
             asked: Default::default(),
             other_size: None,
             _forgotten: Task::ready(()),
+            _evened: Task::ready(()),
             passed_over: 0,
             layout: std::rc::Rc::new(std::cell::Cell::new((1., 0.))),
             device: None,
@@ -3555,9 +3562,20 @@ impl BrowserView {
                 }
             }
             In::Hand => {
-                if self.hand.uneven() {
-                    self.sent_size.set((0, 0, 0, 0));
-                }
+                // Once, when the agent rests: with each of its steps the page would twitch.
+                self._evened = if self.hand.evened() {
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_secs(20)).await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.hand.uneven() {
+                                this.sent_size.set((0, 0, 0, 0));
+                                cx.notify();
+                            }
+                        });
+                    })
+                } else {
+                    Task::ready(())
+                };
                 cx.notify();
             }
             In::Caret(at) => self.caret = Some(at),
@@ -4451,9 +4469,9 @@ impl BrowserView {
         let (told, stop) = match agent {
             AgentAt::Working if yields => ("The agent waits while you use the page".to_string(), "Stop"),
             AgentAt::Working => ("The agent works here".into(), "Stop"),
-            AgentAt::Allowed(true) => ("The agent may work here with your logins; what saves is asked first".into(), "Stop"),
+            AgentAt::Allowed(true) => ("The agent may work here with your logins".into(), "Stop"),
             AgentAt::Allowed(false) => ("The agent may look here with your logins".into(), "Stop"),
-            AgentAt::Asks => ("The agent waits for your answer, over its tab".into(), "Stop"),
+            AgentAt::MayReturn => return over,
             AgentAt::SignIn => ("The agent does not see this page: sign in, and it goes on by itself".into(), "Stop"),
             AgentAt::Off(host) => (format!("The agent does not see {host}: it goes on once the page is back, or allow it here too"), "Stop"),
         };
@@ -4592,7 +4610,8 @@ impl BrowserView {
             )
             .when(self.user.is_some(), |bar| {
                 let page = cx.entity().downgrade();
-                let given = self.agent.is_some();
+                let returns = self.agent == Some(AgentAt::MayReturn);
+                let given = self.agent.is_some() && !returns;
                 bar.child(
                     Button::new("give-agent")
                         .xsmall()
@@ -4611,7 +4630,8 @@ impl BrowserView {
                                 menu.item(PopupMenuItem::new("Take the tab back from the agent").on_click(says(AgentWord::Stop)))
                             } else {
                                 menu.item(PopupMenuItem::new("Let the agent look at this site").on_click(says(AgentWord::Give(false))))
-                                    .item(PopupMenuItem::new("Let the agent work on this site, asking before it saves").on_click(says(AgentWord::Give(true))))
+                                    .item(PopupMenuItem::new("Let the agent work on this site").on_click(says(AgentWord::Give(true))))
+                                    .when(returns, |menu| menu.item(PopupMenuItem::new("Ask me before the agent comes back to this site").on_click(says(AgentWord::Stop))))
                             };
                             menu.separator().item(PopupMenuItem::new("What agents did in your browser…").on_click(says(AgentWord::Visits)))
                         }),

@@ -16,6 +16,7 @@ const FILE: &str = "visit.json";
 /// Visits kept for a task, the oldest gone first.
 const MOST: usize = 50;
 const MOST_LINES: usize = 500;
+const MOST_PICTURES: usize = 80;
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -66,6 +67,7 @@ impl Book {
         let pictures: Vec<(String, Vec<u8>)> = pictures
             .into_iter()
             .filter(|_| crate::state::with_settings(|s| s.web_visit_pictures))
+            .take(MOST_PICTURES.saturating_sub(self.pictures))
             .map(|bytes| {
                 self.pictures += 1;
                 (format!("{}.jpg", self.pictures), bytes)

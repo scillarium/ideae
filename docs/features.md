@@ -1136,24 +1136,28 @@ page.
 
 - The project's stands and files open in the task's own Chrome, at once and
   unasked; so does a public page it needs no login for.
-- Another site is asked about first, over the agent's tab: which site, what
-  for in the agent's words, and whether to only look or to work there. You
-  let it work, let it look only, open the page without your logins, or
-  decline. It is let into one tab of your own browser, on those exact hosts,
-  each to look at or to act at as you said, until it says it is done, you
-  press Stop, the tab or the task closes, or half an hour goes by unused. A
-  page it opens there is not open to it. The bot button of such a tab gives
-  it to the agent without waiting to be asked.
+- It works by the elements the page is made of. What is only drawn (a canvas, a
+  map, a chart) it clicks at a place of the last picture it took, as long as
+  the page was not scrolled or worked since; and it drags things, sliders and cards
+  alike.
+- Another site is asked about once, in a strip over all of the task's tabs, so
+  that you see it from whichever is in front: which site, what for in the
+  agent's words. You let it work, let it look only, open the page without your
+  logins, or decline. It works in one tab of your own browser, on those exact
+  hosts, each to look at or to act at as you said. Your word stands until you
+  press Stop, close its tab or the task, or have another agent take over (or
+  ideae is started again): back at that site, it is not asked about anew. A tab
+  you opened yourself is asked for all the same. Its work done, the bot button
+  of its tab takes your word back (Ask me before the agent comes back).
+  The bot button of such a tab gives it to the agent without waiting to be
+  asked.
 - To look is to read, scroll and follow links: a link is gone to, not
   pressed, and nothing is written.
-- A press that may save, send or delete is asked about before it is made,
-  with what the agent changed, each field's old and new value read by ideae
-  from the page, and a picture (while a dialog of the page is up, its words
-  and the fields alone). It is told by what was changed before it, by
-  what the button is and by its words; a dialog's OK, a file given to a site
-  and Enter in a form are asked about too. If the page changes before you
-  answer, you are asked again. "Ask no more for it" is for that button until
-  the work ends, never for one that deletes, pays or publishes.
+- Let to work, it can do there all that you can, without asking: save, give
+  the site files of the task's worktree, delete, pay. What a button does
+  cannot be told by its words, in any language, so ideae does not guess at
+  it. The agent is told to ask you in words before what cannot be undone; that
+  is its judgement, not a guard.
 - You can be away: the question waits with the task under those that need
   you, and your answer, with what came of it, reaches the agent as a message.
 - Signing in is yours. A page with a password or a code, or one of a site you
@@ -1165,16 +1169,15 @@ page.
 - Your own click or key in the page has the agent wait until you are done.
 - Two agents do not change things at one site in one browser at once.
 - What agents did in your browser is kept with the task, on this machine: its
-  steps, what you allowed and declined, pictures before and after (the bot
-  button → What agents did in your browser…). Each can be deleted, and all go with the task.
+  steps, what it changed (each field's old and new value) and sent, pictures
+  after (the bot button → What agents did in your browser…). Each can be
+  deleted, and all go with the task.
 - Settings → Browser → Agents in Web tabs turns it off, whole or for your own
   browser, or keeps no pictures. For a task on another machine it goes with
   Agents on other machines drive Chrome here.
 
-This lets you see the work and stop it; it does not make it safe to let an
-agent in where a wrong press would cost dearly. A page may name its buttons
-as it likes, a site may save as you type, and what the agent reads there goes
-to its model.
+Let an agent work where a wrong press would cost no more than you would mind;
+elsewhere let it look. What it reads there goes to its model.
 
 ### Your own browser
 

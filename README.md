@@ -81,7 +81,7 @@ Claude Code and git should be installed.
 - **Web tabs.** A Chrome per task shown in a tab, with DevTools; its own site
   reloads after the agent's turn, and an element can be picked for the
   agent. The agent works in those tabs while you watch, and in your own
-  browser only on the sites you let it into, each save asked first.
+  browser only on the sites you let it into.
 - **[Project settings](docs/services.md).** A setup for each new worktree, a
   check after each turn of the agent, a teardown, and services each task runs
   on ports of its own.
