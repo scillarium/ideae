@@ -631,107 +631,170 @@ impl Workspace {
         list
     }
 
-    /// Its kept tabs' rows: those kept by the user or shown by its agent
-    /// each on its own, then what was found in its results folder under one
-    /// row of them all, folded at first.
+    /// Its kept tabs' rows: the user's own each on its own, then what its
+    /// agent made under one row of it all, opened or folded as the user
+    /// left it. A few are listed as they are; more, by the turn that last
+    /// changed them, the last one open.
     pub(super) fn kept_rows(&self, pi: usize, ti: usize, rail: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        /// More than these are listed by turn.
+        const FLAT_MOST: usize = 8;
         let t = &self.projects[pi].tasks[ti];
         // A paused task is one line: its tabs come back with it.
-        if t.paused() {
-            return Vec::new();
-        }
+        let Some(view) = t.live.view.as_ref().filter(|_| !t.paused()) else { return Vec::new() };
         let front = self.front_row(pi, ti, cx);
-        let all = t.kept(cx);
+        let fold = view.read(cx).results_fold.clone();
+        let (results, own): (Vec<_>, Vec<_>) = t.kept_listed(cx).into_iter().partition(|(_, k)| k.is_result());
         let in_hand = |at: usize| front == Some(crate::task::FrontRow::Kept(at));
-        let mut rows: Vec<AnyElement> = all.iter().enumerate().filter(|(_, k)| !k.found).map(|(at, k)| self.kept_row(pi, ti, k.clone(), in_hand(at), rail, false, cx)).collect();
-        let found: Vec<(usize, crate::state::Kept)> = all.into_iter().enumerate().filter(|(_, k)| k.found).collect();
-        if found.is_empty() {
+        let mut rows: Vec<AnyElement> = own.into_iter().map(|(at, k)| self.kept_row(pi, ti, k, in_hand(at), rail, 0, false, cx)).collect();
+        if results.is_empty() {
             return rows;
         }
         let path = t.path.clone();
-        let open = self.sidebar.results_open.contains(&path);
-        let muted = cx.theme().muted_foreground;
-        let n = found.len();
-        let held = !open && found.iter().any(|(at, _)| in_hand(*at));
-        let group = SharedString::from(format!("results-group-{}", path.display()));
-        let id = SharedString::from(format!("{}results-{}", if rail { "rail-" } else { "" }, path.display()));
-        let gone: Vec<crate::state::Kept> = found.iter().map(|(_, k)| k.clone()).collect();
-        let size: Length = if rail { px(11.).into() } else { spx(12.).into() };
-        rows.push(
-            h_flex()
-                .id(id)
-                .group(group.clone())
-                .test_support()
-                .map(|row| if rail { row.w_full().pl(px(12.)).text_size(px(10.)) } else {
-                    row.pl(spx(26.)).text_xs().map(|s| match density() {
-                        Density::Compact => s,
-                        Density::Default => s.py_0p5(),
-                        Density::Comfortable => s.py_1(),
-                    })
-                })
-                .pr_1()
-                .gap_1p5()
-                .items_center()
-                .text_color(muted)
-                .cursor_pointer()
-                .when(held, |s| s.bg(cx.theme().accent).text_color(cx.theme().foreground))
-                .hover(|s| s.text_color(cx.theme().foreground))
-                .child(div().flex_none().w(size).child(if open { "▾" } else { "▸" }))
-                .child(svg().path("side-icons/folder.svg").size(size).flex_none().text_color(muted))
-                .child(div().min_w_0().truncate().child(format!("{n} result{}", if n == 1 { "" } else { "s" })))
-                .child(div().flex_1())
-                .when(!rail, |row| {
-                    let (path, gone) = (path.clone(), gone.clone());
-                    row.child(
-                        div().opacity(0.).group_hover(group, |s| s.opacity(1.)).child(
-                            Button::new(SharedString::from(format!("results-remove-{}", path.display())))
-                                .xsmall()
-                                .ghost()
-                                .child(svg().path("side-icons/x.svg").size(spx(12.)).text_color(muted))
-                                .tooltip("Remove them all from the sidebar (the files stay)")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    for kept in &gone {
-                                        this.unkeep(&path, kept, cx);
-                                    }
-                                })),
-                        ),
-                    )
-                })
-                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("What its agent wrote in {}/ and did not show you itself: a click lists or folds them", ideae_core::out::OUT)).build(window, cx))
-                .on_click(cx.listener({
-                    let path = path.clone();
-                    move |this, _, _, cx| {
-                        if !this.sidebar.results_open.remove(&path) {
-                            this.sidebar.results_open.insert(path.clone());
-                        }
-                        cx.notify();
-                    }
-                }))
-                .context_menu({
-                    let this = cx.weak_entity();
-                    move |menu, _, _| {
-                        let (this, path, gone) = (this.clone(), path.clone(), gone.clone());
-                        menu.item(PopupMenuItem::new("Remove all from sidebar").icon(menu_icon("x")).on_click(move |_, _, cx| {
-                            let _ = this.update(cx, |w, cx| {
-                                for kept in &gone {
-                                    w.unkeep(&path, kept, cx);
-                                }
-                            });
-                        }))
-                    }
-                })
-                .into_any_element(),
-        );
-        if open {
-            rows.extend(found.into_iter().map(|(at, k)| self.kept_row(pi, ti, k, in_hand(at), rail, true, cx)));
+        let open = fold.open.unwrap_or_else(|| crate::state::with_settings(|s| s.results_open));
+        let n = results.len();
+        let fresh = results.iter().filter(|(_, k)| k.fresh).count();
+        let head = FoldRow {
+            id: format!("{}results-{}", if rail { "rail-" } else { "" }, path.display()).into(),
+            path: path.clone(),
+            turn: None,
+            open,
+            // Folded, it stands for the one in view, and tells of the new.
+            held: !open && results.iter().any(|(at, _)| in_hand(*at)),
+            fresh: false,
+            text: match fresh {
+                _ if open => format!("{n} result{}", if n == 1 { "" } else { "s" }),
+                0 => format!("{n} result{}", if n == 1 { "" } else { "s" }),
+                fresh => format!("{n} result{} · {fresh} new", if n == 1 { "" } else { "s" }),
+            }
+            .into(),
+            tail: SharedString::default(),
+            tip: "What its agent made for you: a click lists or folds it. Listed or not at first: the ⋯ menu above".into(),
+            all: results.iter().map(|(_, k)| k.clone()).collect(),
+        };
+        rows.push(self.fold_row(head, rail, cx));
+        if !open {
+            return rows;
+        }
+        let mut names: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for (_, k) in &results {
+            *names.entry(k.name()).or_default() += 1;
+        }
+        let twin = |k: &crate::state::Kept| names.get(&k.name()).is_some_and(|n| *n > 1);
+        if n <= FLAT_MOST {
+            rows.extend(results.into_iter().map(|(at, k)| {
+                let twin = twin(&k);
+                self.kept_row(pi, ti, k, in_hand(at), rail, 1, twin, cx)
+            }));
+            return rows;
+        }
+        let now = crate::state::now();
+        // Sorted by turn already (task/kept.rs).
+        for (nth, turn) in results.chunk_by(|(_, a), (_, b)| a.turn == b.turn).enumerate() {
+            // A row over one file would only double it.
+            if let [(at, k)] = turn {
+                rows.push(self.kept_row(pi, ti, k.clone(), in_hand(*at), rail, 1, twin(k), cx));
+                continue;
+            }
+            let first = &turn[0].1;
+            let open = fold.turns.get(&first.turn).copied().unwrap_or(nth == 0);
+            let when = turn_time(first.turn, now);
+            // The hour is what tells two turns apart when a prompt is cut: never cut itself.
+            let (name, tail) = match first.asked.as_str() {
+                "" => (when.clone(), None),
+                asked => (asked.to_string(), Some(when.clone())),
+            };
+            let count = (!open).then(|| turn.len().to_string());
+            let head = FoldRow {
+                id: format!("{}results-{}-{}", if rail { "rail-" } else { "" }, first.turn, path.display()).into(),
+                path: path.clone(),
+                turn: Some(first.turn),
+                open,
+                held: !open && turn.iter().any(|(at, _)| in_hand(*at)),
+                fresh: !open && turn.iter().any(|(_, k)| k.fresh),
+                text: name.into(),
+                tail: tail.into_iter().chain(count).collect::<Vec<_>>().join(" · ").into(),
+                tip: format!("Last changed in the turn of {when}{}", if first.asked.is_empty() { String::new() } else { format!(":\n{}", first.asked) }).into(),
+                all: turn.iter().map(|(_, k)| k.clone()).collect(),
+            };
+            rows.push(self.fold_row(head, rail, cx));
+            if open {
+                rows.extend(turn.iter().map(|(at, k)| self.kept_row(pi, ti, k.clone(), in_hand(*at), rail, 2, twin(k), cx)));
+            }
         }
         rows
     }
 
+    /// The row over a task's results, or over a turn's: a click lists or
+    /// folds them, its × or menu takes them all away.
+    fn fold_row(&self, row: FoldRow, rail: bool, cx: &mut Context<Self>) -> AnyElement {
+        let FoldRow { id, path, turn, open, held, fresh, text, tail, tip, all } = row;
+        let muted = cx.theme().muted_foreground;
+        let size: Length = if rail { px(11.).into() } else { spx(12.).into() };
+        let group = SharedString::from(format!("{id}-group"));
+        let remove = SharedString::from(format!("{id}-remove"));
+        kept_line(rail, if turn.is_some() { 1 } else { 0 })
+            .id(id)
+            .group(group.clone())
+            .test_support()
+            .text_color(muted)
+            .when(held, |s| s.bg(cx.theme().accent).text_color(cx.theme().foreground))
+            .hover(|s| s.text_color(cx.theme().foreground))
+            .child(div().flex_none().w(size).child(if open { "▾" } else { "▸" }))
+            .when(turn.is_none(), |row| row.child(svg().path("side-icons/folder.svg").size(size).flex_none().text_color(muted)))
+            .child(div().min_w_0().truncate().child(text))
+            .when(!tail.is_empty(), |row| row.child(div().flex_none().opacity(0.7).child(tail)))
+            .when(fresh, |row| row.child(fresh_dot(cx)))
+            .child(div().flex_1())
+            .when(!rail, |row| {
+                let (path, all) = (path.clone(), all.clone());
+                row.child(
+                    div().opacity(0.).group_hover(group, |s| s.opacity(1.)).child(
+                        Button::new(remove)
+                            .xsmall()
+                            .ghost()
+                            .child(svg().path("side-icons/x.svg").size(spx(12.)).text_color(muted))
+                            .tooltip("Remove them all from the sidebar (the files stay)")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                for kept in &all {
+                                    this.unkeep(&path, kept, cx);
+                                }
+                            })),
+                    ),
+                )
+            })
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener({
+                let path = path.clone();
+                move |this, _, _, cx| {
+                    if let Some(view) = this.entry(&path).and_then(|t| t.live.view.clone()) {
+                        view.update(cx, |t, cx| t.fold_results(turn, !open, cx));
+                    }
+                    cx.notify();
+                }
+            }))
+            .context_menu({
+                let this = cx.weak_entity();
+                move |menu, _, _| {
+                    let (this, path, all) = (this.clone(), path.clone(), all.clone());
+                    menu.item(PopupMenuItem::new("Remove all from sidebar").icon(menu_icon("x")).on_click(move |_, _, cx| {
+                        let _ = this.update(cx, |w, cx| {
+                            for kept in &all {
+                                w.unkeep(&path, kept, cx);
+                            }
+                        });
+                    }))
+                }
+            })
+            .into_any_element()
+    }
+
     /// A kept tab's row, in the list or the rail: its icon, its name and how
-    /// its last run went; a click shows it, its × or menu removes it.
-    fn kept_row(&self, pi: usize, ti: usize, kept: crate::state::Kept, in_hand: bool, rail: bool, inner: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// its last run went; a click shows it, its × or menu removes it, a
+    /// result's pin puts it with the user's own. `depth`: how far in;
+    /// `twin`: another there has its name, so its folder is told.
+    #[allow(clippy::too_many_arguments)]
+    fn kept_row(&self, pi: usize, ti: usize, kept: crate::state::Kept, in_hand: bool, rail: bool, depth: usize, twin: bool, cx: &mut Context<Self>) -> AnyElement {
         use crate::task::KeptState;
         let t = &self.projects[pi].tasks[ti];
         let theme = cx.theme();
@@ -749,59 +812,66 @@ impl Workspace {
             KeptState::Running => Some(("loader-circle", theme.primary, "Running")),
             KeptState::Failed => Some(("triangle-alert", theme.danger, "The last run failed")),
             KeptState::Done => Some(("check", theme.success, "The last run went through")),
-            KeptState::Gone => Some(("file-x", muted, "Deleted or moved")),
         };
-        let gone = state == KeptState::Gone;
         let place = kept.path.clone().or_else(|| kept.url.clone()).unwrap_or_default();
-        // What its agent made for you, in the task's results folder.
-        let made = kept.path.as_deref().is_some_and(|p| p.starts_with(&format!("{}/", ideae_core::out::OUT)));
-        let tip: SharedString = match mark {
+        let (result, made) = (kept.is_result(), kept.made());
+        let mut tip = match mark {
             Some((_, _, said)) => format!("{place}\n{said}"),
             None => place.clone(),
+        };
+        if made {
+            tip.push_str("\nMade by its agent");
+            if kept.turn > 0 {
+                let now = crate::state::now();
+                let turns: Vec<String> = kept.past.iter().chain([&kept.turn]).map(|at| turn_time(*at, now)).collect();
+                tip.push_str(&match turns.as_slice() {
+                    [one] => format!(" in the turn of {one}"),
+                    many => format!(", changed in {} turns: {}", many.len(), many.join(", ")),
+                });
+            }
         }
-        .into();
-        let tip: SharedString = if made { format!("{tip}\nMade by its agent").into() } else { tip };
+        let tip: SharedString = tip.into();
+        let folder = kept.path.as_deref().filter(|_| twin).and_then(|p| p.rsplit('/').nth(1)).filter(|f| !f.is_empty()).map(|f| SharedString::from(format!("{f}/")));
         let key = format!("{}-{place}", t.path.display());
         let group = SharedString::from(format!("kept-{key}"));
         let (path, shown, removed, menu_kept) = (t.path.clone(), kept.clone(), kept.clone(), kept.clone());
         let id = SharedString::from(format!("{}kept-{key}", if rail { "rail-" } else { "" }));
-        h_flex()
+        kept_line(rail, depth)
             .id(id)
             .group(group.clone())
             .test_support()
-            .map(|row| if rail { row.w_full().pl(px(if inner { 24. } else { 12. })).text_size(px(10.)) } else {
-                row.pl(spx(if inner { 40. } else { 26. })).text_xs().map(|s| match density() {
-                    Density::Compact => s,
-                    Density::Default => s.py_0p5(),
-                    Density::Comfortable => s.py_1(),
-                })
-            })
-            .pr_1()
-            .gap_1p5()
-            .items_center()
             .text_color(muted)
-            .cursor_pointer()
             .when(in_hand, |s| s.bg(cx.theme().accent).text_color(cx.theme().foreground))
             .hover(|s| s.text_color(cx.theme().foreground))
             .child(div().flex_none().size(size).flex().items_center().justify_center().child(icon))
-            .child(div().min_w_0().truncate().when(gone, |n| n.line_through()).child(name))
-            .when(made && !rail && !inner, |row| row.child(div().flex_none().text_size(spx(10.)).opacity(0.7).child("agent")))
+            .child(div().min_w_0().truncate().child(name))
+            .children(folder.map(|folder| div().flex_none().max_w(spx(90.)).truncate().text_size(spx(10.)).opacity(0.7).child(folder)))
+            .when(!result, |row| row.child(svg().path("side-icons/pin.svg").size(if rail { px(8.).into() } else { Length::from(spx(9.)) }).flex_none().text_color(muted).opacity(0.7)))
+            .when(kept.fresh, |row| row.child(fresh_dot(cx)))
             .children(mark.map(|(icon, color, _)| svg().path(SharedString::from(format!("side-icons/{icon}.svg"))).size(size).flex_none().text_color(color)))
             .child(div().flex_1())
             .when(!rail, |row| {
-                let (path, kept) = (path.clone(), removed.clone());
+                let button = |id: &str, icon: &str, tip: &'static str| Button::new(SharedString::from(format!("kept-{id}-{key}"))).xsmall().ghost().child(svg().path(SharedString::from(format!("side-icons/{icon}.svg"))).size(spx(12.)).text_color(muted)).tooltip(tip);
+                let (path, kept, pin_path, pinned) = (path.clone(), removed.clone(), path.clone(), removed);
+                let remove = match (result, made) {
+                    (false, true) => button("remove", "pin-off", "Unpin: back to its agent's results"),
+                    _ => button("remove", "x", "Remove from the sidebar (the file stays)"),
+                };
                 row.child(
-                    div().opacity(0.).group_hover(group, |s| s.opacity(1.)).child(
-                        Button::new(SharedString::from(format!("kept-remove-{key}")))
-                            .xsmall()
-                            .ghost()
-                            .child(svg().path("side-icons/x.svg").size(spx(12.)).text_color(muted))
-                            .tooltip("Remove from the sidebar")
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                    h_flex()
+                        .flex_none()
+                        .opacity(0.)
+                        .group_hover(group, |s| s.opacity(1.))
+                        .when(result, |row| {
+                            row.child(button("pin", "pin", "Pin: on a row of its own above the results").on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.unkeep(&path, &kept, cx)
-                            })),
-                    ),
+                                this.pin_kept(&pin_path, &pinned, cx)
+                            })))
+                        })
+                        .child(remove.on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.unkeep(&path, &kept, cx)
+                        }))),
                 )
             })
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
@@ -811,7 +881,7 @@ impl Workspace {
             }))
             .context_menu({
                 let this = cx.weak_entity();
-                let file = kept.path.as_ref().filter(|_| !gone && !crate::hosts::is_remote(&path)).map(|file| path.join(file));
+                let file = kept.path.as_ref().filter(|_| !crate::hosts::is_remote(&path)).map(|file| path.join(file));
                 move |menu, _, _| {
                     let (this, path, kept) = (this.clone(), path.clone(), menu_kept.clone());
                     let menu = match &file {
@@ -819,9 +889,18 @@ impl Workspace {
                         None => menu,
                     };
                     let copy = if kept.path.is_some() { "Copy relative path" } else { "Copy address" };
-                    menu.item(crate::copying::item(copy, place.clone())).separator().item(PopupMenuItem::new("Remove from sidebar").icon(menu_icon("x")).on_click(move |_, _, cx| {
-                        let _ = this.update(cx, |w, cx| w.unkeep(&path, &kept, cx));
-                    }))
+                    let act = |f: fn(&mut Workspace, &std::path::Path, &crate::state::Kept, &mut Window, &mut Context<Workspace>)| {
+                        let (this, path, kept) = (this.clone(), path.clone(), kept.clone());
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            let _ = this.update(cx, |w, cx| f(w, &path, &kept, window, cx));
+                        }
+                    };
+                    let (away, icon) = if made && !result { ("Unpin", "pin-off") } else { ("Remove from sidebar", "x") };
+                    menu.item(crate::copying::item(copy, place.clone()))
+                        .separator()
+                        .when(result, |menu| menu.item(PopupMenuItem::new("Pin").icon(menu_icon("pin")).on_click(act(|w, path, kept, _, cx| w.pin_kept(path, kept, cx)))))
+                        .item(PopupMenuItem::new(away).icon(menu_icon(icon)).on_click(act(|w, path, kept, _, cx| w.unkeep(path, kept, cx))))
+                        .when(file.is_some() && kept.in_out(), |menu| menu.separator().item(PopupMenuItem::new("Delete file").icon(menu_icon("trash")).on_click(act(|w, path, kept, window, cx| w.delete_kept(path, kept, window, cx)))))
                 }
             })
             .into_any_element()
@@ -1798,5 +1877,53 @@ impl Workspace {
             .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("A task its agent started in another project").build(window, cx))
             .on_click(cx.listener(move |this, _, window, cx| this.go_to_task_anywhere(&path, window, cx)))
             .into_any_element()
+    }
+}
+
+/// What [`Workspace::fold_row`] draws.
+struct FoldRow {
+    id: SharedString,
+    path: PathBuf,
+    /// A turn's results; none: all of the task's.
+    turn: Option<u64>,
+    open: bool,
+    /// One of those folded in it is in view.
+    held: bool,
+    fresh: bool,
+    text: SharedString,
+    /// After it, never cut.
+    tail: SharedString,
+    tip: SharedString,
+    all: Vec<crate::state::Kept>,
+}
+
+/// A line under a task for its kept tabs, `depth` steps in.
+fn kept_line(rail: bool, depth: usize) -> Div {
+    let depth = depth as f32;
+    h_flex()
+        .map(|row| if rail { row.w_full().pl(px(12. + 12. * depth)).text_size(px(10.)) } else {
+            row.pl(spx(26. + 14. * depth)).text_xs().map(|s| match density() {
+                Density::Compact => s,
+                Density::Default => s.py_0p5(),
+                Density::Comfortable => s.py_1(),
+            })
+        })
+        .pr_1()
+        .gap_1p5()
+        .items_center()
+        .cursor_pointer()
+}
+
+/// After the name of a result not looked at since it was made or changed.
+fn fresh_dot(cx: &App) -> Div {
+    div().flex_none().size(px(5.)).rounded_full().bg(cx.theme().primary)
+}
+
+/// When a turn began: the hour today, the day too before; one of before turns were kept, "earlier".
+fn turn_time(at: u64, now: u64) -> String {
+    match at {
+        0 => "earlier".into(),
+        at if crate::local_time::day(at, now) == crate::local_time::day(now, now) => crate::local_time::hour_minute(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at)),
+        at => crate::local_time::day_and_hour(at, now),
     }
 }

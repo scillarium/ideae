@@ -112,7 +112,15 @@ impl TaskEntry {
         self.live.view.is_none() && self.live.busy.is_none()
     }
 
-    /// Its tabs shown in the sidebar: the open task's own, else as saved.
+    /// Those of [`TaskEntry::kept`] that have a row, with their places in it.
+    pub fn kept_listed(&self, cx: &App) -> Vec<(usize, state::Kept)> {
+        match &self.live.view {
+            Some(view) => view.read(cx).kept_listed().map(|(at, k)| (at, k.clone())).collect(),
+            None => self.session.kept.iter().enumerate().filter(|(_, k)| k.is_listed()).map(|(at, k)| (at, k.clone())).collect(),
+        }
+    }
+
+    /// Its tabs kept for the sidebar, those taken away too: the open task's own, else as saved.
     pub fn kept(&self, cx: &App) -> Vec<state::Kept> {
         match &self.live.view {
             Some(view) => view.read(cx).kept().to_vec(),

@@ -818,6 +818,10 @@ impl Workspace {
             self.prompt_sent(&event.task.clone(), who, prompt, false, cx);
         }
         let entry = &mut self.projects[pi].tasks[ti];
+        if let (true, Some(view)) = (event.event == "UserPromptSubmit" && !event.sub.automatic, entry.live.view.clone()) {
+            let title = entry.questions.iter().find(|q| q.id == n).map(|q| q.title.clone());
+            view.update(cx, |t, _| t.question_turn_begins(n, event.said.as_deref().or(title.as_deref()), event.replayed));
+        }
         // What it writes, for its row in Changes and for taking along.
         if let (Some(file), Some(view)) = (event.file.as_deref().filter(|_| event.event == "PreToolUse"), entry.live.view.clone()) {
             let rel = view.update(cx, |t, cx| {

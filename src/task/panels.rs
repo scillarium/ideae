@@ -567,7 +567,7 @@ pub(super) fn tab_menu(
         let reopen = !t.closed.is_empty();
         let moves = tab.and_then(|tab| t.ix_of(tab.id)).map(|ix| t.moves_of(ix)).unwrap_or_default();
         let (pinned, id) = (tab.is_some_and(|t| t.pinned), tab.map(|t| t.id));
-        let kept = tab.and_then(|tab| t.kept_of(tab, cx)).map(|k| (t.is_kept(&k), k));
+        let kept = tab.and_then(|tab| t.kept_of(tab, cx)).map(|k| (t.is_pinned(&k), k));
         // Each shown only when it would close something.
         let from = tab.and_then(|tab| t.ix_of(tab.id)).unwrap_or(usize::MAX);
         // The task's own views sent back count (Air).

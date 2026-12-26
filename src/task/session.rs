@@ -11,7 +11,7 @@ impl TaskView {
     /// The tabs and panels, to open the same way after a restart.
     pub fn session(&self, cx: &App) -> crate::state::TaskSession {
         if let Some(session) = &self.restoring {
-            return crate::state::TaskSession { kept: self.kept.clone(), results_seen: self.results_since, steps: self.steps.clone(), reviews: self.reviews.clone(), ..session.clone() };
+            return crate::state::TaskSession { kept: self.kept.clone(), results_fold: self.results_fold.clone(), results_seen: self.results_since, turn: self.turn.clone(), steps: self.steps.clone(), reviews: self.reviews.clone(), ..session.clone() };
         }
         use crate::state::{TabSession, TaskSession};
         let rel = |path: &std::path::Path| self.rel_path(path);
@@ -95,7 +95,9 @@ impl TaskView {
             bookmarks: self.all_bookmarks(cx),
             base: self.picked_base(),
             kept: self.kept.clone(),
+            results_fold: self.results_fold.clone(),
             results_seen: self.results_since,
+            turn: self.turn.clone(),
             steps: self.steps.clone(),
             reviews: self.reviews.clone(),
             side_panel: self.side[0].map_or(0, |pane| pane as u8),
@@ -108,6 +110,9 @@ impl TaskView {
     /// files are read off the UI thread.
     pub fn restore(&mut self, session: &crate::state::TaskSession, window: &mut Window, cx: &mut Context<Self>) {
         self.kept = session.kept.clone();
+        self.results_fold = session.results_fold.clone();
+        self.turn = session.turn.clone();
+        self.arrange_kept();
         self.steps = session.steps.clone();
         self.reviews = session.reviews.clone();
         self.check_kept(cx);

@@ -342,6 +342,8 @@ with_defaults! {
         pub show_side_worktrees: bool = true,
         /// The subagents of an agent listed open under its row, not folded into one.
         pub subagents_open: bool = false,
+        /// What a task's agent made for the user listed open under it, not folded into one row.
+        pub results_open: bool = true,
         /// How much room a row of the sidebar takes: "compact" (one line a
         /// task), "default", "comfortable" (a title on two lines).
         pub sidebar_density: String = "default".into(),
@@ -987,11 +989,17 @@ pub struct TaskSession {
     /// Tabs shown in the sidebar under the task, as its questions are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<Kept>,
+    /// How its agent's results are folded there.
+    #[serde(default, skip_serializing_if = "ResultsFold::is_empty")]
+    pub results_fold: ResultsFold,
     /// When `.ideae/out/` was last looked at for the agent's results
     /// (seconds since the epoch): what it wrote since, with the window
     /// closed, is shown when the task opens.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub results_seen: u64,
+    /// Its agent's last turn, under way or over: what is made with the window closed is of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Turn>,
     /// The agent's plan and the worktree as each step of it was done
     /// (task/steps.rs).
     #[serde(default, skip_serializing_if = "Steps::is_empty")]
@@ -1156,13 +1164,88 @@ pub struct Kept {
     /// A page's title when it was kept: a file is named by its name.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub title: String,
-    /// Found in the results folder at a turn's end, not shown by its agent:
-    /// listed under one folded row of them all, not each on its own.
+    /// Found in the results folder at a turn's end, not shown by its agent.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub found: bool,
+    /// Its agent showed it (`present_files`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shown: bool,
+    /// Kept by the user: on a row of its own whoever made it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// A result the user took away: not listed when its agent writes it again, until it shows it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// A result made or changed since the user last had it in front.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fresh: bool,
+    /// Its file is not there now: no row until it is again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
+    /// When the file was changed, as last looked at (milliseconds, by its machine's clock).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub at: u64,
+    /// The turn it was last changed in: when that began, and the start of its prompt.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub turn: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub asked: String,
+    /// The turns before that one it was changed in, the last few.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub past: Vec<u64>,
+}
+
+/// A turn of a task's agent, for what is made in it (task/kept.rs).
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Turn {
+    /// When it began (seconds since the epoch), and the start of its prompt.
+    pub at: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub asked: String,
+    /// Since when its agent works with nothing looked at yet; none once it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+}
+
+/// Which of a task's results are listed open (sidebar/rows.rs): the row of
+/// them all, else as the sidebar's menu has it, and the turns opened or folded by hand.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct ResultsFold {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open: Option<bool>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub turns: std::collections::BTreeMap<u64, bool>,
+}
+
+impl ResultsFold {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl Kept {
+    /// Has a row: not a result taken away, nor one whose file is not there.
+    pub fn is_listed(&self) -> bool {
+        !self.hidden && !self.gone
+    }
+
+    /// In the task's results folder.
+    pub fn in_out(&self) -> bool {
+        self.path.as_deref().and_then(|p| p.strip_prefix(ideae_core::out::OUT)).is_some_and(|rest| rest.starts_with('/'))
+    }
+
+    /// Its agent's work, pinned or not.
+    pub fn made(&self) -> bool {
+        self.found || self.shown || self.in_out()
+    }
+
+    /// Listed with its agent's results, not as one of the user's own.
+    pub fn is_result(&self) -> bool {
+        !self.pinned && self.made()
+    }
+
     pub fn name(&self) -> String {
         match &self.path {
             Some(path) => path.rsplit(['/', '\\']).next().unwrap_or(path).to_string(),

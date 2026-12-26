@@ -40,6 +40,7 @@ cargo test -- --ignored \
   agents_start_agents \
   agents_work_across_projects \
   agents_start_subagents \
+  results_are_listed_by_turn \
   a_ticket_task_is_named \
   a_task_being_made \
   the_tasks_of_the_last_run \

@@ -156,6 +156,11 @@ impl Workspace {
             t.set_agent_status(crate::task::Who::Main, status.clone(), seen, cx);
             let before = t.agent_shown();
             t.follow_agent(&event.event, event.file.as_deref());
+            if event.event == "UserPromptSubmit" {
+                // Guessed from its terminal, back at work after a question is no new prompt.
+                let goes_on = event.sub.automatic || (event.guessed && matches!(was, agent::AgentStatus::Working | agent::AgentStatus::NeedsInput(_)));
+                t.turn_begins(event.said.as_deref(), goes_on, event.replayed, cx);
+            }
             match event.event.as_str() {
                 "PreToolUse" if status == agent::AgentStatus::Working => t.agent.doing = event.message.clone(),
                 "UserPromptSubmit" => t.agent.doing = Some("Thinking".into()),

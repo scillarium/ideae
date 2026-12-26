@@ -504,9 +504,11 @@ work is a `.sql` file or a page more than its agent. A click there brings
 the task and that tab, opened again if it was closed; a click on the task
 itself still goes to its agent. A mark after its name tells how a file's
 last run went (statements of a `.sql`, requests of a `.http`): running,
-failed, gone through. A file deleted or moved is struck through and says so
-when clicked. Its ×, its menu or the tab's **Remove from sidebar** takes it
-away. They are listed in the rail too, and in Recent tasks (Ctrl+E). They do
+failed, gone through. One whose file is deleted or moved has no row until
+the file is there again (another branch). Its ×, its menu or the tab's
+**Remove from sidebar** takes it away. What the task's agent made is under
+them, in a row that folds ([Results](agents.md)); its pin puts a file with
+your own. They are listed in the rail too, and in Recent tasks (Ctrl+E). They do
 not make a project count as at work, and a folded project folds them.
 
 The row marked as the one in view is that of the tab in the focused pane: a kept tab's
