@@ -1764,6 +1764,7 @@ impl TaskView {
         if !self.visible || self.restoring.is_some() {
             return;
         }
+        self.see_kept(cx);
         self.wake_agent(window, cx);
         if self.unseen && self.agent_in_sight(Who::Main) {
             cx.emit(TaskEvent::AgentInSight);

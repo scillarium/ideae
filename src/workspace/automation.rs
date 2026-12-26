@@ -186,9 +186,10 @@ impl Workspace {
                 .detach();
             }
             "present_files" => {
+                let who = crate::task::Who::of_tag(request.agent.as_deref());
                 let paths: Vec<String> = request.args.get("paths").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)).collect();
                 let in_view = self.active.as_deref() == Some(request.root.as_path());
-                view.update(cx, |t, cx| t.mcp_present(paths, in_view, answer, window, cx));
+                view.update(cx, |t, cx| t.mcp_present(paths, who, in_view, answer, window, cx));
             }
             "databases" | "run_sql" => self.on_db(request, answer, view, window, cx),
             other => reply(Answer::error(format!("ideae has no tool {other}"))),

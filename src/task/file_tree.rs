@@ -836,6 +836,12 @@ impl TaskView {
             }
         };
         self.files_tree.expanded = self.files_tree.expanded.iter().map(|id| follow(id.trim_end_matches('/')).map_or(id.clone(), |moved| format!("{moved}/").into())).collect();
+        for kept in &mut self.kept {
+            if let Some(new) = kept.path.as_deref().and_then(follow) {
+                kept.path = Some(new);
+                cx.emit(TaskEvent::Kept);
+            }
+        }
         self.files_tree.made_folders = Rc::new(self.files_tree.made_folders.iter().map(|folder| follow(folder).unwrap_or_else(|| folder.clone())).collect());
         self.files_tree.tree_stale = true;
         self.fill_tree(cx);
@@ -902,6 +908,7 @@ impl TaskView {
                 if let Err(why) = result {
                     window.push_notification(Notification::error(format!("Not brought back: {why}")), cx);
                 }
+                task.check_kept(cx);
                 let _ = task.refresh_tx.try_send(());
             });
         })
@@ -955,6 +962,7 @@ impl TaskView {
                 self.fill_tree(cx);
             }
         }
+        self.check_kept(cx);
         let _ = self.refresh_tx.try_send(());
         cx.notify();
     }

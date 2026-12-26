@@ -135,7 +135,7 @@ pub mod steps;
 pub mod reviewer;
 mod chat_bar;
 pub use repeats::{MINE_SAID, Offer, RuleOf, RuleTarget, SKILL_BYTES, SKILLS_READ, read_skills, reads_claude_files, rule_dialog, rule_file, write_rule_file};
-pub use kept::{FrontRow, KeptState, child_key};
+pub use kept::{FrontRow, KeptState, child_key, take_away};
 mod change_popup;
 mod file_tree;
 pub(crate) use file_tree::system_items;
@@ -516,7 +516,7 @@ pub struct TaskView {
     seen: changes::Viewed,
     /// The bookmarks of files not open, by their path in the worktree.
     bookmarks: BTreeMap<String, Vec<u32>>,
-    /// Tabs shown in the sidebar under the task (kept.rs), which of their files are gone, and one to show once the tabs of before are open.
+    /// Tabs shown in the sidebar under the task (kept.rs), and one to show once the tabs of before are open.
     kept: Vec<crate::state::Kept>,
     /// Texts ideae put in the agent's input itself, the last few
     /// (repeats.rs): what of a prompt sent is not yours.
@@ -533,7 +533,10 @@ pub struct TaskView {
     /// Since when `.ideae/out/` was last looked at for what the agent made
     /// (seconds since the epoch): files newer than this are its results.
     results_since: u64,
-    kept_gone: HashSet<String>,
+    /// Its agent's last turn and its questions', for what is made in them.
+    turn: Option<crate::state::Turn>,
+    question_turns: HashMap<u32, crate::state::Turn>,
+    pub results_fold: crate::state::ResultsFold,
     kept_wanted: Option<crate::state::Kept>,
     _kept_check: Task<()>,
     /// Files you were in, the latest first, with where the cursor was.
@@ -835,7 +838,9 @@ impl TaskView {
             reviewer: Default::default(),
             reviews: Default::default(),
             steps_view: Default::default(),
-            kept_gone: HashSet::new(),
+            turn: None,
+            results_fold: Default::default(),
+            question_turns: HashMap::new(),
             kept_wanted: None,
             _kept_check: Task::ready(()),
             port_slot,
@@ -1648,6 +1653,8 @@ impl TaskView {
             self.show_diff_if_seen(cx);
             self.fill_tree(cx);
             self.focus_active(window, cx);
+            self.see_kept(cx);
+            self.check_kept(cx);
             if self.panel_shown(RightPane::Run) && self.run_panel._listening_poll.is_none() {
                 self.refresh_services(cx);
                 self.watch_listening(cx);

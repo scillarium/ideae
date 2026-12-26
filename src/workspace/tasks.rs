@@ -436,13 +436,27 @@ impl Workspace {
         self.in_view(cx, |t, cx| t.show_kept(kept, window, cx));
     }
 
+    /// A result its agent made on a row of its own, from its row in the sidebar.
+    pub fn pin_kept(&mut self, path: &Path, kept: &state::Kept, cx: &mut Context<Self>) {
+        if let Some(view) = self.entry(path).and_then(|e| e.live.view.clone()) {
+            view.update(cx, |t, cx| t.toggle_kept(kept.clone(), cx));
+        }
+    }
+
+    /// Its file to the trash, from its row in the sidebar.
+    pub fn delete_kept(&mut self, path: &Path, kept: &state::Kept, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.entry(path).and_then(|e| e.live.view.clone()) {
+            view.update(cx, |t, cx| t.delete_kept(kept, window, cx));
+        }
+    }
+
     /// No longer shown in the sidebar, from its row there.
     pub fn unkeep(&mut self, path: &Path, kept: &state::Kept, cx: &mut Context<Self>) {
         let Some(entry) = self.entry_mut(path) else { return };
         match entry.live.view.clone() {
             Some(view) => view.update(cx, |t, cx| t.unkeep(kept, cx)),
             None => {
-                entry.session.kept.retain(|k| k.path != kept.path || k.url != kept.url);
+                crate::task::take_away(&mut entry.session.kept, kept);
                 self.save_later(cx);
                 cx.notify();
             }

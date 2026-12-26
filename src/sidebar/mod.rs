@@ -867,7 +867,7 @@ impl Workspace {
             .tooltip("Sort the projects, how much room a task takes")
             .dropdown_menu(move |menu, window, cx| {
                 let now = density();
-                let (sides, open_children) = crate::state::with_settings(|s| (s.show_side_worktrees, s.subagents_open));
+                let (sides, open_children, open_results) = crate::state::with_settings(|s| (s.show_side_worktrees, s.subagents_open, s.results_open));
                 let groups = grouped();
                 let this = this.clone();
                 menu.submenu("Sort projects", window, cx, move |menu, _, _| {
@@ -905,6 +905,12 @@ impl Workspace {
                 .item(PopupMenuItem::new("Subagents unfolded").checked(open_children).on_click(move |_, _, cx| {
                     let mut settings = crate::state::settings();
                     settings.subagents_open = !open_children;
+                    crate::state::set_settings(settings);
+                    cx.refresh_windows();
+                }))
+                .item(PopupMenuItem::new("Results unfolded").checked(open_results).on_click(move |_, _, cx| {
+                    let mut settings = crate::state::settings();
+                    settings.results_open = !open_results;
                     crate::state::set_settings(settings);
                     cx.refresh_windows();
                 }))
@@ -1132,7 +1138,6 @@ pub(crate) struct Sidebar {
     /// An agent's subagents opened or folded here, against Settings' way (sidebar.rs).
     pub children_folds: std::collections::HashMap<(PathBuf, crate::task::Who), bool>,
     /// Tasks whose results found in their folder are listed open (sidebar.rs).
-    pub results_open: std::collections::HashSet<PathBuf>,
     /// The projects whose Paused line is open, by their path.
     pub open_paused: std::collections::HashSet<PathBuf>,
     /// The task whose menu a right click opened: its tooltip would cover
@@ -1183,7 +1188,6 @@ impl Sidebar {
             collapsed_groups: Default::default(),
             open_sides: Default::default(),
             children_folds: Default::default(),
-            results_open: Default::default(),
             open_paused: Default::default(),
             menu_on: Default::default(),
             found: Default::default(),

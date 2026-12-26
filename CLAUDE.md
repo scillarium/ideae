@@ -94,7 +94,7 @@ src/task/          one task, a module: what is private to it is seen by all of i
   annotate.rs      git blame by every line, in the gutter
   link_menu.rs     a right click on a link (a terminal's, a chat's, a Markdown page's): a menu of where to open it, here or outside
   bookmarks.rs     bookmarked lines: toggle, next/previous, the task's list
-  kept.rs          tabs shown in the sidebar under their task (a file, a page): opened again from there, how a file's last run went, gone files
+  kept.rs          tabs shown in the sidebar under their task (a file, a page): opened again from there, how a file's last run went, gone files; its agent's results (`.ideae/out/`, `present_files`): the turn that last changed each, new or looked at, taken away
   change_tree.rs   the changed files as a tree
   file_tree.rs     the Files panel: names colored by git status, ignored folders read when opened
   unicode_tests.rs  everything that cuts text, run at every position of text in many scripts
@@ -260,6 +260,7 @@ scripts/           Xvfb driver for UI checks, ui-scale-traits.py (in check.sh), 
 - And OpenCode 2.x in a terminal (a stand-in that loads the plugin; needs node and `cargo build`): `cargo test -- --ignored an_opencode_2_task` after changing its launcher, plugin or adapter. With the real one, by hand: `IDEAE_LIVE_OPENCODE="opencode -m provider/model" cargo test -- --ignored a_real_opencode`.
 - And questions asked aside (their agent, its reports apart from the task's, the main thread's session kept): `cargo test -- --ignored a_question_beside` after changing questions or how a task's agents are told apart.
 - And agents started by agents (a question, a task the user allows, waiting for their answers): `cargo test -- --ignored agents_start_agents` after changing crew.rs or the MCP server's tools; `agents_work_across_projects` after changing linked.rs or what an agent reaches of another project (projects asked for and linked, a task and a question there, a name refused).
+- And an agent's results under its task (by turn, pinned, taken away, deleted): `cargo test -- --ignored results_are_listed_by_turn` after changing kept.rs or its rows (sidebar/rows.rs).
 - And subagents (their rows, their tab, an agent waiting for those in the background): `cargo test -- --ignored agents_start_subagents` after changing children.rs, child.rs or the hooks of subagents.
 - And a task being made: `cargo test -- --ignored a_task_being_made` after changing pending.rs or how a task is made (in view at once, its draft, a pause in typing, not taken from the task you went to).
 - And a task made from a ticket's key alone, named after its agent's first turn (its title, not its branch): `cargo test -- --ignored a_ticket_task_is_named` after changing how a new task's title comes about.

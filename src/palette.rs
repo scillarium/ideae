@@ -504,7 +504,7 @@ impl Workspace {
                     continue;
                 }
                 let task = self.task_title(pi, ti, cx);
-                for kept in t.kept(cx) {
+                for (_, kept) in t.kept_listed(cx) {
                     let detail = format!("in the sidebar · {} · {task}", p.name);
                     let project = format!("{} {task}", p.name);
                     tasks.push(Row { when: t.last_active.saturating_sub(1), path: t.path.clone(), title: kept.name(), detail, project, mark: None, paused: t.paused(), question: None, kept: Some(kept) });

@@ -5,7 +5,7 @@
 //! Kept by what they show, not by their tab: one closed opens again.
 
 use super::*;
-use crate::state::Kept;
+use crate::state::{Kept, Turn};
 
 /// How a kept tab is, for the mark after its name in the sidebar.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -14,8 +14,70 @@ pub enum KeptState {
     Running,
     Failed,
     Done,
-    /// Its file is no longer there: deleted, or moved.
-    Gone,
+}
+
+/// How much of a prompt names its turn in the sidebar.
+const ASKED_CHARS: usize = 80;
+
+/// The turns before its last a result says it was changed in.
+const PAST_MOST: usize = 10;
+
+impl Turn {
+    fn new(asked: Option<&str>, at: Option<u64>) -> Self {
+        Self { at: at.unwrap_or_else(ideae_core::cut::now), since: None, asked: asked.map(|a| ideae_core::said::lead(a, ASKED_CHARS)).unwrap_or_default() }
+    }
+
+    /// `kept` made, changed or shown in it.
+    fn takes(&self, kept: &mut Kept) {
+        if kept.turn == self.at {
+            return;
+        }
+        if kept.turn > 0 {
+            kept.past.push(kept.turn);
+            let over = kept.past.len().saturating_sub(PAST_MOST);
+            kept.past.drain(..over);
+        }
+        kept.turn = self.at;
+        kept.asked = self.asked.clone();
+    }
+}
+
+/// A row's × (or Unpin): the user's own goes, one its agent made goes back
+/// to its results, a result is taken away for good.
+pub fn take_away(all: &mut Vec<Kept>, kept: &Kept) {
+    let Some(at) = all.iter().position(|k| same(k, kept)) else { return };
+    if all[at].is_result() {
+        all[at].hidden = true;
+    } else if all[at].made() {
+        all[at].pinned = false;
+    } else {
+        all.remove(at);
+    }
+}
+
+/// The user's own first, as they were kept; then the results: the last turn's
+/// first, in a turn those its agent showed, the last changed first.
+fn arrange(all: &mut [Kept]) {
+    use std::cmp::Reverse;
+    all.sort_by_key(|k| k.is_result().then_some((Reverse(k.turn), !k.shown, Reverse(k.at))));
+}
+
+/// When each file was last changed (milliseconds), none for one not there; one
+/// that could not be asked about is left out. Nothing where the worktree
+/// itself is not there: its files did not go one by one. Not for the UI thread.
+fn look(root: &std::path::Path, paths: impl IntoIterator<Item = String>) -> HashMap<String, Option<u64>> {
+    let mut seen = HashMap::new();
+    if crate::hostfs::stat(root).is_err() {
+        return seen;
+    }
+    for path in paths {
+        match crate::hostfs::stat(&root.join(&path)) {
+            Ok(stat) => seen.insert(path, Some((stat.modified / 1_000_000) as u64)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => seen.insert(path, None),
+            Err(_) => None,
+        };
+    }
+    seen
 }
 
 /// Which row of a task the sidebar marks as the one in view.
@@ -75,25 +137,120 @@ impl TaskView {
         }
     }
 
-    pub(super) fn is_kept(&self, kept: &Kept) -> bool {
-        self.kept.iter().any(|k| same(k, kept))
+    /// On a row of the user's own.
+    pub(super) fn is_pinned(&self, kept: &Kept) -> bool {
+        self.kept.iter().any(|k| same(k, kept) && !k.is_result())
     }
 
-    /// Shown in the sidebar, or no longer.
-    pub(super) fn toggle_kept(&mut self, kept: Kept, cx: &mut Context<Self>) {
-        if self.is_kept(&kept) {
-            return self.unkeep(&kept, cx);
-        }
-        self.kept.push(kept);
-        self.check_kept(cx);
+    /// Those with a row in the sidebar, with their places.
+    pub fn kept_listed(&self) -> impl Iterator<Item = (usize, &Kept)> {
+        self.kept.iter().enumerate().filter(|(_, k)| k.is_listed())
+    }
+
+    /// Sorted as they are listed; how a turn no longer there was folded forgotten.
+    pub(super) fn arrange_kept(&mut self) {
+        arrange(&mut self.kept);
+        let kept = &self.kept;
+        self.results_fold.turns.retain(|turn, _| kept.iter().any(|k| k.turn == *turn));
+    }
+
+    fn kept_changed(&mut self, cx: &mut Context<Self>) {
+        self.arrange_kept();
         cx.emit(TaskEvent::Kept);
         cx.notify();
     }
 
+    /// On a row of its own in the sidebar, or no longer.
+    pub fn toggle_kept(&mut self, kept: Kept, cx: &mut Context<Self>) {
+        if self.is_pinned(&kept) {
+            return self.unkeep(&kept, cx);
+        }
+        // Last of the user's own.
+        let mut kept = match self.kept.iter().position(|k| same(k, &kept)) {
+            Some(at) => self.kept.remove(at),
+            None => kept,
+        };
+        (kept.pinned, kept.hidden) = (true, false);
+        self.kept.push(kept);
+        self.check_kept(cx);
+        self.kept_changed(cx);
+    }
+
     pub fn unkeep(&mut self, kept: &Kept, cx: &mut Context<Self>) {
-        self.kept.retain(|k| !same(k, kept));
+        take_away(&mut self.kept, kept);
+        self.kept_changed(cx);
+    }
+
+    /// Its results listed or folded: all of them, or one turn's.
+    pub fn fold_results(&mut self, turn: Option<u64>, open: bool, cx: &mut Context<Self>) {
+        match turn {
+            Some(turn) => drop(self.results_fold.turns.insert(turn, open)),
+            None => self.results_fold.open = Some(open),
+        }
+        cx.emit(TaskEvent::Kept);
+        cx.notify();
+    }
+
+    /// A kept file to the trash, as the Files panel puts it there.
+    pub fn delete_kept(&mut self, kept: &Kept, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = &kept.path {
-            self.kept_gone.remove(path);
+            self.delete_entry(path.clone().into(), window, cx);
+        }
+    }
+
+    /// Its agent was given a prompt (`at`: when, one heard of later); one
+    /// `automatic` (a command in the background ended) goes on with the turn before.
+    pub fn turn_begins(&mut self, asked: Option<&str>, automatic: bool, at: Option<u64>, cx: &mut Context<Self>) {
+        let now = at.unwrap_or_else(ideae_core::cut::now);
+        // Interrupted, or told more in the midst of it: what was made till now is not looked at yet.
+        let since = self.turn.as_ref().and_then(|t| t.since).unwrap_or(now);
+        if !automatic || self.turn.is_none() {
+            // A chat's hooks do not tell its words: its conversation does.
+            let chat = asked.is_none().then(|| self.chat_prompt(cx)).flatten();
+            let turn = Turn::new(asked.or(chat.as_deref()), at);
+            // Heard again after a restart, it is the one saved.
+            if at.is_none() || self.turn.as_ref().is_none_or(|t| t.asked != turn.asked) {
+                self.turn = Some(turn);
+            }
+        }
+        if let Some(turn) = &mut self.turn {
+            turn.since = Some(since);
+        }
+        // Saved with the task: the window may be closed before its end.
+        cx.emit(TaskEvent::Kept);
+    }
+
+    #[cfg(all(test, unix))]
+    pub fn rename_for_test(&mut self, from: PathBuf, to: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.renamed(from, to, window, cx);
+    }
+
+    fn chat_prompt(&self, cx: &App) -> Option<String> {
+        let TabKind::Chat(chat) = &self.tabs[self.agent_ix(Who::Main)?].kind else { return None };
+        chat.read(cx).thread.entries.iter().rev().find_map(|e| match e {
+            crate::acp::thread::Entry::User { text } => Some(text.clone()),
+            _ => None,
+        })
+    }
+
+    /// A question's agent was given a prompt: what it shows is of that, not of the task's agent's turn.
+    pub fn question_turn_begins(&mut self, n: u32, asked: Option<&str>, at: Option<u64>) {
+        self.question_turns.insert(n, Turn::new(asked, at));
+    }
+
+    /// In front of a pane of the task in view: looked at.
+    fn kept_in_sight(&self, kept: &Kept, cx: &App) -> bool {
+        self.visible && self.tabs.iter().any(|tab| self.is_shown(tab.id) && self.shows_kept(tab, kept, cx))
+    }
+
+    /// Those looked at now are new no longer.
+    pub(super) fn see_kept(&mut self, cx: &mut Context<Self>) {
+        let seen: Vec<usize> = self.kept.iter().enumerate().filter(|(_, k)| k.fresh && self.kept_in_sight(k, cx)).map(|(at, _)| at).collect();
+        if seen.is_empty() {
+            return;
+        }
+        for at in seen {
+            self.kept[at].fresh = false;
         }
         cx.emit(TaskEvent::Kept);
         cx.notify();
@@ -124,8 +281,8 @@ impl TaskView {
         if let TabKind::Child(view) = &tab.kind {
             return FrontRow::Child(child_key(view.read(cx).id()));
         }
-        match self.kept.iter().position(|k| self.shows_kept(tab, k, cx)) {
-            Some(at) => FrontRow::Kept(at),
+        match self.kept_listed().find(|(_, k)| self.shows_kept(tab, k, cx)) {
+            Some((at, _)) => FrontRow::Kept(at),
             None => FrontRow::Own,
         }
     }
@@ -147,15 +304,9 @@ impl TaskView {
             cx.spawn_in(window, async move |this, cx| {
                 let gone = cx.background_spawn(async move { matches!(crate::hostfs::stat(&look), Err(e) if e.kind() == std::io::ErrorKind::NotFound) }).await;
                 let _ = this.update_in(cx, |this, window, cx| {
-                    // There again (made anew, or a folder the check does not see): no longer marked.
-                    if !gone && this.kept_gone.remove(&path) {
-                        cx.notify();
-                    }
                     if gone {
-                        this.kept_gone.insert(path.clone());
-                        let note = format!("{path} is no longer there: deleted or moved. Remove it from the sidebar from its menu.");
-                        window.push_notification(Notification::warning(note), cx);
-                        return cx.notify();
+                        window.push_notification(Notification::warning(format!("{path} is no longer there: deleted or moved.")), cx);
+                        return this.check_kept(cx);
                     }
                     this.open_file_as(file, 0, 0, OpenAs::Kept, window, cx);
                 });
@@ -174,9 +325,6 @@ impl TaskView {
     }
 
     pub fn kept_state(&self, kept: &Kept, cx: &App) -> KeptState {
-        if kept.path.as_ref().is_some_and(|p| self.kept_gone.contains(p)) {
-            return KeptState::Gone;
-        }
         let Some(ix) = self.kept_tab(kept, cx) else { return KeptState::Quiet };
         let TabKind::File(file) = &self.tabs[ix].kind else { return KeptState::Quiet };
         let file = file.read(cx);
@@ -198,31 +346,40 @@ impl TaskView {
         matches!(self.tabs[ix].kind, TabKind::Browser(_)).then(|| self.tab_icon(&self.tabs[ix], cx)).flatten()
     }
 
+    fn kept_paths(&self) -> Vec<String> {
+        self.kept.iter().filter_map(|k| k.path.clone()).collect()
+    }
+
     /// Which kept files are no longer there, read off the UI thread: at the
-    /// start, when one is kept, and when the task's files come or go.
+    /// start, when one is kept, when the task's files come or go (git does
+    /// not tell of the results folder's) and when it comes into view.
     pub(super) fn check_kept(&mut self, cx: &mut Context<Self>) {
-        let paths: Vec<String> = self.kept.iter().filter_map(|k| k.path.clone()).collect();
+        let paths = self.kept_paths();
         if paths.is_empty() {
-            if !self.kept_gone.is_empty() {
-                self.kept_gone.clear();
-                cx.notify();
-            }
             return;
         }
         let root = self.root.clone();
         self._kept_check = cx.spawn(async move |this, cx| {
-            let gone: HashSet<String> = cx
-                .background_spawn(async move {
-                    paths.into_iter().filter(|p| matches!(crate::hostfs::stat(&root.join(p)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)).collect()
-                })
-                .await;
+            let seen = cx.background_spawn(async move { look(&root, paths) }).await;
             let _ = this.update(cx, |this, cx| {
-                if this.kept_gone != gone {
-                    this.kept_gone = gone;
-                    cx.notify();
+                if this.mark_gone(&seen) {
+                    this.kept_changed(cx);
                 }
             });
         });
+    }
+
+    /// One whose file went has no row, and has it again if the file is back
+    /// (Undo, another branch). Whether any changed.
+    fn mark_gone(&mut self, seen: &HashMap<String, Option<u64>>) -> bool {
+        let mut changed = false;
+        for kept in &mut self.kept {
+            if let Some(at) = kept.path.as_ref().and_then(|p| seen.get(p)) {
+                changed |= kept.gone != at.is_none();
+                kept.gone = at.is_none();
+            }
+        }
+        changed
     }
 }
 
@@ -279,24 +436,43 @@ fn presented(root: &std::path::Path, given: &str) -> Result<(String, Option<Stri
 impl TaskView {
     /// Files an agent presents (`present_files`): kept under the task in the
     /// sidebar, the first opened when the user looks at the task.
-    pub fn mcp_present(&mut self, paths: Vec<String>, in_view: bool, answer: async_channel::Sender<crate::mcp::Answer>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn mcp_present(&mut self, paths: Vec<String>, who: Who, in_view: bool, answer: async_channel::Sender<crate::mcp::Answer>, window: &mut Window, cx: &mut Context<Self>) {
         if paths.is_empty() {
             let _ = answer.try_send(crate::mcp::Answer::error("No paths given."));
             return;
         }
         let root = self.root.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let placed: Vec<Result<(String, Option<String>), String>> = cx.background_spawn(async move { paths.iter().map(|p| presented(&root, p)).collect() }).await;
+            let (placed, seen) = cx
+                .background_spawn(async move {
+                    let placed: Vec<Result<(String, Option<String>), String>> = paths.iter().map(|p| presented(&root, p)).collect();
+                    let seen = look(&root, placed.iter().flatten().map(|(rel, _)| rel.clone()));
+                    (placed, seen)
+                })
+                .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let mut told = Vec::new();
                 let mut first = None;
+                let turn = match who {
+                    Who::Main => this.turn.get_or_insert_with(|| Turn::new(None, None)).clone(),
+                    Who::Question(n) => this.question_turns.entry(n).or_insert_with(|| Turn::new(None, None)).clone(),
+                };
                 for place in &placed {
                     match place {
                         Ok((rel, copied)) => {
-                            let kept = Kept { path: Some(rel.clone()), ..Default::default() };
-                            match this.kept.iter_mut().find(|k| same(k, &kept)) {
-                                // Found before, shown now: a row of its own.
-                                Some(k) => k.found = false,
+                            let mut kept = Kept { path: Some(rel.clone()), ..Default::default() };
+                            let before = this.kept.iter().position(|k| same(k, &kept));
+                            if let Some(at) = before {
+                                kept = this.kept[at].clone();
+                                // The user's own as builds of before kept it: that it is shown does not make it a result.
+                                kept.pinned |= !kept.made();
+                            }
+                            (kept.shown, kept.found, kept.hidden, kept.gone) = (true, false, false, false);
+                            kept.fresh = !this.kept_in_sight(&kept, cx);
+                            kept.at = seen.get(rel).copied().flatten().unwrap_or(kept.at);
+                            turn.takes(&mut kept);
+                            match before {
+                                Some(at) => this.kept[at] = kept.clone(),
                                 None => this.kept.push(kept.clone()),
                             }
                             first.get_or_insert(kept);
@@ -310,11 +486,10 @@ impl TaskView {
                 }
                 if let Some(first) = first.clone() {
                     this.check_kept(cx);
-                    cx.emit(TaskEvent::Kept);
+                    this.kept_changed(cx);
                     if in_view {
                         this.show_kept(&first, window, cx);
                     }
-                    cx.notify();
                 }
                 let text = format!("{} under the task in ideae's sidebar:\n{}", if first.is_some() { "Shown to the user" } else { "Nothing shown" }, told.join("\n"));
                 let _ = answer.try_send(if first.is_some() { crate::mcp::Answer::ok(text) } else { crate::mcp::Answer::error(text) });
@@ -324,15 +499,20 @@ impl TaskView {
     }
 }
 
-/// Results found, the latest this many at most: the older leave the list (their files stay).
+/// Results found, the latest this many at most (as [`arrange`] has them):
+/// the older leave the list, their files stay. As many with no row (taken away, their file gone) are remembered.
 const FOUND_MOST: usize = 50;
 
 fn cap_found(kept: &mut Vec<Kept>) {
-    let mut over = kept.iter().filter(|k| k.found).count().saturating_sub(FOUND_MOST);
+    let (mut listed, mut hidden) = (0, 0);
     kept.retain(|k| {
-        let drop = over > 0 && k.found;
-        over -= usize::from(drop);
-        !drop
+        let n = match (k.is_result(), k.is_listed()) {
+            (true, false) => &mut hidden,
+            (true, true) if k.found => &mut listed,
+            _ => return true,
+        };
+        *n += 1;
+        *n <= FOUND_MOST
     });
 }
 
@@ -342,6 +522,15 @@ fn is_plan_file(rel: &str) -> bool {
         .and_then(|r| r.strip_prefix("/plan-"))
         .and_then(|r| r.strip_suffix(".md"))
         .is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// How much the clock of `root`'s machine is ahead of this one's, in seconds. Not for the UI thread.
+fn clock_ahead(root: &std::path::Path) -> i64 {
+    if !crate::hosts::is_remote(root) {
+        return 0;
+    }
+    let told = crate::hostfs::run(root, "date", &["+%s"], &[], None).ok().and_then(|out| String::from_utf8_lossy(&out.stdout).trim().parse::<i64>().ok());
+    told.map_or(0, |there| there - ideae_core::cut::now() as i64)
 }
 
 /// What of `.ideae/out/` changed since `since` (seconds since the epoch):
@@ -385,33 +574,62 @@ fn new_results(root: &std::path::Path, since: u64) -> Vec<String> {
 
 impl TaskView {
     /// At the end of a turn, what the agent put in `.ideae/out/` since the
-    /// last is shown under the task, as `present_files` would (it may not
-    /// have called it), without opening it.
+    /// last is listed with its results, as `present_files` would (it may not
+    /// have called it), without opening it; those it changed again are of
+    /// this turn now.
     pub fn pick_up_results(&mut self, cx: &mut Context<Self>) {
         let (root, since) = (self.root.clone(), self.results_since);
         self.results_since = ideae_core::cut::now();
+        // It stays the last: an agent that goes on by itself goes on with it.
+        let turn = self.turn.get_or_insert_with(|| Turn::new(None, None));
+        // Changed since its agent went to work: what the user saved before that is not its doing.
+        let worked = turn.since.take().unwrap_or(since);
+        let turn = turn.clone();
+        let paths = self.kept_paths();
         cx.spawn(async move |this, cx| {
-            let found = cx.background_spawn(async move { new_results(&root, since) }).await;
-            if found.is_empty() {
-                return;
-            }
+            let (found, seen, worked) = cx
+                .background_spawn(async move {
+                    let found = new_results(&root, since);
+                    let seen = look(&root, paths.into_iter().chain(found.iter().cloned()));
+                    (found, seen, worked.saturating_add_signed(clock_ahead(&root)))
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
-                let mut added = false;
+                let mut changed = this.mark_gone(&seen);
+                for at in 0..this.kept.len() {
+                    let k = &this.kept[at];
+                    let Some(Some(now)) = k.path.as_ref().and_then(|p| seen.get(p)).copied() else { continue };
+                    if now == k.at {
+                        continue;
+                    }
+                    let again = k.made() && !k.hidden && now / 1000 >= worked;
+                    let fresh = again && (k.fresh || !this.kept_in_sight(k, cx));
+                    let k = &mut this.kept[at];
+                    k.at = now;
+                    if again {
+                        k.fresh = fresh;
+                        turn.takes(k);
+                    }
+                    changed = true;
+                }
                 // The approved plans the app keeps there are the Plan panel's.
                 let plans: Vec<&str> = std::iter::once(this.steps.file.as_str()).chain(this.steps.past.iter().map(|p| p.file.as_str())).filter(|f| !f.is_empty()).collect();
                 let found: Vec<String> = found.into_iter().filter(|rel| !plans.contains(&rel.as_str()) && !is_plan_file(rel)).collect();
                 for rel in found {
-                    let kept = Kept { path: Some(rel), found: true, ..Default::default() };
-                    if !this.is_kept(&kept) {
-                        this.kept.push(kept);
-                        added = true;
+                    let Some(Some(at)) = seen.get(&rel).copied() else { continue };
+                    let mut kept = Kept { path: Some(rel), found: true, at, ..Default::default() };
+                    if this.kept.iter().any(|k| same(k, &kept)) {
+                        continue;
                     }
+                    kept.fresh = !this.kept_in_sight(&kept, cx);
+                    turn.takes(&mut kept);
+                    this.kept.push(kept);
+                    changed = true;
                 }
-                cap_found(&mut this.kept);
-                if added {
-                    this.check_kept(cx);
-                    cx.emit(TaskEvent::Kept);
-                    cx.notify();
+                if changed {
+                    arrange(&mut this.kept);
+                    cap_found(&mut this.kept);
+                    this.kept_changed(cx);
                 }
             });
         })
@@ -473,12 +691,50 @@ mod tests {
     /// Found results are the latest few; those kept or shown stay whatever their number.
     #[test]
     fn found_results_are_the_latest() {
-        let file = |n: usize, found: bool| Kept { path: Some(format!(".ideae/out/{n}.png")), found, ..Default::default() };
+        let file = |n: usize, found: bool| Kept { path: Some(format!(".ideae/out/{n}.png")), found, shown: !found, at: n as u64, ..Default::default() };
         let mut kept: Vec<Kept> = (0..super::FOUND_MOST + 5).map(|n| file(n, n != 2)).collect();
+        super::arrange(&mut kept);
         super::cap_found(&mut kept);
         assert_eq!(kept.iter().filter(|k| k.found).count(), super::FOUND_MOST);
-        assert!(kept.contains(&file(2, false)), "one kept by hand stays");
+        assert!(kept.contains(&file(2, false)), "one shown stays");
         assert!(!kept.contains(&file(0, true)) && kept.contains(&file(super::FOUND_MOST + 4, true)), "the oldest go");
+    }
+
+    /// The user's own stay above, as they were kept; results go by turn, those shown first, the last changed first.
+    #[test]
+    fn results_are_listed_after_the_user_s_own_the_last_turn_first() {
+        let result = |name: &str, turn: u64, shown: bool, at: u64| Kept { path: Some(format!(".ideae/out/{name}")), shown, found: !shown, turn, at, ..Default::default() };
+        let own = |name: &str| Kept { path: Some(name.into()), ..Default::default() };
+        let mut kept = vec![result("old", 1, true, 9), own("z.sql"), result("scrap", 2, false, 8), result("a", 2, true, 3), result("b", 2, true, 5), Kept { pinned: true, ..result("plan", 1, true, 1) }];
+        super::arrange(&mut kept);
+        assert_eq!(kept.iter().map(Kept::name).collect::<Vec<_>>(), ["z.sql", "plan", "b", "a", "scrap", "old"]);
+    }
+
+    /// A × takes the user's own away, gives a pinned result back to the others, and a result is not listed again.
+    #[test]
+    fn taking_away_depends_on_whose_it_is() {
+        let own = Kept { path: Some("a.sql".into()), pinned: true, ..Default::default() };
+        let result = Kept { path: Some(".ideae/out/r.md".into()), found: true, pinned: true, ..Default::default() };
+        let mut kept = vec![own.clone(), result.clone()];
+        super::take_away(&mut kept, &own);
+        assert_eq!(kept, [result.clone()]);
+        super::take_away(&mut kept, &result);
+        assert!(kept[0].is_result() && !kept[0].hidden);
+        super::take_away(&mut kept, &result);
+        assert!(kept[0].hidden);
+    }
+
+    /// Changed again, a result is of the new turn, and says which it was changed in before.
+    #[test]
+    fn a_result_is_of_the_last_turn_that_changed_it() {
+        let mut k = Kept::default();
+        for at in 1..=super::PAST_MOST as u64 + 3 {
+            let turn = super::Turn::new(Some("Compare the players\nand more"), Some(at));
+            turn.takes(&mut k);
+            turn.takes(&mut k);
+        }
+        assert_eq!((k.turn, k.past.len(), k.past.last().copied()), (13, super::PAST_MOST, Some(12)));
+        assert!(k.asked.starts_with("Compare the players"));
     }
 
     /// The app's own approved plans are the Plan panel's: not found as results.
