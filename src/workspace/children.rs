@@ -9,7 +9,7 @@ use super::*;
 use crate::task::Who;
 use ideae_core::children::Reader;
 use ideae_core::children::{Child, Spent};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 /// How long an agent that waited for its subagents is given to take up
@@ -80,15 +80,17 @@ pub struct ChildRow {
     pub usd: f64,
     /// Tokens in its context, and how many fit, where its agent says.
     pub context: Option<(u64, u64)>,
+    /// Its hooks told of it: over as they say, not as its transcript's turn reads.
+    pub heard: bool,
 }
 
 impl ChildRow {
     fn new(who: Who, id: &str) -> Self {
-        ChildRow::of(who, Child { id: id.to_string(), started: state::now(), ..Default::default() }, ChildState::Running)
+        ChildRow { heard: true, ..ChildRow::of(who, Child { id: id.to_string(), started: state::now(), ..Default::default() }, ChildState::Running) }
     }
 
     fn of(who: Who, child: Child, state: ChildState) -> Self {
-        ChildRow { who, child, state, doing: None, said: None, ended: 0, files: Vec::new(), spent: BTreeMap::new(), by_token: false, usd: 0., context: None }
+        ChildRow { who, child, state, doing: None, said: None, ended: 0, files: Vec::new(), spent: BTreeMap::new(), by_token: false, usd: 0., context: None, heard: false }
     }
 
     /// A subagent known by its files alone (its worktree's): ended when
@@ -166,6 +168,7 @@ impl Workspace {
         if entry.live.view.is_none() || entry.live.children_gone.contains(&id) {
             return;
         }
+        entry.live.children_ended.remove(&id);
         // An agent of the harness's own: of no kind, never started (after a turn, Claude Code tells a
         // SubagentStop of one). One known goes on, whatever its later events leave out.
         if event.sub.kind.is_none() && !entry.live.children.iter().any(|r| r.child.id == id) {
@@ -206,6 +209,7 @@ impl Workspace {
             }
         };
         let row = &mut entry.live.children[at];
+        row.heard = true;
         if row.child.kind.is_none() {
             row.child.kind = event.sub.kind.clone();
         }
@@ -309,8 +313,10 @@ impl Workspace {
                             entry.live.children.last_mut().expect("pushed")
                         }
                     };
+                    // Told of now: over as its hooks say. One over by its transcript's turn alone is at work after all.
+                    let by_turn = !std::mem::replace(&mut row.heard, true) && row.state == ChildState::Done && !row.child.finished;
                     // Its stop may have come first (each hook is a process of its own): not at work again.
-                    if row.state != ChildState::Done && row.state != ChildState::Interrupted {
+                    if by_turn || (row.state != ChildState::Done && row.state != ChildState::Interrupted) {
                         row.state = ChildState::Running;
                     }
                     row.child.background = true;
@@ -345,6 +351,9 @@ impl Workspace {
                     let before = entry.live.children.len();
                     if entry.live.children_gone.len() > 1000 {
                         entry.live.children_gone.clear();
+                    }
+                    if entry.live.children_ended.len() > 1000 {
+                        entry.live.children_ended.clear();
                     }
                     let gone = &mut entry.live.children_gone;
                     entry.live.children.retain(|r| {
@@ -428,7 +437,7 @@ impl Workspace {
         let mut readers = std::mem::take(&mut entry.live.child_readers);
         // Those its hooks told of, with their transcripts (OpenCode's are listed nowhere else).
         let told: Vec<(String, PathBuf)> = entry.live.children.iter().filter(|r| !r.child.transcript.as_os_str().is_empty()).map(|r| (r.child.id.clone(), r.child.transcript.clone())).collect();
-        let gone = entry.live.children_gone.clone();
+        let gone: HashSet<String> = entry.live.children_gone.union(&entry.live.children_ended).cloned().collect();
         let read = cx.background_spawn(async move {
             let found = if remote { Vec::new() } else { read_children(&root, &sessions) };
             // Read on: those listed, and one that may be at work and would be (children_found keeps no other).
@@ -476,9 +485,17 @@ impl Workspace {
                     row.by_token = by_token;
                 }
                 // One not heard of: at work for an agent at work (its hooks
-                // came before ideae listened, or there are none).
-                None if !child.finished && live.contains(&who) && !entry.live.children_gone.contains(&child.id) => {
-                    entry.live.children.push(ChildRow { by_token, ..ChildRow::of(who, child, ChildState::Running) });
+                // came before ideae listened, or there are none), unless its
+                // transcript ends its turn.
+                None if !child.finished && live.contains(&who) && !entry.live.children_gone.contains(&child.id) && !entry.live.children_ended.contains(&child.id) => {
+                    match readers.get(&child.id) {
+                        Some(r) if r.turn_ended => {
+                            entry.live.children_ended.insert(child.id);
+                        }
+                        // Not read by this scan (its agent at work since it began): left to the next.
+                        None if !child.transcript.as_os_str().is_empty() => {}
+                        _ => entry.live.children.push(ChildRow { by_token, ..ChildRow::of(who, child, ChildState::Running) }),
+                    }
                 }
                 None => {}
             }
@@ -495,8 +512,9 @@ impl Workspace {
             if row.state == ChildState::Running && row.doing.is_none() {
                 row.doing.clone_from(&reader.doing);
             }
-            // Its turn over, as its transcript says (Codex, OpenCode), where no hook told.
-            if row.state == ChildState::Running && reader.over == Some(true) {
+            // Its turn over, as its transcript says (Codex, OpenCode) where no hook told; Claude Code's turn, of one its
+            // hooks never told of.
+            if row.state == ChildState::Running && (reader.over == Some(true) || (!row.heard && reader.turn_ended)) {
                 row.state = ChildState::Done;
                 row.ended = if row.child.last > 0 { row.child.last } else { state::now() };
                 row.doing = None;

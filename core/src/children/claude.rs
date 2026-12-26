@@ -68,12 +68,15 @@ const WRITE_KEPT: usize = 20_000;
 
 /// One line of a Claude Code transcript.
 pub(super) fn line(r: &mut Reader, v: &Value, ops: &mut Vec<Op>) {
+    // Claude Code's word to it (an answer cut off to go on with, a task's end told) makes it go on.
     if v["isMeta"] == true {
+        r.turn_ended = false;
         return;
     }
     let content = &v["message"]["content"];
     match v["type"].as_str() {
         Some("user") => {
+            r.turn_ended = false;
             if let Some(text) = content.as_str() {
                 r.user(text, ops);
             }
@@ -86,11 +89,17 @@ pub(super) fn line(r: &mut Reader, v: &Value, ops: &mut Vec<Op>) {
                             Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
                             _ => String::new(),
                         };
-                        r.answered(block["tool_use_id"].as_str().unwrap_or_default(), block["is_error"] != true, &text, ops);
+                        let (id, ok) = (block["tool_use_id"].as_str().unwrap_or_default(), block["is_error"] != true);
+                        // Its handback taken: its turn over.
+                        r.turn_ended |= ok && r.handback.as_deref() == Some(id);
+                        r.answered(id, ok, &text, ops);
                     }
                     _ => {}
                 }
             }
+            // Stopped by you: its turn over, though no answer ends it.
+            let mut texts = content.as_str().into_iter().chain(content.as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()));
+            r.turn_ended |= texts.any(|text| text.starts_with("[Request interrupted by user"));
         }
         Some("assistant") => {
             if let Some(model) = v["message"]["model"].as_str().filter(|m| !m.starts_with('<')) {
@@ -102,6 +111,7 @@ pub(super) fn line(r: &mut Reader, v: &Value, ops: &mut Vec<Op>) {
                     r.spent.entry(model).or_default().add(&more);
                 }
             }
+            let mut said = false;
             for block in content.as_array().into_iter().flatten() {
                 match block["type"].as_str() {
                     Some("text") => r.said(block["text"].as_str().unwrap_or_default(), ops),
@@ -109,6 +119,11 @@ pub(super) fn line(r: &mut Reader, v: &Value, ops: &mut Vec<Op>) {
                     Some("tool_use") => called(r, block, ops),
                     _ => {}
                 }
+                said |= block["type"] != "thinking";
+            }
+            // Its thinking alone comes before the words of the same answer.
+            if let Some(stop) = v["message"]["stop_reason"].as_str().filter(|_| said) {
+                r.turn_ended = matches!(stop, "end_turn" | "stop_sequence");
             }
         }
         _ => {}
@@ -121,6 +136,7 @@ fn called(r: &mut Reader, block: &Value, ops: &mut Vec<Op>) {
     // Its report to the agent that started it: what it said, not a tool.
     if name == "SubagentHandback" {
         r.said(input["message"].as_str().unwrap_or_default(), ops);
+        (r.handback, r.turn_ended) = (block["id"].as_str().map(str::to_string), false);
         return;
     }
     let title = crate::hook::activity(&json!({ "tool_name": name, "tool_input": input })).unwrap_or_else(|| name.to_string());
@@ -239,6 +255,45 @@ mod tests {
         assert_eq!((run.status.as_str(), run.output.as_str()), ("failed", "$ cargo test\n1 failed"));
         assert!(matches!(thread.entries.last(), Some(Entry::Agent { text }) if text == "The form is in src/form.rs."));
         assert_eq!(reader.doing, None);
+    }
+
+    #[test]
+    fn an_answer_that_ends_its_turn_ends_it() {
+        let call = |id: &str, name: &str| json!({"type":"assistant","message":{"stop_reason":null,"content":[{"type":"tool_use","id":id,"name":name,"input":{}}]}});
+        let result = |id: &str, error: bool| json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"content":"x","is_error":error}]}});
+        let answer = |kind: &str, stop: &str| json!({"type":"assistant","message":{"stop_reason":stop,"content":[{"type":kind,"text":"No findings","thinking":""}]}});
+        let lines = [
+            (json!({"type":"user","message":{"content":"Review it"}}), false),
+            (call("t1", "Bash"), false),
+            (result("t1", false), false),
+            // Its thinking, written before the words of the same answer, ends nothing; its words do.
+            (answer("thinking", "end_turn"), false),
+            (answer("text", "end_turn"), true),
+            // Claude Code's word to go on (an answer cut off), and an answer that ends the turn again.
+            (json!({"type":"user","isMeta":true,"message":{"content":"Your response above was cut off"}}), false),
+            (answer("text", "stop_sequence"), true),
+            // What is not of its turn changes nothing; a message sent to it later, at work again.
+            (json!({"type":"api-request","params":{}}), true),
+            (json!({"type":"attachment","attachment":{}}), true),
+            (json!({"type":"user","message":{"content":"And the tests?"}}), false),
+            // Its handback, of no stop_reason: over once its result is read, not when it failed.
+            (call("h1", "SubagentHandback"), false),
+            (result("h1", true), false),
+            (call("h2", "SubagentHandback"), false),
+            (result("h2", false), true),
+            // Stopped by you, at an answer or at a call.
+            (json!({"type":"user","message":{"content":"Go on"}}), false),
+            (json!({"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}), true),
+            (json!({"type":"user","message":{"content":"Build it"}}), false),
+            (call("t2", "Bash"), false),
+            (json!({"type":"user","message":{"content":"[Request interrupted by user for tool use]"}}), true),
+        ];
+        let mut reader = Reader::default();
+        for (v, ended) in lines {
+            reader.feed(line(v.clone()).as_bytes());
+            assert_eq!(reader.turn_ended, ended, "after {v}");
+        }
+        assert_eq!(reader.over, None, "over as its hooks or meta file say");
     }
 
     #[test]
