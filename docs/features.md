@@ -764,6 +764,12 @@ all: what is removed stays under `refs/ideae/variants` for two weeks.
   sortable table) are shown as text, drawn, or side by side (Ctrl+Shift+V),
   the drawing following what you type; diagrams and `currentColor` icons
   take the theme's colors. An HTML file opens in a Web tab.
+- A picture opens whole in its tab (Fit). The mouse wheel zooms around the
+  pointer, two clicks go to its own size there and back, and one larger than
+  its room is dragged about; Shift+wheel goes sideways, a touchpad's two
+  fingers move it and zoom with Ctrl (under X11, which tells no touchpad
+  from a wheel, they zoom). Its background can be the theme's, a
+  checkerboard, light or dark.
 
 ## The side
 
@@ -1033,7 +1039,9 @@ itself closes when the next one starts.
   kept in the repository's git config.
 - Stash, and the stashes listed to look into, bring back or drop.
 - A changed image shows in diffs as it was and as it is, an SVG above its
-  text; any other binary file with its size before and after.
+  text; any other binary file with its size before and after. A click on
+  either looks at it closer, zoomed as in a picture's tab, Before and After
+  in the same place.
 
 ## Terminals and browser tabs
 

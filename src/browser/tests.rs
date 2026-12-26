@@ -247,6 +247,107 @@ fn a_frame_is_as_wide_as_the_page_s_place_whatever_its_pixels() {
     assert_eq!(frame_drawn(500., (1246., 1036.)).1.round(), 416.);
 }
 
+/// As headless Chrome sent them, by hand: the page made 700×1000 from
+/// 1150×430, then given a phone's size by another client.
+#[core::prelude::v1::test]
+fn a_page_sized_by_another_is_shown_whole() {
+    assert!(!in_shape((700., 262.), (700, 1000)), "cut out of the page's size of before");
+    for (pixels, page) in [((700., 1000.), (700, 1000)), ((199., 430.), (390, 844)), ((680., 430.), (780, 493)), ((1869., 1036.), (934, 518)), ((50., 50.), (0, 0))] {
+        assert!(in_shape(pixels, page), "{pixels:?} of {page:?}");
+    }
+    let mut asked = vec![(1150, 430), (900, 700), (700, 1000)];
+    assert_eq!(whose_size(&mut asked, (1150, 430)), None, "of before, on its way out");
+    assert_eq!(whose_size(&mut asked, (700, 1000)), None);
+    assert_eq!(asked, [(700, 1000)]);
+    assert_eq!(whose_size(&mut asked, (390, 844)), Some((390, 844)));
+    // There and back: the one between is still on its way after a frame of the first.
+    let mut back = vec![(700, 1000), (900, 700), (700, 1000)];
+    assert_eq!([(700, 1000), (900, 700), (700, 1000)].map(|page| whose_size(&mut back, page)), [None; 3]);
+    assert_eq!(back, [(700, 1000)]);
+    let area = size(px(1150.), px(430.));
+    let (w, _, factor, offset, _) = fit_all(area, Some((390, 844, false)), 1.);
+    let drawn = frame_drawn(w as f32 * factor, (199., 430.));
+    assert!(drawn.1 <= 431. && offset > 400., "{drawn:?} at {offset}");
+}
+
+mod sized {
+    // The macro below writes `#[test]`, which gpui's own name would take.
+    use core::prelude::v1::test;
+    use super::*;
+
+    /// Another client of a page that stands still (an agent's Playwright) gives
+    /// it a phone's size: the tab shows all of it, and has its own size back
+    /// once that client leaves. Needs Chrome:
+    /// `cargo test -- --ignored a_page_another_sizes_is_whole_and_its_own_again`.
+    #[gpui_kit::test]
+    #[ignore]
+    fn a_page_another_sizes_is_whole_and_its_own_again(cx: &mut gpui_kit::TestAppContext) {
+        if no_chrome() {
+            return;
+        }
+        let _one = ONE_CHROME.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("ideae-sized-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let owner = Owner::Task(root.clone());
+        let _quit = Quit(owner.clone());
+        let (handle, view) = {
+            let (owner, made) = (owner.clone(), std::rc::Rc::new(std::cell::RefCell::new(None)));
+            let kept = made.clone();
+            let handle = crate::testing::open_window(cx, move |cx| {
+                let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(600.)) };
+                let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+                gpui_kit::open_window(options, cx, move |window, cx| {
+                    let view = cx.new(|cx| BrowserView::new(Source::Url("data:text/html,<h1>Still</h1>".into()), owner, window, cx));
+                    view.update(cx, |v, cx| v.set_visible(true, cx));
+                    *kept.borrow_mut() = Some(view.clone());
+                    view
+                })
+            })
+            .0;
+            let view = made.borrow_mut().take().unwrap();
+            (handle, view)
+        };
+        let until = |cx: &mut gpui_kit::TestAppContext, what: &str, done: &dyn Fn(&BrowserView) -> bool| {
+            let started = Instant::now();
+            loop {
+                cx.run_until_parked();
+                cx.update_window(handle, |_, window, cx| gpui_kit::test::TestWindowExt::render_frame(window, cx)).unwrap();
+                if view.read_with(cx, |v, _| done(v)) {
+                    return;
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "{what}: {:?}, asked {:?}", view.read_with(cx, |v, _| v.other_size), view.read_with(cx, |v, _| v.asked.borrow().clone()));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        until(cx, "a frame at the tab's size", &|v| v.frame.is_some() && v.asked.borrow().len() == 1 && v.other_size.is_none());
+        let (target, own) = view.read_with(cx, |v, _| (v.target.clone().unwrap(), *v.asked.borrow().last().unwrap()));
+        let chrome = slot(&owner).chrome.lock().unwrap().clone().unwrap();
+        let mut other = connect(&chrome).unwrap();
+        drop(chrome);
+        let session = other.call("Target.attachToTarget", json!({ "targetId": target, "flatten": true }), &mut Vec::new()).unwrap();
+        other.session = session["sessionId"].as_str().map(str::to_string);
+        other.call("Emulation.setDeviceMetricsOverride", json!({ "width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": false }), &mut Vec::new()).unwrap();
+        until(cx, "another's size", &|v| v.other_size == Some((390, 844)));
+        view.read_with(cx, |v, _| {
+            let (area, pixels) = (v.bounds.get().size, v.frame.as_ref().unwrap().size(0));
+            let (factor, offset) = v.layout.get();
+            let drawn = frame_drawn(390. * factor, (pixels.width.0 as f32, pixels.height.0 as f32));
+            assert!(drawn.1 <= f32::from(area.height) + 2. && offset > 0., "all of it in the tab: {drawn:?} at {offset} in {area:?}");
+        });
+        drop(other);
+        until(cx, "its own size again", &|v| v.other_size.is_none());
+        let out = view.read_with(cx, |v, _| v.out.clone());
+        let started = Instant::now();
+        while call(&out, "Runtime.evaluate", json!({ "expression": "innerWidth + 'x' + innerHeight", "returnByValue": true })).is_none_or(|r| r["result"]["value"] != json!(format!("{}x{}", own.0, own.1))) {
+            assert!(started.elapsed() < Duration::from_secs(5), "the page told the tab's size again");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 /// On a screen of two pixels to one the frames of a page's stream have
 /// two to one as well, like the picture taken when it rests: with one
 /// they were drawn stretched, and the page was soft whenever it moved.
@@ -277,7 +378,7 @@ fn a_stream_has_the_screen_s_pixels() {
     let stream = loop {
         call(&out, "Runtime.evaluate", json!({ "expression": "document.body.style.background = '#' + Math.floor(Math.random() * 900 + 100)" }));
         match kept.try_recv() {
-            Ok(In::Frame(bytes, _)) if size(&bytes, image::ImageFormat::Jpeg) != Some((800, 600)) || began.elapsed() > Duration::from_secs(3) => break size(&bytes, image::ImageFormat::Jpeg),
+            Ok(In::Frame(bytes, ..)) if size(&bytes, image::ImageFormat::Jpeg) != Some((800, 600)) || began.elapsed() > Duration::from_secs(3) => break size(&bytes, image::ImageFormat::Jpeg),
             _ => assert!(began.elapsed() < Duration::from_secs(10), "a frame comes"),
         }
         std::thread::sleep(Duration::from_millis(30));
@@ -643,7 +744,7 @@ fn a_user_browser_has_no_port() {
     wait(&one_rx, "the first title", &mut |m| matches!(m, In::Title(t) if t == "One"));
     wait(&two_rx, "the second title", &mut |m| matches!(m, In::Title(t) if t == "Two"));
     let _ = two.send(Out::Resize(640, 480, 1., false, None, String::new()));
-    let In::Frame(frame, _) = wait(&two_rx, "a frame", &mut |m| matches!(m, In::Frame(bytes, _) if !bytes.is_empty())) else { unreachable!() };
+    let In::Frame(frame, ..) = wait(&two_rx, "a frame", &mut |m| matches!(m, In::Frame(bytes, ..) if !bytes.is_empty())) else { unreachable!() };
     assert!(image::load_from_memory(&frame).is_ok());
 
     let said = call(&one, "Runtime.evaluate", json!({ "expression": "navigator.userAgent + ' ' + navigator.webdriver", "returnByValue": true })).unwrap();

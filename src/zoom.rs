@@ -154,6 +154,15 @@ pub fn steps(delta: &ScrollDelta, cx: &mut App) -> f32 {
     }
 }
 
+/// The same for a size that is not in whole points: a touchpad's as they come, none kept back.
+pub fn smooth_steps(delta: &ScrollDelta) -> f32 {
+    match delta {
+        // A notch is three lines, and two steps.
+        ScrollDelta::Lines(lines) => (lines.y / 1.5).clamp(-4., 4.),
+        ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / PIXELS_PER_STEP,
+    }
+}
+
 /// An overlay for a `relative()` parent: takes Ctrl+wheel over the parent's
 /// bounds before the views inside scroll with it, and zooms `kind`. It has no
 /// hitbox, so the mouse still reaches what is under it.

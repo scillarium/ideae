@@ -6,14 +6,17 @@
 //! off the UI thread and kept a while; a side git has no blob of (a file not
 //! staged) is the file in the worktree.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use crate::picture::Kept;
+use crate::picture::{Kept, PictureView};
 
-use gpui_kit::{AnyElement, App, AppContext as _, InteractiveElement as _, TestSupportExt as _, Image, ImageFormat, ImageSource, IntoElement, ObjectFit, ParentElement, SharedString, Styled, StyledImage as _, Window, div, img, px};
-use gpui_kit::component::{ActiveTheme, diff::DiffFile, h_flex, v_flex};
+use gpui_kit::prelude::{FluentBuilder as _, StatefulInteractiveElement as _};
+use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, Render, Task, WeakEntity, size, TestSupportExt as _, Image, ImageFormat, ImageSource, IntoElement, ObjectFit, ParentElement, SharedString, Styled, StyledImage as _, Window, div, img, px};
+use gpui_kit::component::{ActiveTheme, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, button::{Button, ButtonVariants as _}, diff::DiffFile, h_flex, tooltip::Tooltip, v_flex};
 
 /// What kind of image a file is, by its name: its name for people and its
 /// format. SVG is text, and its diff is too.
@@ -50,6 +53,14 @@ struct Picture {
     bytes: usize,
 }
 
+impl Picture {
+    /// Fit, an SVG grows to half the pixels it is drawn in, any other to its own size.
+    fn most(&self, name: &str) -> Option<gpui_kit::Size<gpui_kit::Pixels>> {
+        let pixels = self.image.size(0);
+        (name == "SVG").then(|| size(px(pixels.width.0 as f32 / 2.), px(pixels.height.0 as f32 / 2.)))
+    }
+}
+
 /// How a side is drawn: a picture's own format, or an SVG drawn here,
 /// sharp however small it is.
 #[derive(Clone)]
@@ -75,11 +86,14 @@ const KEPT_BYTES: usize = 32 << 20;
 /// An SVG's side is drawn this large on its longer side: twice the box it is
 /// shown in, less than 1 MB.
 const SVG_PIXELS: std::ops::RangeInclusive<f32> = 480.0..=480.0;
+/// And looked at closer: sharp when zoomed, 16 MB at most, gone with the dialog.
+const SVG_CLOSER: std::ops::RangeInclusive<f32> = 1024.0..=2048.0;
 /// Larger files are not drawn.
 const MOST_BYTES: u64 = 24 << 20;
 
 /// What a side is read from: a blob of the repository, and failing that a
 /// file of the worktree.
+#[derive(Clone)]
 struct Source {
     root: PathBuf,
     blob: Option<String>,
@@ -117,12 +131,12 @@ impl Source {
     }
 }
 
-fn picture(bytes: Vec<u8>, format: Format, dir: &Path, svg: gpui_kit::SvgRenderer) -> Option<Picture> {
+fn picture(bytes: Vec<u8>, format: Format, dir: &Path, pixels: std::ops::RangeInclusive<f32>, svg: gpui_kit::SvgRenderer) -> Option<Picture> {
     let len = bytes.len();
     let format = match format {
         Format::Image(format) => format,
         Format::Svg(ink) => {
-            let drawn = crate::task::rasterize_svg(&String::from_utf8_lossy(&bytes), dir, SVG_PIXELS, Some(&ink)).ok()?;
+            let drawn = crate::task::rasterize_svg(&String::from_utf8_lossy(&bytes), dir, pixels, Some(&ink)).ok()?;
             return Some(Picture { image: drawn.image, size: Some(drawn.size), bytes: len });
         }
     };
@@ -147,7 +161,7 @@ fn side(source: Source, format: Format, cx: &mut App) -> Slot {
         kept.reading(key.clone(), Slot::Loading);
     }
     let svg = cx.svg_renderer();
-    let read = cx.background_spawn(async move { source.read().and_then(|bytes| picture(bytes, format, &source.root, svg)) });
+    let read = cx.background_spawn(async move { source.read().and_then(|bytes| picture(bytes, format, &source.root, SVG_PIXELS, svg)) });
     cx.spawn(async move |cx| {
         let slot = read.await.map_or(Slot::Missing, Slot::Ready);
         let pixels = match &slot {
@@ -258,14 +272,23 @@ pub fn render(file: &DiffFile, split: bool, root: &Path, worktree: bool, window:
     let (old_blob, new_blob) = blobs(file.extended_headers());
     let status = file.status();
     use gpui_kit::component::diff::DiffFileStatus as S;
-    let before = (status != S::Added && old_blob.is_some()).then(|| side(Source { root: root.to_path_buf(), blob: old_blob, file: None }, format.clone(), cx));
-    let after = (status != S::Deleted).then(|| {
-        let modified = file.modified_path().map(|p| root.join(p.as_ref()));
-        side(Source { root: root.to_path_buf(), blob: new_blob, file: modified.filter(|_| worktree) }, format, cx)
+    let sources = [
+        (status != S::Added && old_blob.is_some()).then(|| Source { root: root.to_path_buf(), blob: old_blob, file: None }),
+        (status != S::Deleted).then(|| {
+            let modified = file.modified_path().map(|p| root.join(p.as_ref()));
+            Source { root: root.to_path_buf(), blob: new_blob, file: modified.filter(|_| worktree) }
+        }),
+    ];
+    let [before, after] = sources.clone().map(|source| source.map(|source| side(source, format.clone(), cx)));
+    // Each side as the viewer shows it, those that are read.
+    let sides = [&before, &after].map(|slot| match slot {
+        Some(Slot::Ready(p)) => Some(p.clone()),
+        _ => None,
     });
     let muted = cx.theme().muted_foreground;
     let border = cx.theme().border;
-    let pane = |label: &'static str, slot: Option<Slot>| {
+    let pane = |label: &'static str, which: usize, slot: Option<Slot>| {
+        let ready = matches!(slot, Some(Slot::Ready(_)));
         let shown = match &slot {
             None => "none",
             Some(Slot::Loading) => "reading",
@@ -278,11 +301,18 @@ pub fn render(file: &DiffFile, split: bool, root: &Path, worktree: bool, window:
             Some(Slot::Loading) => (div().text_color(muted).child("Reading…").into_any_element(), String::new()),
             Some(Slot::Missing) => (div().text_color(muted).child("Not found").into_any_element(), String::new()),
             Some(Slot::Ready(p)) => {
-                let size = p.size.map(|(w, h)| format!(" · {}×{}", w.round(), h.round())).unwrap_or_default();
+                let told = p.size.map(|(w, h)| format!(" · {}×{}", w.round(), h.round())).unwrap_or_default();
+                let drawn = img(ImageSource::Render(p.image.clone())).absolute().size_full();
+                let drawn = match p.size {
+                    Some((w, h)) => {
+                        let frame = div().id(SharedString::from(format!("image-diff-{}-picture", label.to_lowercase()))).test_support().relative();
+                        crate::picture::fitted(frame.child(drawn.object_fit(ObjectFit::Contain)), px(0.), size(px(w), px(h)), p.most(name)).into_any_element()
+                    }
+                    None => div().relative().size_full().child(drawn.object_fit(ObjectFit::ScaleDown)).into_any_element(),
+                };
                 (
-                    img(ImageSource::Render(p.image.clone()))
-                    .size_full().object_fit(ObjectFit::ScaleDown).into_any_element(),
-                    format!("{name}{size} · {}", crate::task::human_size(p.bytes as u64)),
+                    drawn,
+                    format!("{name}{told} · {}", crate::task::human_size(p.bytes as u64)),
                 )
             }
         };
@@ -291,11 +321,91 @@ pub fn render(file: &DiffFile, split: bool, root: &Path, worktree: bool, window:
             .min_w_0()
             .gap_1()
             .child(h_flex().gap_2().text_xs().text_color(muted).child(label).child(caption))
-            .child(div().id(id).test_support().h(px(240.)).w_full().p_1().border_1().border_color(border).rounded_sm().flex().items_center().justify_center().child(picture))
+            .child(div().id(id).test_support().h(px(240.)).w_full().p_1().border_1().border_color(border).rounded_sm().flex().items_center().justify_center().child(picture).when(ready, |frame| {
+                let (title, sides, sources, format) = (path.clone(), sides.clone(), sources.clone(), format.clone());
+                frame
+                    .cursor_pointer()
+                    .tooltip(|window, cx| Tooltip::new("Look closer").build(window, cx))
+                    .on_click(move |_, window, cx| look_closer(&title, name, sides.clone(), &sources, &format, which, window, cx))
+            }))
     };
-    let (old, new) = (pane("Before", before), pane("After", after));
+    let (old, new) = (pane("Before", 0, before), pane("After", 1, after));
     let row = if split { h_flex().gap_3().child(old).child(new).into_any_element() } else { v_flex().gap_2().child(old).child(new).into_any_element() };
     Some(div().w_full().px_3().py_2().child(row).into_any_element())
+}
+
+/// The two versions of a picture in the viewer of pictures, one at a time:
+/// the zoom and the place looked at stay as one goes to the other.
+struct Closer {
+    sides: [Option<Picture>; 2],
+    name: &'static str,
+    which: usize,
+    view: Entity<PictureView>,
+    /// Sides the diff had not read yet, and an SVG's, drawn larger than it needs them.
+    _drawn: Vec<Task<()>>,
+}
+
+impl Closer {
+    fn show(&mut self, which: usize, cx: &mut Context<Self>) {
+        let Some(side) = &self.sides[which] else { return };
+        self.which = which;
+        let own = side.size.map(|(w, h)| size(px(w), px(h)));
+        let caption = format!("{}{} · {}", self.name, side.size.map(|(w, h)| format!(" · {} × {}", w.round(), h.round())).unwrap_or_default(), crate::task::human_size(side.bytes as u64));
+        let most = side.most(self.name);
+        let (key, image) = (side.image.id.0 as u64, ImageSource::Render(side.image.clone()));
+        self.view.update(cx, |view, cx| view.show(key, image, own, most, caption.into(), cx));
+        cx.notify();
+    }
+}
+
+impl Render for Closer {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .child(h_flex().gap_1().pb_1().children([("closer-before", "Before"), ("closer-after", "After")].into_iter().enumerate().map(|(which, (id, label))| {
+                Button::new(id).small().ghost().label(label).selected(self.which == which).disabled(self.sides[which].is_none()).on_click(cx.listener(move |this, _, _, cx| this.show(which, cx)))
+            })))
+            .child(div().flex_1().min_h_0().child(self.view.clone()))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn look_closer(title: &str, name: &'static str, sides: [Option<Picture>; 2], sources: &[Option<Source>; 2], format: &Format, which: usize, window: &mut Window, cx: &mut App) {
+    let closer = cx.new(|cx| {
+        let mut drawn = Vec::new();
+        for (n, source) in sources.iter().enumerate() {
+            let Some(source) = source.clone().filter(|_| sides[n].is_none() || matches!(format, Format::Svg(_))) else { continue };
+            let (format, svg) = (format.clone(), cx.svg_renderer());
+            let read = cx.background_spawn(async move { source.read().and_then(|bytes| picture(bytes, format, &source.root, SVG_CLOSER, svg)) });
+            drawn.push(cx.spawn(async move |this: WeakEntity<Closer>, cx| {
+                let Some(side) = read.await else { return };
+                let _ = this.update(cx, |this, cx| {
+                    this.sides[n] = Some(side);
+                    if this.which == n {
+                        this.show(n, cx);
+                    }
+                    cx.notify();
+                });
+            }));
+        }
+        let mut closer = Closer { sides, name, which, view: cx.new(PictureView::new), _drawn: drawn };
+        closer.show(which, cx);
+        closer
+    });
+    let room = window.viewport_size();
+    let (width, height) = (room.width * 0.92, room.height * 0.76);
+    let (title, focused) = (SharedString::from(title.to_string()), Rc::new(Cell::new(false)));
+    window.open_dialog(cx, move |dialog, _, _| {
+        let (closer, focused) = (closer.clone(), focused.clone());
+        dialog.title(title.clone()).w(width).content(move |content, window, cx| {
+            // Its zoom keys at once.
+            if !focused.replace(true) {
+                let focus = closer.read(cx).view.read(cx).focus_handle().clone();
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
+            }
+            content.child(div().h(height).child(closer.clone()))
+        })
+    });
 }
 
 /// A binary file that is not a picture: its headers, as the diff has
@@ -382,12 +492,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&dir).args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(args).output().unwrap();
         let svg = name.ends_with(".svg");
+        // A picture taller than the frame it is shown in; the SVG its text's size.
+        let tall = if svg { 4 } else { 900 };
         let png = |w: u32| {
             if svg {
                 return format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"4\">\n<rect width=\"{w}\" height=\"4\"/>\n</svg>\n").into_bytes();
             }
             let mut out = Vec::new();
-            image::RgbaImage::new(w, 4).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+            image::RgbaImage::new(w, tall).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
             out
         };
         git(&["init", "-q"]);
@@ -420,6 +532,24 @@ mod tests {
             if shown {
                 let right = cx.update_window(handle, |_, window, _| window.find("image-diff-after-shown").bounds().right()).unwrap();
                 assert!(right <= px(900.), "the picture within the view: its right edge at {right:?}");
+                cx.update_window(handle, |_, window, cx| {
+                    let (frame, drawn) = (window.find("image-diff-after-shown").bounds(), window.find("image-diff-after-picture").bounds());
+                    assert!(drawn.top() >= frame.top() && drawn.bottom() <= frame.bottom(), "all of it seen: {drawn:?} in {frame:?}");
+                    assert!((drawn.size.width / drawn.size.height - 5. / tall as f32).abs() < 0.01, "its sides kept: {drawn:?}");
+                    assert!(!svg || drawn.size.height > px(100.), "an icon fills its frame: {drawn:?}");
+                    // Clicked, it is looked at closer, and the one before by its button.
+                    window.click("image-diff-after-shown", cx);
+                    window.render_frame(cx);
+                    window.render_frame(cx);
+                    assert!(window.find("picture-scroll").visible(), "in the viewer");
+                    window.click("picture-actual", cx);
+                    window.render_frame(cx);
+                    assert_eq!(window.find("picture").bounds().size, size(px(5.), px(tall as f32)));
+                    window.click("closer-before", cx);
+                    window.render_frame(cx);
+                    assert_eq!(window.find("picture").bounds().size, size(px(3.), px(tall as f32)), "the one before, at the same zoom");
+                })
+                .unwrap();
                 let _ = std::fs::remove_dir_all(&dir);
                 return;
             }

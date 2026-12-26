@@ -1308,6 +1308,8 @@ impl DevToolsBridge {
 }
 
 enum Out {
+    /// The stream begun anew: its first frame is of the page as it is now.
+    Recast,
     Command(&'static str, Value),
     /// The page's title, asked once it loaded: what a new document tells
     /// as it starts can be lost while Chrome moves it to a process of its own.
@@ -1369,7 +1371,10 @@ enum In {
     Ready { port: u16, target: String, major: String },
     /// Where text is put in the page, for an input method's window.
     Caret(Bounds<Pixels>),
-    Frame(Vec<u8>, i64),
+    /// A frame, the number to answer it by, and the page's size when it was taken, in CSS pixels.
+    Frame(Vec<u8>, i64, (u32, u32)),
+    /// The page has another size, as it tells itself.
+    Sized((u32, u32)),
     /// A new document; `failed` when it is Chrome's error page for it.
     Navigated {
         url: String,
@@ -1661,6 +1666,8 @@ const PAGE_SCRIPT: &str = r##"(() => {
     return "default";
   };
   if (window === window.top) {
+    // Another's doing too: no frame comes of it while the page stands still.
+    addEventListener("resize", () => send({ size: [innerWidth, innerHeight] }), { capture: true, passive: true });
     let title = null, icon = null;
     // Its icon: the first the page names, else where a site keeps one.
     const iconOf = () => {
@@ -2039,7 +2046,8 @@ fn read_message(mut msg: Value, target: &str, main_frame: &mut String, in_tx: &a
         "Page.screencastFrame" => {
             let ack = params["sessionId"].as_i64().unwrap_or_default();
             let bytes = params["data"].as_str().and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok()).unwrap_or_default();
-            In::Frame(bytes, ack)
+            let side = |name: &str| params["metadata"][name].as_f64().unwrap_or_default().round() as u32;
+            In::Frame(bytes, ack, (side("deviceWidth"), side("deviceHeight")))
         }
         "Page.frameNavigated" if params["frame"]["parentId"].is_null() => {
             let frame = &params["frame"];
@@ -2074,6 +2082,9 @@ fn read_message(mut msg: Value, target: &str, main_frame: &mut String, in_tx: &a
                 In::Title(title.to_string())
             } else if let Some(icon) = payload["icon"].as_str() {
                 In::Icon(icon.to_string())
+            } else if payload["size"].is_array() {
+                let side = |n: usize| payload["size"][n].as_f64().unwrap_or_default().round() as u32;
+                In::Sized((side(0), side(1)))
             } else if payload["passkey"] == true {
                 In::Passkey
             } else if payload["caret"].is_object() {
@@ -2151,6 +2162,7 @@ fn write_page(
     let mut touch = false;
     let mut agent: Option<Value> = None;
     let mut casting = false;
+    let mut cast = Value::Null;
     loop {
         let next = match waiting.pop_front() {
             Some(out) => Some(out),
@@ -2182,6 +2194,7 @@ fn write_page(
                     send("Page.stopScreencast", json!({}), true, None);
                 }
                 casting = true;
+                cast = json!({ "format": "jpeg", "quality": 95, "maxWidth": (width as f32 * scale).round() as u32, "maxHeight": (height as f32 * scale).round() as u32 });
                 // A phone's page is touched: the mouse's presses come to it as touches.
                 if mobile != touch {
                     touch = mobile;
@@ -2195,11 +2208,13 @@ fn write_page(
                     None,
                 ) && send(
                     "Page.startScreencast",
-                    json!({ "format": "jpeg", "quality": 95, "maxWidth": (width as f32 * scale).round() as u32, "maxHeight": (height as f32 * scale).round() as u32 }),
+                    cast.clone(),
                     true,
                     None,
                 )
             }
+            // A size on its way begins it anew itself.
+            Some(Out::Recast) => !casting || resize.is_some() || (send("Page.stopScreencast", json!({}), true, None) && send("Page.startScreencast", cast.clone(), true, None)),
             Some(Out::Command(method, params)) => {
                 if method == "Input.dispatchMouseEvent" && opens_a_tab(&params) {
                     *slot(owner).clicked.lock().unwrap() = Some((target.to_string(), Instant::now()));
@@ -2847,6 +2862,13 @@ pub struct BrowserView {
     /// page was last told, to resize it only on change.
     bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     sent_size: std::rc::Rc<std::cell::Cell<(u32, u32, u32, u32)>>,
+    /// The sizes the page was told since a frame of the last of them came, that one last.
+    asked: std::rc::Rc<std::cell::RefCell<Vec<(u32, u32)>>>,
+    /// The page's size when another gave it one.
+    other_size: Option<(u32, u32)>,
+    _forgotten: Task<()>,
+    /// Frames of a page between two sizes, not shown, in a row.
+    passed_over: u32,
     /// Window pixels to each CSS pixel of the page, and how far right of the
     /// area's edge the page is drawn (a screen narrower than the area is centered).
     layout: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
@@ -3053,20 +3075,20 @@ impl BrowserView {
         let frames = cx.spawn_in(window, async move |this, cx| {
             while let Ok(message) = in_rx.recv().await {
                 let message = match message {
-                    In::Frame(jpeg, ack) => {
+                    In::Frame(jpeg, ack, page) => {
                         let (image, jpeg) = cx
                             .background_spawn(async move {
                                 let jpeg: Arc<[u8]> = jpeg.into();
                                 (decode(&jpeg, image::ImageFormat::Jpeg), jpeg)
                             })
                             .await;
-                        Ok((image, jpeg, ack))
+                        Ok((image, jpeg, ack, page))
                     }
                     other => Err(other),
                 };
                 let ok = this.update_in(cx, |this, window, cx| {
                     match message {
-                        Ok((image, jpeg, ack)) => this.take_frame(image, jpeg, ack, cx),
+                        Ok((image, jpeg, ack, page)) => this.take_frame(image, jpeg, ack, page, cx),
                         Err(other) => this.take(other, window, cx),
                     }
                     cx.notify();
@@ -3183,6 +3205,10 @@ impl BrowserView {
             focus: cx.focus_handle(),
             bounds: Default::default(),
             sent_size: Default::default(),
+            asked: Default::default(),
+            other_size: None,
+            _forgotten: Task::ready(()),
+            passed_over: 0,
             layout: std::rc::Rc::new(std::cell::Cell::new((1., 0.))),
             device: None,
             turned: false,
@@ -3261,13 +3287,23 @@ impl BrowserView {
         self.loading = true;
     }
 
-    fn take_frame(&mut self, image: Option<Arc<RenderImage>>, jpeg: Arc<[u8]>, ack: i64, cx: &mut Context<Self>) {
+    fn take_frame(&mut self, image: Option<Arc<RenderImage>>, jpeg: Arc<[u8]>, ack: i64, page: (u32, u32), cx: &mut Context<Self>) {
         let _ = self.out.send(Out::Ack(ack));
         let Some(image) = image else { return };
         // One sent before the page was told to stop.
         if !self.visible {
             return drop_later(image, cx);
         }
+        // While the page takes a new size, or its whole length is pictured, frames come
+        // cut out of the old one. The right one follows; never more than a few are
+        // passed over, or a page could stand still.
+        let pixels = image.size(0);
+        let passing = !in_shape((pixels.width.0 as f32, pixels.height.0 as f32), page) || (self.picks_waiting > 0 && !self.asked.borrow().contains(&page));
+        self.passed_over = if passing { self.passed_over + 1 } else { 0 };
+        if passing && self.passed_over <= 3 {
+            return drop_later(image, cx);
+        }
+        self.sized(page, cx);
         self.frames_taken += 1;
         self.last_jpeg = Some(jpeg);
         let close = self.last_frame.is_some_and(|at| at.elapsed() < Duration::from_millis(300));
@@ -3276,6 +3312,45 @@ impl BrowserView {
         self.error = None;
         self.show_frame(image, cx);
         self.sharpen_later(cx);
+    }
+
+    /// The page's size as a frame tells it. One the tab did not ask for is
+    /// another's doing (an agent's Playwright gives it a phone's): the page is
+    /// shown whole at that. When whoever did it leaves, Chrome forgets the
+    /// tab's size too, and it is told again.
+    fn sized(&mut self, page: (u32, u32), cx: &mut Context<Self>) {
+        let other = whose_size(&mut self.asked.borrow_mut(), page);
+        if other == self.other_size {
+            return;
+        }
+        self.other_size = other;
+        (self.hover, self.select, self.picker, self.drag) = (None, None, None, None);
+        if other.is_none() {
+            self._forgotten = Task::ready(());
+            return;
+        }
+        // No size given to it: it has its window's, whose frame is around it.
+        self._forgotten = cx.spawn(async move |this, cx| {
+            // A page too busy to answer is asked again.
+            for _ in 0..5 {
+                let Ok(own) = this.update(cx, |this, cx| this.eval_string("String(outerWidth - innerWidth >= 0 && outerWidth - innerWidth <= 32 && innerHeight < outerHeight)", cx)) else { return };
+                if let Some(own) = own.await {
+                    if own == "true" {
+                        let _ = this.update(cx, |this, cx| this.relayout(cx));
+                    }
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+            }
+        });
+    }
+
+    /// The screen the page is drawn as, and its zoom: another's size as that screen.
+    fn placed(&self) -> (Option<(u32, u32, bool)>, f32) {
+        match self.other_size {
+            Some((w, h)) => (Some((w, h, false)), 1.),
+            None => (self.device_size(), self.zoom),
+        }
     }
 
     fn take(&mut self, message: In, window: &mut Window, cx: &mut Context<Self>) {
@@ -3292,6 +3367,12 @@ impl BrowserView {
                 self.sent_size.set((0, 0, 0, 0));
                 if self.devtools_wanted {
                     self.open_devtools(window, cx);
+                }
+            }
+            // Its frame tells the size for sure: a phone's page can say another than its screen's.
+            In::Sized(page) => {
+                if self.visible && self.picks_waiting == 0 && whose_size(&mut self.asked.borrow().clone(), page) != self.other_size {
+                    let _ = self.out.send(Out::Recast);
                 }
             }
             In::Caret(at) => self.caret = Some(at),
@@ -3990,7 +4071,8 @@ impl BrowserView {
 
     /// A box of the page's, in CSS pixels, where it is drawn in the page area.
     fn on_screen(&self, b: Bounds<Pixels>) -> Bounds<Pixels> {
-        let (factor, offset) = fit(self.bounds.get().size, self.device_size(), self.zoom);
+        let (device, zoom) = self.placed();
+        let (factor, offset) = fit(self.bounds.get().size, device, zoom);
         Bounds { origin: point(b.origin.x * factor + px(offset), b.origin.y * factor), size: size(b.size.width * factor, b.size.height * factor) }
     }
 
@@ -4744,6 +4826,28 @@ fn frame_drawn(place_w: f32, pixels: (f32, f32)) -> (f32, f32) {
     (place_w, pixels.1 * place_w / pixels.0.max(1.))
 }
 
+/// Whether a frame has the shape of the page it is of, a pixel or two of rounding aside.
+fn in_shape(pixels: (f32, f32), page: (u32, u32)) -> bool {
+    let (w, h) = (page.0 as f32, page.1 as f32);
+    if w < 1. || h < 1. {
+        return true;
+    }
+    let scale = (pixels.0 / w).max(pixels.1 / h);
+    (w * scale - pixels.0).abs() <= 2. && (h * scale - pixels.1).abs() <= 2.
+}
+
+/// `page`, if no size asked for: one asked for before the last is only on
+/// its way out. Frames come in the order asked: one come, those before it are over.
+fn whose_size(asked: &mut Vec<(u32, u32)>, page: (u32, u32)) -> Option<(u32, u32)> {
+    let same = |a: &(u32, u32)| a.0.abs_diff(page.0) <= 1 && a.1.abs_diff(page.1) <= 1;
+    if page.0 == 0 || page.1 == 0 || asked.is_empty() {
+        return None;
+    }
+    let Some(come) = asked.iter().position(same) else { return Some(page) };
+    asked.drain(..come);
+    None
+}
+
 fn button_bit(button: MouseButton) -> u32 {
     match button {
         MouseButton::Left => 1,
@@ -4808,7 +4912,9 @@ impl Render for BrowserView {
         let scale = window.scale_factor();
         let zoom = self.zoom;
         let device = self.device_size();
-        let (view_w, _, factor, offset, _) = fit_all(self.bounds.get().size, device, zoom);
+        let asked = self.asked.clone();
+        let (placed, placed_zoom) = self.placed();
+        let (view_w, _, factor, offset, _) = fit_all(self.bounds.get().size, placed, placed_zoom);
         let agent = self.device.and_then(|i| user_agent(DEVICES[i].0, &self.major));
         let which = self.device.map_or(0, |i| i as u32 + 1);
         let address = self.url.to_string();
@@ -4822,7 +4928,7 @@ impl Render for BrowserView {
                     .relative()
                     .overflow_hidden()
                     // A screen narrower than the tab sits on the panel's color; a page not drawn yet on the theme's, not a white flash.
-                    .bg(if device.is_some() { cx.theme().muted } else { cx.theme().background })
+                    .bg(if placed.is_some() { cx.theme().muted } else { cx.theme().background })
                     .track_focus(&self.focus)
                     .cursor(if self.picking { CursorStyle::Crosshair } else { self.cursor })
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| this.press(e, window, cx)))
@@ -4865,7 +4971,7 @@ impl Render for BrowserView {
                         let factor = this.layout.get().0;
                         this.command(
                             "Input.dispatchMouseEvent",
-                            json!({ "type": "mouseWheel", "x": x, "y": y, "deltaX": -f32::from(delta.x) / factor, "deltaY": -f32::from(delta.y) / factor }),
+                            json!({ "type": "mouseWheel", "x": x, "y": y, "deltaX": -f32::from(delta.x) / factor, "deltaY": -f32::from(delta.y) / factor, "modifiers": cdp_modifiers(&e.modifiers) }),
                         );
                     }))
                     .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
@@ -4880,11 +4986,15 @@ impl Render for BrowserView {
                         canvas(
                             move |b, _, _| {
                                 bounds.set(b);
-                                let (width, height, factor, offset, mobile) = fit_all(b.size, device, zoom);
-                                layout.set((factor, offset));
+                                let (width, height, factor, _, mobile) = fit_all(b.size, device, zoom);
+                                layout.set(fit(b.size, placed, placed_zoom));
                                 let told = (width, height, (scale * factor * 1000.) as u32, u32::from(mobile) | which << 1);
                                 if told != sent.get() && width > 0 && height > 0 && f32::from(b.size.width) > 0. {
                                     sent.set(told);
+                                    let mut asked = asked.borrow_mut();
+                                    if asked.last() != Some(&(width, height)) {
+                                        asked.push((width, height));
+                                    }
                                     let _ = out.send(Out::Resize(width, height, scale * factor, mobile, agent.clone(), address.clone()));
                                 }
                             },
