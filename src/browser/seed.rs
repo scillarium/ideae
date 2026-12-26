@@ -260,6 +260,18 @@ pub fn carry(from: &Path, to: &Path, named: &[String]) {
     }
 }
 
+/// Whether the page at `url` is one of the project's stands, for the task
+/// at `root`: of this machine, seen served from it by the task's tabs,
+/// named, or resolving here. Waits for the last: off the UI thread.
+pub fn is_stand(profile: &Path, root: &Path, url: &str) -> bool {
+    let Some((host, _)) = host_port(url) else { return false };
+    let named_: Vec<String> = named_stands(root).iter().map(|n| bare(n)).collect();
+    if host == "localhost" || host.ends_with(".localhost") || host.parse::<IpAddr>().is_ok_and(is_here) {
+        return true;
+    }
+    read_hosts(&profile.join(STAND_HOSTS)).contains(&host) || named_.iter().any(|n| named(n, &host)) || resolve_here([host.clone()], Duration::from_millis(1500)).get(&host).copied().unwrap_or(false)
+}
+
 fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;

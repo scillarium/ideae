@@ -968,7 +968,7 @@ fn pages(
 fn browser_page(draft: &Draft, layers: &LayersDraft) -> SettingPage {
     SettingPage::new("Browser")
         .default_open(true)
-        .description("Web tabs show a task's own Chrome (its stands, driven by its agent too) or your own browser (your logins, one for each space, out of agents' reach).")
+        .description("Web tabs show a task's own Chrome (its stands, driven by its agent too) or your own browser (your logins, one for each space, where agents work only as you let them).")
         .group(SettingGroup::new().title("Links").item({
                 let (read, write) = (draft.clone(), draft.clone());
                 let options: Vec<(SharedString, SharedString)> = crate::layers_ui::LINKS_OPEN_IN.iter().map(|(k, v)| (SharedString::from(*k), SharedString::from(*v))).collect();
@@ -979,7 +979,7 @@ fn browser_page(draft: &Draft, layers: &LayersDraft) -> SettingPage {
                     })
                     .own(draft, "links_open_in"),
                 )
-                .description(about_layered(layers, "links_open_in", "A task's links (its ticket, its pull request, an address in its terminal, its chat or a Markdown file) open in the system's browser, or in a tab of your own browser in the task: one for each space, your logins apart from other spaces' and out of agents' reach. This machine's addresses open in the task's own browser either way."))
+                .description(about_layered(layers, "links_open_in", "A task's links (its ticket, its pull request, an address in its terminal, its chat or a Markdown file) open in the system's browser, or in a tab of your own browser in the task: one for each space, your logins apart from other spaces', and agents let in only by you. This machine's addresses open in the task's own browser either way."))
             }).item({
                 let (read, write) = (draft.clone(), draft.clone());
                 SettingItem::new(
@@ -1023,6 +1023,28 @@ fn browser_page(draft: &Draft, layers: &LayersDraft) -> SettingPage {
                     "A task of a project on another machine gives its agent IDEAE_BROWSER_CDP, and the task's Chrome here is reached at that port there for as long as the task is open. Only your user's processes there get through, and that machine's root: turn it on only for machines whose root you trust, or on for a space or a project of them alone. Tasks opened after the change.",
                 ))
             }))
+        .group(SettingGroup::new().title("Agents in Web tabs").item(switch(
+                draft,
+                "web_agents",
+                "Agents work in Web tabs",
+                "A task's agent opens pages in tabs of the task, reads them, clicks and writes there, through ideae's own tools (browser_open, browser_look, browser_act, browser_problems), and you see it work, with Stop on the page. The project's stands and public pages open in the task's own browser, where you are not signed in to other sites.",
+                |s| s.web_agents,
+                |s, v| s.web_agents = v,
+            )).item(switch(
+                draft,
+                "web_agents_logins",
+                "Agents may ask to work in your own browser",
+                "For a site you are signed in to, an agent asks to be let into a tab of your browser: you see what for, and let it look, or work there, on that site alone, until it is done. A press that may save, send or delete is asked first, with what it changed; ideae tells such a press by what was changed before it and by the button's words, so a page can still do something you did not expect: let agents in where that would be no harm. They never see a page where you sign in.",
+                |s| s.web_agents_logins,
+                |s, v| s.web_agents_logins = v,
+            )).item(switch(
+                draft,
+                "web_visit_pictures",
+                "Keep pictures of what they saved",
+                "What an agent did in your browser is kept on this machine until its task is deleted: its steps, what you allowed, and pictures of the page before and after. Off: the words alone. The bot button of a tab of your browser shows it.",
+                |s| s.web_visit_pictures,
+                |s, v| s.web_visit_pictures = v,
+            )))
 }
 
 /// How `.http` files send their requests.

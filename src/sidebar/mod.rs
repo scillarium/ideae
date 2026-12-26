@@ -1050,7 +1050,7 @@ impl Workspace {
                 let unread = t.questions.iter().any(|q| q.closed == 0 && q.unread);
                 let waiting = unread || t.live.view.as_ref().is_some_and(|v| {
                     let v = v.read(cx);
-                    let asks = matches!(v.agent.status, AgentStatus::NeedsInput(_)) || v.question_asks().is_some() || v.asks_db();
+                    let asks = matches!(v.agent.status, AgentStatus::NeedsInput(_)) || v.question_asks().is_some() || v.asks_db() || v.asks_web();
                     // A variant that is done waits for the others: the group
                     // is looked at once, when all of it is ready.
                     asks || v.unseen && (t.group.is_empty() || self.group_settled(&t.group, cx))
@@ -1074,7 +1074,7 @@ impl Workspace {
         let asks = |&(pi, ti): &(usize, usize), cx: &App| {
             self.projects[pi].tasks[ti].live.view.as_ref().is_some_and(|v| {
                 let v = v.read(cx);
-                matches!(v.agent.status, AgentStatus::NeedsInput(_)) || v.question_asks().is_some() || v.asks_db()
+                matches!(v.agent.status, AgentStatus::NeedsInput(_)) || v.question_asks().is_some() || v.asks_db() || v.asks_web()
             })
         };
         rows.reverse();

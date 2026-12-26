@@ -322,6 +322,7 @@ impl TaskView {
         self.save_all_now(cx);
         self.auto.stop();
         self.end_db(cx);
+        self.end_web(None, cx);
         // Its Chrome and the port that would start it again (at quit, browser::quit ends them all).
         if strays && !crate::hosts::is_remote(&self.root) {
             let root = self.root.clone();

@@ -12,6 +12,7 @@
 //! a pipe instead (`pipe.rs`): it has no port, nothing an agent could call.
 
 pub mod favicon;
+pub mod hand;
 mod pipe;
 mod seed;
 
@@ -46,7 +47,8 @@ use tungstenite::{Message, WebSocket, protocol::Role, protocol::WebSocketConfig}
 // ---------------------------------------------------------------- chrome
 
 /// Whom a Chrome runs for: a task, by its worktree; the user, for the
-/// sites they sign in to, out of agents' reach; or the pictures of
+/// sites they sign in to, where agents get only as the user lets them
+/// (`task/web_agent.rs`); or the pictures of
 /// variants' sites, which want no profile kept.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Owner {
@@ -191,7 +193,8 @@ pub enum PageEvent {
     /// A page no tab opened: by a page of the task's (`window.open`, a link
     /// to a new window) when `by_page`, else from outside, as an agent's
     /// Playwright makes one, to show without taking the user's eyes.
-    Opened { target: String, by_page: bool },
+    /// `opener`: the page it was opened from, where that is known.
+    Opened { target: String, by_page: bool, opener: Option<String> },
     /// A download done, where it is.
     Downloaded(PathBuf),
     DownloadFailed(String),
@@ -388,6 +391,18 @@ fn profile_of(root: &Path) -> PathBuf {
     profiles_dir().join(format!("{:016x}", fnv(&task_key(root))))
 }
 
+/// Whether `url` is one of the project's stands: opened in the task's own
+/// Chrome. It may wait for a name to resolve: off the UI thread.
+pub fn is_stand(root: &Path, url: &str) -> bool {
+    is_local(url) || seed::is_stand(&profile_of(root), root, url)
+}
+
+/// Where what agents did in the user's browser for this task is kept (task/visits.rs).
+pub fn visits_of(root: &Path) -> PathBuf {
+    let dir = if cfg!(test) { std::env::temp_dir().join(format!("ideae-visits-test-{}", std::process::id())) } else { crate::state::state_dir().join("visits") };
+    dir.join(format!("{:016x}", fnv(&task_key(root))))
+}
+
 /// A task gone (archived, deleted): its Chrome ends and its profile, the
 /// logins it held, goes at once, not when another task next makes one.
 pub fn forget(root: &Path) {
@@ -397,6 +412,7 @@ pub fn forget(root: &Path) {
         end_slot(&slot, root);
     }
     let _ = std::fs::remove_dir_all(profile_of(root));
+    let _ = std::fs::remove_dir_all(visits_of(root));
 }
 
 /// A task paused: its Chrome ends and its port answers no more, its
@@ -1040,7 +1056,7 @@ fn connect_within(chrome: &Chrome, wait: Option<Duration>) -> Result<Socket> {
 /// within moments of being made, so a page is offered once that long
 /// unclaimed. A user's Chrome serves many tasks: a page goes to the task
 /// whose tab's page opened it, a download to the task whose page it came
-/// from; one of no task's (none should be: no agent reaches that Chrome)
+/// from; one of no task's (none should be: no agent has a port to that Chrome)
 /// is closed.
 fn watch(chrome: Weak<Chrome>, slot: Arc<Slot>, user: bool) {
     let _ = std::thread::Builder::new().name("cdp-targets".into()).spawn(move || {
@@ -1151,7 +1167,7 @@ fn watch(chrome: Weak<Chrome>, slot: Arc<Slot>, user: bool) {
                     for target in first.drain(..) {
                         chrome.claimed.lock().unwrap().remove(&target);
                         if let Some(tx) = slot.adopt.lock().unwrap().as_ref() {
-                            let _ = tx.try_send(PageEvent::Opened { target, by_page: false });
+                            let _ = tx.try_send(PageEvent::Opened { target, by_page: false, opener: None });
                         }
                     }
                 }
@@ -1168,7 +1184,7 @@ fn watch(chrome: Weak<Chrome>, slot: Arc<Slot>, user: bool) {
                         if let Some(task) = task {
                             slot.page_tasks.lock().unwrap().insert(target.clone(), task);
                         }
-                        let _ = tx.try_send(PageEvent::Opened { target, by_page: front });
+                        let _ = tx.try_send(PageEvent::Opened { target, by_page: front, opener });
                     }
                     None if user => {
                         let _ = socket.send("Target.closeTarget", json!({ "targetId": target }));
@@ -1326,13 +1342,20 @@ enum Out {
     /// it is a phone's or a tablet's, and the user agent it says it is
     /// (Chrome's own when none), with the page's address to load again
     /// when that changes.
+    /// The size of a page no tab shows, with its device's user agent and address: no frames.
+    Size(u32, u32, bool, Option<Value>, String),
     Resize(u32, u32, f32, bool, Option<Value>, String),
+    /// The page as large as it is, at the screen's scale, for an agent (`Page::point`).
+    Even(u32, u32),
     /// A frame is drawn: Chrome sends the next only then.
     Ack(i64),
     /// The tab came into view or left it.
     Visible(bool),
     /// A message as DevTools made it, for the session it names; its reply goes back to it.
     Raw(Value, Reply),
+    /// A command of an agent's hand (`hand.rs`), for the page or a frame's
+    /// own session: its result or its error waited for.
+    Ask(&'static str, Value, Option<String>, mpsc::Sender<Result<Value, String>>),
     Close,
 }
 
@@ -1403,6 +1426,8 @@ enum In {
     Waiting(Option<u32>),
     /// A page of the user's browser asked for a passkey or a security key, and was refused.
     Passkey,
+    /// An agent's hand moved, began or ended: drawn anew.
+    Hand,
     Closed,
     Error(String),
 }
@@ -1410,6 +1435,7 @@ enum In {
 /// Who waits for the reply to a command.
 enum Reply {
     Caller(mpsc::Sender<Value>),
+    Asker(mpsc::Sender<Result<Value, String>>),
     Title,
     /// DevTools', by the id it gave.
     DevTools(u64),
@@ -1623,7 +1649,13 @@ fn driven(chrome: &Chrome) -> bool {
 }
 
 /// One page: this thread reads what Chrome sends, one of its own writes.
+#[cfg(test)]
 fn spawn_page(owner: Owner, source: Source, in_tx: async_channel::Sender<In>) -> mpsc::Sender<Out> {
+    spawn_page_for(owner, source, in_tx, Default::default())
+}
+
+fn spawn_page_for(owner: Owner, source: Source, in_tx: async_channel::Sender<In>, hand: Arc<hand::Hand>) -> mpsc::Sender<Out> {
+    hand.begin(matches!(source, Source::Url(_)), &in_tx);
     let (out_tx, out_rx) = mpsc::channel::<Out>();
     std::thread::Builder::new()
         .name("cdp-page".into())
@@ -1631,7 +1663,9 @@ fn spawn_page(owner: Owner, source: Source, in_tx: async_channel::Sender<In>) ->
             // The reader's own questions, through the writer.
             let ask = out_tx.clone();
             move || {
-                if let Err(e) = run_page(owner, source, &in_tx, out_rx, ask) {
+                let ran = run_page(owner, source, &in_tx, out_rx, ask, &hand);
+                hand.fail(&ran.as_ref().map_or_else(|e| format!("{e:#}"), |()| "it was closed".into()));
+                if let Err(e) = ran {
                     let _ = in_tx.send_blocking(In::Error(format!("{e:#}")));
                 }
             }
@@ -1897,7 +1931,7 @@ fn problem(method: &str, params: &Value) -> Option<String> {
     Some(text)
 }
 
-fn run_page(owner: Owner, source: Source, in_tx: &async_channel::Sender<In>, out_rx: mpsc::Receiver<Out>, ask: mpsc::Sender<Out>) -> Result<()> {
+fn run_page(owner: Owner, source: Source, in_tx: &async_channel::Sender<In>, out_rx: mpsc::Receiver<Out>, ask: mpsc::Sender<Out>, hand: &Arc<hand::Hand>) -> Result<()> {
     let open = OpenPage::new(&owner);
     let mut told = None;
     let chrome = chrome(&owner, &mut |pid| {
@@ -1925,6 +1959,7 @@ fn run_page(owner: Owner, source: Source, in_tx: &async_channel::Sender<In>, out
     socket.call("Target.setDiscoverTargets", json!({ "discover": true }), &mut aside)?;
     let attached = socket.call("Target.attachToTarget", json!({ "targetId": target_id, "flatten": true }), &mut aside)?;
     socket.set_session(attached["sessionId"].as_str().map(str::to_string));
+    hand.connected(attached["sessionId"].as_str().unwrap_or_default(), &target_id);
     socket.call("Page.enable", json!({}), &mut aside)?;
     socket.call("Runtime.enable", json!({}), &mut aside)?;
     let _ = socket.call("Log.enable", json!({}), &mut aside);
@@ -1962,6 +1997,7 @@ fn run_page(owner: Owner, source: Source, in_tx: &async_channel::Sender<In>, out
         if let Ok(info) = socket.call("Target.getTargetInfo", json!({ "targetId": target_id }), &mut aside) {
             let info = &info["targetInfo"];
             let _ = in_tx.send_blocking(In::Navigated { url: info["url"].as_str().unwrap_or_default().to_string(), failed: false });
+            hand.shows(info["url"].as_str().unwrap_or_default());
             let _ = in_tx.send_blocking(In::Title(info["title"].as_str().unwrap_or_default().to_string()));
         }
     }
@@ -1970,12 +2006,12 @@ fn run_page(owner: Owner, source: Source, in_tx: &async_channel::Sender<In>, out
     let closing = Arc::new(AtomicBool::new(false));
     {
         let writer = socket.writer()?;
-        let (replies, closing, target_id, owner) = (replies.clone(), closing.clone(), target_id.clone(), owner.clone());
+        let (replies, closing, target_id, owner, hand) = (replies.clone(), closing.clone(), target_id.clone(), owner.clone(), hand.clone());
         let session = socket.session.clone().unwrap_or_default();
         std::thread::Builder::new().name("cdp-write".into()).spawn(move || {
             // Chrome stays while the page is written to.
             let _keep = (open, chrome);
-            write_page(&owner, writer, session, &target_id, out_rx, &replies, &closing);
+            write_page(&owner, writer, session, &target_id, out_rx, &replies, &closing, &hand);
         })?;
     }
 
@@ -1990,6 +2026,9 @@ fn run_page(owner: Owner, source: Source, in_tx: &async_channel::Sender<In>, out
         }) else {
             continue;
         };
+        if !hand.hear(&msg, &mut |session| socket.listen(session)) {
+            continue;
+        }
         read_message(msg, &target_id, &mut main_frame, in_tx, &replies, &ask);
     }
     if let Some(bridge) = &mut bridge {
@@ -2013,6 +2052,9 @@ fn run_page(owner: Owner, source: Source, in_tx: &async_channel::Sender<In>, out
                     },
                     None => msg,
                 };
+                if !hand.hear(&msg, &mut |session| socket.listen(session)) {
+                    continue;
+                }
                 if !read_message(msg, &target_id, &mut main_frame, in_tx, &replies, &ask) {
                     return Ok(());
                 }
@@ -2033,6 +2075,13 @@ fn read_message(mut msg: Value, target: &str, main_frame: &mut String, in_tx: &a
         return match replies.lock().unwrap().remove(&id) {
             Some(Reply::Caller(reply)) => {
                 let _ = reply.send(msg["result"].take());
+                true
+            }
+            Some(Reply::Asker(reply)) => {
+                let _ = reply.send(match msg.get("error") {
+                    Some(error) => Err(error["message"].as_str().unwrap_or("Chrome refused it").to_string()),
+                    None => Ok(msg["result"].take()),
+                });
                 true
             }
             Some(Reply::Title) => {
@@ -2147,6 +2196,7 @@ fn write_page(
     out_rx: mpsc::Receiver<Out>,
     replies: &Replies,
     closing: &AtomicBool,
+    hand: &hand::Hand,
 ) {
     // Shared by `send` and the close below.
     let writer = std::cell::RefCell::new(writer);
@@ -2180,8 +2230,14 @@ fn write_page(
             },
         };
         let ok = match next {
-            None => {
-                let ((width, height, scale, mobile, new_agent, url), _) = resize.take().expect("a resize waits");
+            None | Some(Out::Size(..)) => {
+                // One no tab shows is given its size alone, at the screen's own scale: at another,
+                // Chrome lays out the frames of other sites in a window of a wrong size.
+                let unseen = matches!(next, Some(Out::Size(..)));
+                let (width, height, scale, mobile, new_agent, url) = match next {
+                    Some(Out::Size(width, height, mobile, agent, url)) => (width, height, SCREEN_SCALE.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100., mobile, agent, url),
+                    _ => resize.take().expect("a resize waits").0,
+                };
                 // Another device: its user agent, and the page loaded again to see it;
                 // by its address, as a first load may not be done (a reload would load what is).
                 if new_agent != agent {
@@ -2197,11 +2253,12 @@ fn write_page(
                 if casting {
                     send("Page.stopScreencast", json!({}), true, None);
                 }
-                casting = true;
+                casting = !unseen;
                 cast = json!({ "format": "jpeg", "quality": 95, "maxWidth": (width as f32 * scale).round() as u32, "maxHeight": (height as f32 * scale).round() as u32 });
                 // A phone's page is touched: the mouse's presses come to it as touches.
                 if mobile != touch {
                     touch = mobile;
+                    hand.set_touch(mobile);
                     send("Emulation.setTouchEmulationEnabled", json!({ "enabled": mobile, "maxTouchPoints": 5 }), true, None);
                     send("Emulation.setEmitTouchEventsForMouse", json!({ "enabled": mobile, "configuration": "mobile" }), true, None);
                 }
@@ -2210,12 +2267,12 @@ fn write_page(
                     json!({ "width": width, "height": height, "deviceScaleFactor": scale, "mobile": mobile }),
                     true,
                     None,
-                ) && send(
+                ) && (unseen || send(
                     "Page.startScreencast",
                     cast.clone(),
                     true,
                     None,
-                )
+                ))
             }
             // A size on its way begins it anew itself.
             Some(Out::Recast) => !casting || resize.is_some() || (send("Page.stopScreencast", json!({}), true, None) && send("Page.startScreencast", cast.clone(), true, None)),
@@ -2230,6 +2287,11 @@ fn write_page(
                 msg["id"] = json!(id);
                 replies.lock().unwrap().insert(id, reply);
                 writer.borrow_mut().write(&msg)
+            }
+            Some(Out::Ask(method, params, of, reply)) => {
+                let id = writer.borrow_mut().next_id();
+                replies.lock().unwrap().insert(id, Reply::Asker(reply));
+                writer.borrow_mut().write(&json!({ "id": id, "method": method, "params": params, "sessionId": of.as_deref().unwrap_or(&session) }))
             }
             Some(Out::Call(method, params, reply)) => send(method, params, true, Some(Reply::Caller(reply))),
             Some(Out::AskTitle) => {
@@ -2252,6 +2314,10 @@ fn write_page(
                 let wait = if casting { Duration::from_millis(120) } else { Duration::ZERO };
                 resize = Some(((width, height, scale, mobile, agent, url), Instant::now() + wait));
                 true
+            }
+            Some(Out::Even(width, height)) => {
+                let scale = SCREEN_SCALE.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.;
+                send("Emulation.setDeviceMetricsOverride", json!({ "width": width, "height": height, "deviceScaleFactor": scale, "mobile": touch }), true, None)
             }
             Some(Out::Ack(id)) => send("Page.screencastFrameAck", json!({ "sessionId": id }), true, None),
             Some(Out::Visible(visible)) => {
@@ -2651,7 +2717,7 @@ pub(crate) fn user_browser_here() -> bool {
 }
 
 /// The host of an address, in lower case.
-fn host_of(url: &str) -> Option<String> {
+pub fn host_of(url: &str) -> Option<String> {
     let rest = url.split_once("://")?.1;
     let authority = rest.split(['/', '?', '#']).next()?;
     let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
@@ -2806,6 +2872,36 @@ pub enum BrowserEvent {
     ToAgent(String),
     /// The page closed itself, or was closed from elsewhere.
     Closed,
+    /// The user's word on an agent's work in the page (task/web_agent.rs).
+    Agent(AgentWord),
+}
+
+/// What the user says of an agent's work in a page, on the page.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum AgentWord {
+    Stop,
+    /// The page is at a site they had not allowed: they do now.
+    AllowHost,
+    /// What looks like a sign-in is none.
+    NotSignIn,
+    /// The tab given to the agent, to look (false) or to act.
+    Give(bool),
+    /// What agents did in the user's browser, to be shown.
+    Visits,
+}
+
+/// An agent's work in a page, as the page shows it.
+#[derive(Clone, PartialEq, Debug)]
+pub enum AgentAt {
+    Working,
+    /// In the user's browser, between its steps: it may look, or act.
+    Allowed(bool),
+    /// It waits for the user's answer over its tab.
+    Asks,
+    /// It waits for them to sign in.
+    SignIn,
+    /// It waits: the page is at a host it was not allowed.
+    Off(String),
 }
 
 impl EventEmitter<BrowserEvent> for BrowserView {}
@@ -2838,6 +2934,9 @@ pub struct BrowserView {
     /// Where text goes in the page (CSS pixels), for an input method's window.
     caret: Option<Bounds<Pixels>>,
     out: mpsc::Sender<Out>,
+    /// The page as an agent works in it (`hand.rs`), and what of that is shown.
+    hand: Arc<hand::Hand>,
+    agent: Option<AgentAt>,
     /// Its page closed while the task was long out of view: opened again,
     /// at its address, when the tab is next drawn.
     asleep: bool,
@@ -3022,7 +3121,7 @@ impl BrowserView {
     pub fn for_user(&mut self, mark: UserMark, root: &Path) {
         let plain = if user_logins_plain() { " Its logins are kept unencrypted here, as no keyring can be asked for a key." } else { "" };
         self.whose = format!(
-            "{}'s browser: your own, its logins kept apart from other spaces' and out of agents' reach. No agent drives it; Pick sends only what you choose.{plain}",
+            "{}'s browser: your own, its logins kept apart from other spaces'. An agent works in it only where you said it may, for as long as you let it, and asks before it saves; Pick sends only what you choose.{plain}",
             mark.name
         )
         .into();
@@ -3041,6 +3140,78 @@ impl BrowserView {
     /// what in it may be a sign-in's (a token, a code, a signature).
     fn told_url(&self) -> String {
         if self.user.is_some() { without_secrets(&self.url) } else { self.url.to_string() }
+    }
+
+    /// The page for an agent's thread, awake and with a size though no tab
+    /// showed it yet; `stop` ends its work there.
+    pub fn for_agent(&mut self, stop: Arc<AtomicBool>, window: &mut Window, cx: &mut Context<Self>) -> hand::Page {
+        if self.asleep {
+            self.wake(window, cx);
+        }
+        if !self.visible {
+            self.size_unseen(cx);
+        }
+        hand::Page { out: self.out.clone(), hand: self.hand.clone(), stop }
+    }
+
+    /// Out of view, the page has the size it had there or will have, and the colors chosen.
+    fn size_unseen(&mut self, cx: &mut Context<Self>) {
+        let area = Some(self.bounds.get().size).filter(|s| s.width > px(200.) && s.height > px(200.)).unwrap_or(size(px(1280.), px(800.)));
+        let (width, height, _, _, mobile) = fit_all(area, self.device_size(), self.zoom);
+        let agent = self.device.and_then(|i| user_agent(DEVICES[i].0, &self.major));
+        // A size of the tab's own, not one another client gave the page.
+        if self.asked.borrow().last() != Some(&(width, height)) {
+            self.asked.borrow_mut().push((width, height));
+        }
+        let _ = self.out.send(Out::Size(width, height, mobile, agent, self.url.to_string()));
+        self.tell_media(cx);
+    }
+
+    /// The screen and the colors an agent asks its page to be shown with (`own`, `ide`: as they were).
+    pub fn look_as(&mut self, size: Option<&str>, colors: Option<&str>, cx: &mut Context<Self>) -> Result<(), String> {
+        if let Some(name) = size {
+            let device = DEVICES.iter().position(|d| d.0 == name);
+            if device.is_none() && name != "own" {
+                return Err(format!("There is no size {name:?}: own, {}.", DEVICES.map(|d| d.0).join(", ")));
+            }
+            if device != self.device {
+                self.set_device(device, cx);
+            }
+        }
+        if let Some(colors) = colors {
+            self.scheme = match colors {
+                "light" => Scheme::Light,
+                "dark" => Scheme::Dark,
+                "ide" => Scheme::AsTheIde,
+                other => return Err(format!("There are no colors {other:?}: light, dark, ide.")),
+            };
+        }
+        self.tell_media(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Whether an agent works in the page now, and it is the one of `target`.
+    pub fn agent_acts_in(&self, target: &str) -> bool {
+        self.hand.acts_in(target)
+    }
+
+    /// Up to which of its errors the page is not told of to an agent let in now.
+    pub fn errors_until(&self) -> u64 {
+        self.hand.since()
+    }
+
+    /// What of an agent's work the page shows.
+    pub fn set_agent(&mut self, agent: Option<AgentAt>, cx: &mut Context<Self>) {
+        if self.agent != agent {
+            self.agent = agent;
+            cx.notify();
+        }
+    }
+
+    /// The browser whose page it is, for one of the user's.
+    pub fn user_browser(&self) -> Option<UserBrowser> {
+        self.user.as_ref().map(|mark| mark.browser.clone())
     }
 
     /// To another address.
@@ -3072,10 +3243,10 @@ impl BrowserView {
     }
 
     /// A page's connection, and the task that takes what it tells.
-    fn attach(source: Source, owner: Owner, window: &mut Window, cx: &mut Context<Self>) -> (mpsc::Sender<Out>, Task<()>) {
+    fn attach(source: Source, owner: Owner, hand: Arc<hand::Hand>, window: &mut Window, cx: &mut Context<Self>) -> (mpsc::Sender<Out>, Task<()>) {
         let (in_tx, in_rx) = async_channel::bounded::<In>(64);
         note_screen(window.scale_factor());
-        let out = spawn_page(owner, source, in_tx);
+        let out = spawn_page_for(owner, source, in_tx, hand);
         let frames = cx.spawn_in(window, async move |this, cx| {
             while let Ok(message) = in_rx.recv().await {
                 let message = match message {
@@ -3110,7 +3281,8 @@ impl BrowserView {
             Source::Url(url) => (url.clone(), true),
             Source::Target(_) | Source::DevTools(_) => (String::new(), false),
         };
-        let (out, frames) = Self::attach(source, owner.clone(), window, cx);
+        let hand: Arc<hand::Hand> = Default::default();
+        let (out, frames) = Self::attach(source, owner.clone(), hand.clone(), window, cx);
         // The last frame's pixels go with the tab.
         cx.on_release(|this, cx| {
             if let Some(old) = this.frame.take() {
@@ -3189,6 +3361,8 @@ impl BrowserView {
             resizing: false,
             caret: None,
             out,
+            hand,
+            agent: None,
             asleep: false,
             url_input,
             url_cold: false,
@@ -3284,7 +3458,8 @@ impl BrowserView {
         // What its page of before ended with is not this one's.
         self.error = None;
         let url = if self.url.is_empty() { "about:blank".to_string() } else { self.url.to_string() };
-        let (out, frames) = Self::attach(Source::Url(url), self.owner.clone(), window, cx);
+        self.hand = Arc::new(hand::Hand::after(&self.hand));
+        let (out, frames) = Self::attach(Source::Url(url), self.owner.clone(), self.hand.clone(), window, cx);
         (self.out, self._frames) = (out, frames);
         self.sent_size.set((0, 0, 0, 0));
         self.sent_media = None;
@@ -3379,6 +3554,12 @@ impl BrowserView {
                     let _ = self.out.send(Out::Recast);
                 }
             }
+            In::Hand => {
+                if self.hand.uneven() {
+                    self.sent_size.set((0, 0, 0, 0));
+                }
+                cx.notify();
+            }
             In::Caret(at) => self.caret = Some(at),
             In::Navigated { url, failed } => {
                 self.problems.clear();
@@ -3405,7 +3586,9 @@ impl BrowserView {
                 }
             }
             In::Dialog(dialog) => {
-                if dialog.kind == "prompt" {
+                // One an agent's step opened is the agent's to answer: the keyboard stays where it is.
+                if self.hand.acting() {
+                } else if dialog.kind == "prompt" {
                     self.prompt_input.update(cx, |input, cx| {
                         input.set_value(String::new(), window, cx);
                         input.focus(window, cx);
@@ -3950,6 +4133,7 @@ impl BrowserView {
     }
 
     fn paste(&mut self, cx: &mut Context<Self>) {
+        self.hand.touch();
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.command("Input.insertText", json!({ "text": text }));
         }
@@ -3972,6 +4156,7 @@ impl BrowserView {
     /// Copies the selection, and takes it out of the page only once it is
     /// on the clipboard.
     fn cut(&mut self, cx: &mut Context<Self>) {
+        self.hand.touch();
         let selected = self.eval_string(SELECTED, cx);
         cx.spawn(async move |this, cx| {
             if let Some(text) = selected.await.filter(|t| !t.is_empty()) {
@@ -4106,6 +4291,7 @@ impl BrowserView {
             self.drag = Some((e.position, e.position));
             return;
         }
+        self.hand.touch();
         self.pressed |= button_bit(e.button);
         self.mouse("mousePressed", e.position, Some(e.button), e.click_count, &e.modifiers);
     }
@@ -4126,6 +4312,7 @@ impl BrowserView {
         if self.picking && key == "escape" {
             return self.set_picking(false, cx);
         }
+        self.hand.touch();
         if self.dialog.is_some() {
             match key {
                 "enter" => self.answer(true, window, cx),
@@ -4227,6 +4414,72 @@ impl BrowserView {
             send("rawKeyDown", key, &code, vk, None);
             send("keyUp", key, &code, vk, None);
         }
+    }
+
+    /// Dark or not, and calm or not, told to the page when it changed.
+    fn tell_media(&mut self, cx: &mut Context<Self>) {
+        let dark = match self.scheme {
+            Scheme::AsTheIde => cx.theme().mode.is_dark(),
+            Scheme::Light => false,
+            Scheme::Dark => true,
+        };
+        let media = (dark, calm());
+        if self.sent_media != Some(media) {
+            self.sent_media = Some(media);
+            // One call says all: a feature left out is no longer emulated.
+            let (scheme, motion) = (if dark { "dark" } else { "light" }, if media.1 { "reduce" } else { "no-preference" });
+            self.command(
+                "Emulation.setEmulatedMedia",
+                json!({ "features": [{ "name": "prefers-color-scheme", "value": scheme }, { "name": "prefers-reduced-motion", "value": motion }] }),
+            );
+        }
+    }
+
+    /// Over the page: where the agent's hand is, and a line that says it is there, with Stop.
+    fn render_agent(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut over = Vec::new();
+        let color = cx.theme().primary;
+        if let Some(mark) = self.hand.mark() {
+            let [x, y, w, h] = mark.area;
+            let at = self.on_screen(Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) });
+            over.push(div().absolute().left(at.left() - px(2.)).top(at.top() - px(2.)).w(at.size.width + px(4.)).h(at.size.height + px(4.)).rounded(px(4.)).border_2().border_color(color).bg(color.opacity(0.08)).into_any_element());
+            over.push(svg().path("side-icons/mouse-pointer-2.svg").absolute().left(at.center().x).top(at.center().y).size(px(20.)).text_color(color).into_any_element());
+        }
+        let Some(agent) = &self.agent else { return over };
+        let yields = self.hand.yields();
+        let says = |word: AgentWord| cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(BrowserEvent::Agent(word)));
+        let (told, stop) = match agent {
+            AgentAt::Working if yields => ("The agent waits while you use the page".to_string(), "Stop"),
+            AgentAt::Working => ("The agent works here".into(), "Stop"),
+            AgentAt::Allowed(true) => ("The agent may work here with your logins; what saves is asked first".into(), "Stop"),
+            AgentAt::Allowed(false) => ("The agent may look here with your logins".into(), "Stop"),
+            AgentAt::Asks => ("The agent waits for your answer, over its tab".into(), "Stop"),
+            AgentAt::SignIn => ("The agent does not see this page: sign in, and it goes on by itself".into(), "Stop"),
+            AgentAt::Off(host) => (format!("The agent does not see {host}: it goes on once the page is back, or allow it here too"), "Stop"),
+        };
+        let pill = h_flex()
+            .id("agent-at")
+            .test_support()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .max_w(relative(0.94))
+            .gap_2()
+            .pl_3()
+            .pr_1()
+            .py_1()
+            .rounded_full()
+            .border_1()
+            .border_color(if matches!(agent, AgentAt::Working) { color } else { cx.theme().border })
+            .bg(cx.theme().popover)
+            .shadow_md()
+            .text_xs()
+            .child(drawn("bot", color))
+            .child(div().min_w_0().truncate().child(told))
+            .when(matches!(agent, AgentAt::SignIn), |pill| pill.child(Button::new("agent-not-signin").xsmall().ghost().label("Not a sign-in").tooltip("Let the agent see this page").on_click(says(AgentWord::NotSignIn))))
+            .when(matches!(agent, AgentAt::Off(_)), |pill| pill.child(Button::new("agent-allow-host").xsmall().ghost().label("Let it look here").on_click(says(AgentWord::AllowHost))))
+            .child(Button::new("agent-stop").xsmall().ghost().label(stop).on_click(says(AgentWord::Stop)));
+        over.push(h_flex().absolute().bottom(px(10.)).left_0().right_0().justify_center().child(pill).into_any_element());
+        over
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4337,6 +4590,33 @@ impl BrowserView {
                     .tooltip(format!("{}: in a panel of the tab, the page beside it", crate::keymap::tip("DevTools", "web_devtools")))
                     .on_click(crate::learn::clicked("web_devtools", cx.listener(|this, _, window, cx| this.toggle_devtools(window, cx)))),
             )
+            .when(self.user.is_some(), |bar| {
+                let page = cx.entity().downgrade();
+                let given = self.agent.is_some();
+                bar.child(
+                    Button::new("give-agent")
+                        .xsmall()
+                        .ghost()
+                        .child(drawn("bot", if given { lit } else { muted }))
+                        .selected(given)
+                        .tooltip("Let the agent work in this tab, with your logins")
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                            let says = |word: AgentWord| {
+                                let page = page.clone();
+                                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                    let _ = page.update(cx, |_, cx| cx.emit(BrowserEvent::Agent(word)));
+                                }
+                            };
+                            let menu = if given {
+                                menu.item(PopupMenuItem::new("Take the tab back from the agent").on_click(says(AgentWord::Stop)))
+                            } else {
+                                menu.item(PopupMenuItem::new("Let the agent look at this site").on_click(says(AgentWord::Give(false))))
+                                    .item(PopupMenuItem::new("Let the agent work on this site, asking before it saves").on_click(says(AgentWord::Give(true))))
+                            };
+                            menu.separator().item(PopupMenuItem::new("What agents did in your browser…").on_click(says(AgentWord::Visits)))
+                        }),
+                )
+            })
             .when(self.user.is_some(), |bar| {
                 let url = self.url.to_string();
                 let host = host_of(&url).filter(|h| !h.is_empty() && url.starts_with("http"));
@@ -4894,21 +5174,7 @@ impl Render for BrowserView {
         if self.asleep && self.visible {
             self.wake(window, cx);
         }
-        let dark = match self.scheme {
-            Scheme::AsTheIde => cx.theme().mode.is_dark(),
-            Scheme::Light => false,
-            Scheme::Dark => true,
-        };
-        let media = (dark, calm());
-        if self.sent_media != Some(media) {
-            self.sent_media = Some(media);
-            // One call says all: a feature left out is no longer emulated.
-            let (scheme, motion) = (if dark { "dark" } else { "light" }, if media.1 { "reduce" } else { "no-preference" });
-            self.command(
-                "Emulation.setEmulatedMedia",
-                json!({ "features": [{ "name": "prefers-color-scheme", "value": scheme }, { "name": "prefers-reduced-motion", "value": motion }] }),
-            );
-        }
+        self.tell_media(cx);
         let bounds = self.bounds.clone();
         let sent = self.sent_size.clone();
         let layout = self.layout.clone();
@@ -5063,6 +5329,7 @@ impl Render for BrowserView {
                                 .bg(color.opacity(0.15)),
                         )
                     })
+                    .children(self.render_agent(cx))
                     .when_some(self.picker.clone(), |this, picker| this.child(self.render_picker(&picker, cx)))
                     .when_some(self.select.clone(), |this, menu| this.child(self.render_select(&menu, cx)))
                     .when_some(self.dialog.clone(), |this, dialog| this.child(self.render_dialog(&dialog, cx)))
@@ -5213,12 +5480,14 @@ impl EntityInputHandler for BrowserView {
 
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
         if let Some(text) = self.marked.take().filter(|t| !t.is_empty()) {
+            self.hand.touch();
             self.command("Input.insertText", json!({ "text": text }));
         }
     }
 
     fn replace_text_in_range(&mut self, _: Option<std::ops::Range<usize>>, text: &str, _: &mut Window, _: &mut Context<Self>) {
         self.marked = None;
+        self.hand.touch();
         self.command("Input.insertText", json!({ "text": text }));
     }
 
@@ -5231,6 +5500,7 @@ impl EntityInputHandler for BrowserView {
         _: &mut Context<Self>,
     ) {
         let length = text.encode_utf16().count();
+        self.hand.touch();
         self.marked = (!text.is_empty()).then(|| text.to_string());
         self.command("Input.imeSetComposition", json!({ "text": text, "selectionStart": length, "selectionEnd": length }));
     }
@@ -5253,4 +5523,4 @@ impl Focusable for BrowserView {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

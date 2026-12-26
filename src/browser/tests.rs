@@ -57,7 +57,7 @@ fn a_tab_has_the_page_asked_for_or_one_under_it() {
 /// Ends the owner's Chrome as a test ends, failed or not, and only then
 /// removes its profile: a Chrome ending writes its profile out, and one
 /// removed before it would be made again.
-struct Quit(Owner);
+pub(crate) struct Quit(pub(crate) Owner);
 impl Drop for Quit {
     fn drop(&mut self) {
         if let Some(chrome) = slot(&self.0).chrome.lock().ok().and_then(|mut c| c.take()) {
@@ -390,11 +390,11 @@ fn a_stream_has_the_screen_s_pixels() {
 
 /// One at a time: three Chromes starting at once, beside all the check
 /// runs then, take longer to answer than a test waits for one.
-static ONE_CHROME: Mutex<()> = Mutex::new(());
+pub(crate) static ONE_CHROME: Mutex<()> = Mutex::new(());
 
 /// A machine with no Chrome cannot run these, and says so: the check
 /// before a push goes on with the rest instead of ending there.
-fn no_chrome() -> bool {
+pub(crate) fn no_chrome() -> bool {
     let none = std::env::var_os("IDEAE_CHROME").is_none() && find_chrome().is_none();
     if none {
         eprintln!("SKIPPED: no Chrome or Chromium here (name one in IDEAE_CHROME)");
@@ -597,7 +597,7 @@ fn a_page_tells_the_tab() {
     let opened = loop {
         assert!(asked.elapsed() < Duration::from_secs(15), "the page it opened, offered to the task");
         match adopted.try_recv() {
-            Ok(PageEvent::Opened { target, by_page }) => {
+            Ok(PageEvent::Opened { target, by_page, .. }) => {
                 assert!(by_page, "opened by the page, so shown in front");
                 break target;
             }
@@ -919,7 +919,7 @@ fn a_page_opened_by_a_user_tab_goes_to_its_task() {
     let started = Instant::now();
     let opened = loop {
         assert!(started.elapsed() < Duration::from_secs(10), "the page A opened came to A");
-        if let Ok(PageEvent::Opened { target, by_page }) = to_a.try_recv() {
+        if let Ok(PageEvent::Opened { target, by_page, .. }) = to_a.try_recv() {
             assert!(by_page);
             break target;
         }
@@ -1001,4 +1001,13 @@ fn devtools_without_a_port() {
     assert_eq!(title["result"]["result"]["value"], "Inspected", "{title}");
     let denied = ask(r#"{ id: 999999, method: "Target.createTarget", params: { url: "about:blank" } }"#);
     assert!(denied["error"]["message"].as_str().is_some_and(|m| m.contains("not given")), "{denied}");
+}
+
+/// A Chrome that finds every `*.test` host at this machine, as its users' own sites would be found: a script in `dir`.
+#[cfg(unix)]
+pub(crate) fn chrome_of_test_hosts(dir: &Path) -> PathBuf {
+    let chrome = std::env::var_os("IDEAE_CHROME").map(PathBuf::from).or_else(find_chrome).unwrap();
+    let script = dir.join("chrome-test-hosts");
+    crate::testing::script(&script, &format!("#!/bin/sh\nexec '{}' --host-resolver-rules='MAP *.test 127.0.0.1' \"$@\"", chrome.display()));
+    script
 }

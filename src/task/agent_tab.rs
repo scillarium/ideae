@@ -188,6 +188,19 @@ impl AgentState {
 
     /// Whether it is one that says when it is up: Claude Code, started with
     /// the hooks.
+    /// Told it when its turn ends, after what waits for that already.
+    pub(super) fn wait_for_turn(&mut self, text: String) {
+        self.queued = Some(match self.queued.take() {
+            Some(waiting) => format!("{waiting}\n\n{text}"),
+            None => text,
+        });
+    }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn test_queued(&self) -> Option<&str> {
+        self.queued.as_deref()
+    }
+
     fn reports(&self) -> bool {
         self.launch.as_ref().is_some_and(|l| l.profile.adapter().reports_ready() && l.hooks().is_some())
     }
@@ -565,6 +578,7 @@ impl TaskView {
             .iter()
             .filter(|q| !q.asleep && q.quiet_since.is_some_and(|at| at.elapsed() >= idle))
             .filter(|q| matches!(q.agent.status, Unknown | Idle | Done | Exited))
+            .filter(|q| !self.web_waits_for(Who::Question(q.id)))
             .filter(|q| q.agent.launch.as_ref().is_some_and(|l| l.session_id().is_some()))
             .filter(|q| self.agent_ix(Who::Question(q.id)).is_none_or(|ix| !in_front.contains(&self.tabs[ix].id)))
             .map(|q| q.id)
@@ -615,6 +629,7 @@ impl TaskView {
         if self.questions.iter().any(|q| q.id == id && q.parked.is_none() && !q.asleep) && self.agent_ix(Who::Question(id)).is_none() {
             end_sessions(&question_sessions(&self.root, id));
         }
+        self.end_web(Some(Who::Question(id)), cx);
         // A reviewer closed at work: its review is over.
         self.reviewer_turn_over(id, window, cx);
         let Some(pos) = self.questions.iter().position(|q| q.id == id) else { return };
@@ -1305,10 +1320,7 @@ impl TaskView {
         use crate::agent::AgentStatus::*;
         match self.agent.status {
             Working | NeedsInput(_) => {
-                self.agent.queued = Some(match self.agent.queued.take() {
-                    Some(waiting) => format!("{waiting}\n\n{text}"),
-                    None => text,
-                });
+                self.agent.wait_for_turn(text);
                 Told::Later
             }
             Idle | Done => {
@@ -1717,6 +1729,10 @@ impl TaskView {
 
     /// Chat agents with nothing to do stop; their conversations stay.
     pub fn put_agent_to_sleep(&mut self, cx: &mut Context<Self>) {
+        // Its work in a page waits for the user, whose word is to reach it.
+        if self.web_busy() {
+            return;
+        }
         for chat in self.chats().collect::<Vec<_>>() {
             chat.update(cx, |c, cx| c.sleep(cx));
         }

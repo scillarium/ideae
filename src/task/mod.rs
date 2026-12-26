@@ -120,6 +120,8 @@ mod change_tree;
 mod services;
 mod db_panel;
 mod db_ask;
+mod visits;
+mod web_agent;
 mod over_tab;
 mod auto;
 mod pr;
@@ -400,6 +402,8 @@ struct ChangedFile {
 
 pub enum TaskEvent {
     Changed,
+    /// An agent's work in a page waits for the user: the title and what is told of it.
+    WebWaits(&'static str, String),
     /// The task's agent's tab came to the front while what it did was not looked at.
     AgentInSight,
     /// Something only the workspace does: the project's settings, or a
@@ -654,6 +658,8 @@ pub struct TaskView {
     pub usual_agents: std::cell::RefCell<UsualAgents>,
     /// A query its agent asks to have run, waiting for the user (`db_ask.rs`).
     db_ask: Option<DbAsk>,
+    /// Its agents' work in Web tabs (`web_agent.rs`).
+    web: web_agent::WebAgents,
     /// The queries it runs for its agents, each stopped where it is by its flag (the task ends), and whether it is
     /// on production (stopped too when production is locked for it again) (`db_ask.rs`).
     db_stops: Vec<(std::sync::Arc<std::sync::atomic::AtomicBool>, bool)>,
@@ -900,6 +906,7 @@ impl TaskView {
             list_title: Default::default(),
             usual_agents: Default::default(),
             db_ask: None,
+            web: Default::default(),
             db_stops: Vec::new(),
             db_unlock: None,
             tab_asks: Vec::new(),
@@ -1019,6 +1026,10 @@ impl TaskView {
     /// The pages of a task long out of view close, their addresses kept:
     /// its Chrome ends a minute after, and a tab opens its page again when shown.
     pub fn put_pages_to_sleep(&mut self, cx: &mut Context<Self>) {
+        // One an agent works in, or waits for a word about, stays.
+        if self.web_busy() {
+            return;
+        }
         for tab in &self.tabs {
             if let TabKind::Browser(view) = &tab.kind {
                 view.update(cx, |v, cx| v.sleep(cx));
@@ -1027,7 +1038,7 @@ impl TaskView {
     }
 
     /// A tab of the user's own browser, its project's space's: for the
-    /// sites they sign in to, which no agent reaches.
+    /// sites they sign in to, where an agent works only as they let it (`web_agent.rs`).
     pub fn new_user_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_user_browser("about:blank", window, cx);
     }
@@ -1121,7 +1132,14 @@ impl TaskView {
     /// What a page tells its task beside its tab: a page it opened, a download.
     fn take_page_event(&mut self, event: crate::browser::PageEvent, user: Option<&crate::browser::UserMark>, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            crate::browser::PageEvent::Opened { target, by_page } => self.add_page(crate::browser::Source::Target(target), by_page, user.cloned(), window, cx),
+            crate::browser::PageEvent::Opened { target, by_page, opener } => {
+                // One an agent's step opened does not take the user's eyes from their work.
+                let by_agent = opener.as_deref().is_some_and(|page| self.web_acts_in(page, cx));
+                self.add_page(crate::browser::Source::Target(target), by_page && !by_agent, user.cloned(), window, cx);
+                if let Some(tab) = self.tabs.last().map(|t| t.id).filter(|_| by_agent) {
+                    self.web_popup(tab);
+                }
+            }
             crate::browser::PageEvent::Downloaded(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let told = format!("{name} is in {}", path.parent().map(|p| p.display().to_string()).unwrap_or_default());
@@ -1200,6 +1218,7 @@ impl TaskView {
                     window.push_notification(Notification::warning("Start the task's agent first.").title("Not sent to the agent"), cx);
                 }
             }
+            crate::browser::BrowserEvent::Agent(word) => this.web_word(&view.clone(), *word, window, cx),
             crate::browser::BrowserEvent::Closed => {
                 if let Some(ix) = this.tabs.iter().position(|t| matches!(&t.kind, TabKind::Browser(v) if v == view)) {
                     this.remove_tab(ix, window, cx);
@@ -2156,6 +2175,10 @@ mod slashed_tests;
 #[cfg(all(test, unix))]
 #[path = "tests/switched.rs"]
 mod switched_tests;
+
+#[cfg(all(test, unix))]
+#[path = "tests/web_agents.rs"]
+mod web_agents_tests;
 
 #[cfg(all(test, unix))]
 #[path = "tests/databases.rs"]

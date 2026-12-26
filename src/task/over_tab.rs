@@ -4,7 +4,7 @@
 //! they came; and a question that holds that tab alone (`TabAsk`): its
 //! content dimmed under a card, its keys and pointer the question's, while
 //! the other tabs, tasks and the window stay the user's. An agent's query to
-//! run (`db_ask.rs`) and a task it proposes (workspace/crew.rs) ask so.
+//! run (`db_ask.rs`), its work in the user's browser (`web_agent.rs`) and a task it proposes (workspace/crew.rs) ask so.
 
 use super::*;
 
@@ -46,6 +46,7 @@ impl TaskView {
         add("repeat", self.render_repeat_bar(ix, cx));
         add("plan", self.render_plan_bar(ix, cx));
         add("db-unlocked", self.render_unlocked_bar(ix, cx));
+        add("web", self.render_web_bar(ix, cx));
         let Some(id) = self.tabs.get(ix).map(|tab| tab.id) else { return Vec::new() };
         // Each kind by when it was first drawn over this tab; one gone is forgotten, to come last when it comes again.
         static TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

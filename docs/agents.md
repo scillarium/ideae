@@ -277,7 +277,9 @@ the editor, the one in front with its cursor and selection, those not
 saved), `diagnostics` (what the language servers report for a file of
 the worktree or for the open ones), `run_check` (the project's check,
 run as after a turn, the user's trust of a `.ideae.toml` asked first),
-`databases` and `run_sql` (the connections the user opened to agents, and a
+`browser_open`, `browser_look`, `browser_act` and `browser_problems` (the
+task's Web tabs, docs/features.md: the user's own browser only where they let
+it in), `databases` and `run_sql` (the connections the user opened to agents, and a
 statement that reads run on one once the user has seen it and said Run; see
 [databases](databases.md#agents)), and questions for the task's language servers: `definition`, `references`,
 `hover` (a file, a line and the name on it) and `symbols` (names the

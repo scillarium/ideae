@@ -1434,13 +1434,17 @@ impl At<'_> {
             return Ok((format!("The plan is shown: {} of {} steps done.", steps.iter().filter(|s| word(s, "status") == "completed").count(), steps.len()), Vec::new()));
         }
         let kind = match name {
-            "definition" | "references" | "hover" | "symbols" | "open_files" | "diagnostics" | "ticket" | "agent_changes" => "search",
+            "definition" | "references" | "hover" | "symbols" | "open_files" | "diagnostics" | "ticket" | "agent_changes" | "browser_look" | "browser_problems" => "search",
             _ => "other",
         };
         self.begun(&name.replace('_', " "), kind, &args, json!({}));
         let request = mcp::Request { root: who.root.clone(), token: who.token.clone(), tool: name.into(), args, agent: who.agent.clone() };
         let answer = mcp::ask(address, &request, &|| !self.stop.stopped());
-        let done = if answer.error { Err(answer.text) } else { Ok((tools::output(&answer.text, None), Vec::new())) };
+        let picture = answer.picture.and_then(|data| {
+            use base64::Engine as _;
+            self.own.keep(&base64::engine::general_purpose::STANDARD.decode(data).ok()?, "image/jpeg")
+        });
+        let done = if answer.error { Err(answer.text) } else { Ok((tools::output(&answer.text, None), picture.into_iter().collect())) };
         self.end(done, None)
     }
 }

@@ -417,6 +417,12 @@ with_defaults! {
         /// DevTools port is reached there, where that machine's other users
         /// reach it too. Off unless asked for.
         pub remote_browser: bool = false,
+        /// Agents work in Web tabs through ideae's own tools (task/web_agent.rs).
+        pub web_agents: bool = true,
+        /// And may ask to be let into the user's own browser, a site at a time.
+        pub web_agents_logins: bool = true,
+        /// Pictures are kept with what an agent did in the user's browser (task/visits.rs).
+        pub web_visit_pictures: bool = true,
         /// Motion in Web tabs: "reduce" (a stream of frames slows with each
         /// animation), "full", or "" as the system asks.
         pub web_motion: String = "reduce".into(),
